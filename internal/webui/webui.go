@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strings"
 	"time"
 
@@ -55,6 +56,8 @@ type Config struct {
 	Hosts         []string // The intercepted hosts, each with its subdomains.
 	CheckHost     string   // A name only silencio's DNS answers and whose HTTPS the proxy answers, so the page can test DNS and trust together.
 	Rulesets      []*ruleset.Ruleset
+	Names         []string       // When set, the only host names the web UI answers to; otherwise it answers to IP addresses and localhost.
+	Proxies       []netip.Prefix // Reverse proxies whose X-Forwarded-For is believed when telling devices apart.
 	AdminPassword string
 	Activity      Stream
 	Metrics       Metrics
@@ -116,15 +119,24 @@ func (s *Server) Serve(ctx context.Context, listener net.Listener) error {
 	return nil
 }
 
-// ServeHTTP answers only requests addressed to an IP or localhost, which defeats DNS rebinding from other websites.
+// ServeHTTP answers only requests addressed to a configured name or, when none is configured, to an IP or localhost, which defeats DNS rebinding from other websites.
 func (s *Server) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	host := req.Host
 	if h, _, err := net.SplitHostPort(host); err == nil {
 		host = h
 	}
 
-	if _, err := netip.ParseAddr(strings.Trim(host, "[]")); err != nil && host != "localhost" {
-		http.Error(w, "open this page by the server's IP address", http.StatusMisdirectedRequest)
+	allowed := host == "localhost"
+	if _, err := netip.ParseAddr(strings.Trim(host, "[]")); err == nil {
+		allowed = true
+	}
+
+	if len(s.cfg.Names) > 0 {
+		allowed = slices.ContainsFunc(s.cfg.Names, func(name string) bool { return strings.EqualFold(name, host) })
+	}
+
+	if !allowed {
+		http.Error(w, "open this page by the server's IP address or a configured name", http.StatusMisdirectedRequest)
 
 		return
 	}

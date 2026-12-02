@@ -438,3 +438,45 @@ func TestRejectsRequestsAddressedByName(t *testing.T) {
 		}
 	}
 }
+
+func TestNamedServerRespondsOnlyToItsNames(t *testing.T) {
+	f := newFixture(t, "")
+	named := New(Config{Root: f.root, Names: []string{"Silencio.Example.com"}, Log: slog.New(slog.DiscardHandler)})
+	for host, want := range map[string]int{
+		"silencio.example.com": http.StatusOK, "SILENCIO.example.com:443": http.StatusOK,
+		"other.example.com": http.StatusMisdirectedRequest, "192.168.1.2": http.StatusMisdirectedRequest, "localhost": http.StatusMisdirectedRequest,
+	} {
+		req := httptest.NewRequest("GET", "/ca.crt", nil)
+		req.Host = host
+		w := httptest.NewRecorder()
+		named.ServeHTTP(w, req)
+
+		if w.Code != want {
+			t.Errorf("request for Host %s = %d, want %d (with names set, only they are served)", host, w.Code, want)
+		}
+	}
+}
+
+func TestClientAddrTrustsForwardedForOnlyFromProxies(t *testing.T) {
+	s := New(Config{Proxies: []netip.Prefix{netip.MustParsePrefix("172.20.20.0/24")}, Log: slog.New(slog.DiscardHandler)})
+	for _, tc := range []struct{ name, remote, forwarded, want string }{
+		{"no proxy", "203.0.113.9:1111", "", "203.0.113.9"},
+		{"header from a stranger is ignored", "203.0.113.9:1111", "198.51.100.1", "203.0.113.9"},
+		{"header from the proxy is believed", "172.20.20.100:1111", "198.51.100.1", "198.51.100.1"},
+		{"spoofed first hop is skipped", "172.20.20.100:1111", "1.2.3.4, 198.51.100.1", "198.51.100.1"},
+		{"chain of proxies", "172.20.20.100:1111", "198.51.100.1, 172.20.20.7", "198.51.100.1"},
+		{"garbage falls back to the proxy", "172.20.20.100:1111", "not-an-ip", "172.20.20.100"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest("GET", "/", nil)
+			req.RemoteAddr = tc.remote
+			if tc.forwarded != "" {
+				req.Header.Set("X-Forwarded-For", tc.forwarded)
+			}
+
+			if got := s.clientAddr(req); got.String() != tc.want {
+				t.Errorf("clientAddr = %s, want %s", got, tc.want)
+			}
+		})
+	}
+}

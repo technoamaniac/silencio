@@ -13,7 +13,7 @@ decrypts it with its own CA, and blocks requests or rewrites response bodies
 
 ## How it works
 
-1. Open `https://<silencio's IP>:8443/` on each device and accept the browser's warning about the self-signed certificate once (or give silencio your own with `SILENCIO_WEB_CERT` and `SILENCIO_WEB_KEY`): it has the root certificate with install steps, how to set the device's DNS to silencio, and a check that tells you when it works.
+1. Open `https://<silencio's IP>:8443/` on each device and accept the browser's warning about the self-signed certificate once (or give silencio your own with `SILENCIO_WEB_CERT` and `SILENCIO_WEB_KEY`; `SILENCIO_WEB_HOSTS` makes it answer only to the names you list, for use behind a reverse proxy; by default it refuses every name; `SILENCIO_WEB_PROXIES` names the proxies whose `X-Forwarded-For` is believed, so sign-in limits count each visitor, not the proxy): it has the root certificate with install steps, how to set the device's DNS to silencio, and a check that tells you when it works.
 2. Set the device's DNS server to silencio's IP, removing every other server (IPv6 ones included).
 3. Write or add rulesets. See [docs/RULESETS.md](docs/RULESETS.md).
 

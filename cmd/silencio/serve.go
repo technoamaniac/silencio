@@ -164,7 +164,7 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	}
 
 	listeners = append(listeners, dnsListener)
-	webCert, err := webui.LoadCertificate(cfg.DataDir, cfg.IPv4, cfg.WebCert, cfg.WebKey)
+	webCert, err := webui.LoadCertificate(cfg.DataDir, cfg.IPv4, cfg.WebHosts, cfg.WebCert, cfg.WebKey)
 	if err != nil {
 		closeListeners()
 
@@ -213,6 +213,8 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 				Root:          ca.Root(),
 				Hosts:         zones,
 				CheckHost:     checkHost,
+				Names:         cfg.WebHosts,
+				Proxies:       cfg.WebProxies,
 				Rulesets:      rulesets,
 				AdminPassword: cfg.AdminPassword,
 				Activity:      events,

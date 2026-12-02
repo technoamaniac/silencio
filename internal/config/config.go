@@ -24,9 +24,11 @@ type Config struct {
 	IPv4            netip.Addr       // The address DNS answers point to.
 	IPv6            netip.Addr       // Optional; without it, AAAA answers are empty.
 	UpstreamDNS     []netip.AddrPort // Where lookups for hosts silencio doesn't intercept go.
-	WebCert, WebKey string           // Optional files replacing the web UI's self-signed certificate.
-	AdminPassword   string           // Empty turns the admin pages off.
-	CaptureDir      string           // Empty turns response capture off.
+	WebHosts        []string
+	WebProxies      []netip.Prefix
+	WebCert, WebKey string // Optional files replacing the web UI's self-signed certificate.
+	AdminPassword   string // Empty turns the admin pages off.
+	CaptureDir      string // Empty turns response capture off.
 	LogLevel        slog.Level
 }
 
@@ -42,7 +44,10 @@ var settings = []setting{
 	{"SILENCIO_LISTEN_HTTPS", ":443", "address for intercepted HTTPS"},
 	{"SILENCIO_LISTEN_DNS", ":53", "address for DNS (UDP and TCP)"},
 	{"SILENCIO_LISTEN_WEB", ":8443", "address for the web UI (HTTPS)"},
+	{"SILENCIO_WEB_PROXIES", "", "reverse proxies in front of the web UI, comma-separated IPs or CIDRs, whose X-Forwarded-For is trusted so sign-in limits apply per visitor, not per proxy"},
+	{"SILENCIO_WEB_PROXIES", "", "reverse proxies in front of the web UI, comma-separated IPs or CIDRs, whose X-Forwarded-For is trusted so sign-in limits apply per visitor, not per proxy"},
 	{"SILENCIO_WEB_CERT", "", "certificate file for the web UI (empty: a self-signed one is made in the data directory); needs SILENCIO_WEB_KEY"},
+	{"SILENCIO_WEB_HOSTS", "", "the only host names the web UI answers to, comma-separated, for use behind a reverse proxy (empty: IP addresses and localhost); the self-signed certificate covers them"},
 	{"SILENCIO_WEB_KEY", "", "private key file for SILENCIO_WEB_CERT"},
 	{"SILENCIO_IPV4", "", "IPv4 address clients reach silencio at (empty: the address of the default route)"},
 	{"SILENCIO_IPV6", "", "IPv6 address clients reach silencio at (empty: none)"},
@@ -113,6 +118,29 @@ func Load(environ []string) (Config, error) {
 	cfg.ProxyAddr = values["SILENCIO_LISTEN_HTTPS"]
 	cfg.DNSAddr = values["SILENCIO_LISTEN_DNS"]
 	cfg.WebAddr = values["SILENCIO_LISTEN_WEB"]
+	for _, name := range strings.Split(values["SILENCIO_WEB_HOSTS"], ",") {
+		if name = strings.ToLower(strings.TrimSpace(name)); name != "" {
+			cfg.WebHosts = append(cfg.WebHosts, name)
+		}
+	}
+
+	for _, entry := range strings.Split(values["SILENCIO_WEB_PROXIES"], ",") {
+		if entry = strings.TrimSpace(entry); entry == "" {
+			continue
+		}
+
+		prefix, err := netip.ParsePrefix(entry)
+		if addr, addrErr := netip.ParseAddr(entry); err != nil && addrErr == nil {
+			prefix, err = netip.PrefixFrom(addr, addr.BitLen()), nil
+		}
+
+		if err != nil {
+			return Config{}, fmt.Errorf("SILENCIO_WEB_PROXIES %q: use IP addresses or CIDR ranges", entry)
+		}
+
+		cfg.WebProxies = append(cfg.WebProxies, prefix)
+	}
+
 	cfg.WebCert, cfg.WebKey = values["SILENCIO_WEB_CERT"], values["SILENCIO_WEB_KEY"]
 	if (cfg.WebCert == "") != (cfg.WebKey == "") {
 		return Config{}, errors.New("SILENCIO_WEB_CERT and SILENCIO_WEB_KEY must be set together")
