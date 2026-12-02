@@ -1,0 +1,26 @@
+# Build output
+/bin/
+/dist/
+
+# Runtime data: CA keys, caches, captures (never commit these)
+/data/
+*.pem
+*.key
+*.pcap
+*.mitm
+
+# Local config and editor files
+/silencio.yaml
+.env
+.env.*
+.idea/
+.vscode/*
+!.vscode/launch.json
+!.vscode/extensions.json
+.DS_Store
+
+# Private notes and site rulesets for local agents (never commit)
+/local/
+
+# Browser automation output
+/.playwright-mcp/

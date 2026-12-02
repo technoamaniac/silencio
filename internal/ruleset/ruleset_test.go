@@ -1,0 +1,175 @@
+package ruleset
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/technoamaniac/silencio/internal/rule"
+	"github.com/technoamaniac/silencio/internal/transform"
+)
+
+// fakeTransform records the modifier value it was built with.
+type fakeTransform struct{ value string }
+
+func (fakeTransform) Apply(context.Context, *http.Request, []byte) (rule.Result, error) {
+	return rule.Result{}, nil
+}
+
+func testLoader() *Loader {
+	reg := transform.NewRegistry()
+	reg.Register("test-edit", func(value string) (rule.Transform, error) {
+		if value == "" {
+			return nil, errors.New("value required")
+		}
+
+		return fakeTransform{value: value}, nil
+	})
+
+	return NewLoader(reg)
+}
+
+func loadLine(t *testing.T, line string) *Ruleset {
+	t.Helper()
+	rs, err := testLoader().Load("test", strings.NewReader(line))
+	if err != nil {
+		t.Fatalf("Load(%q): %v", line, err)
+	}
+
+	return rs
+}
+
+func TestLoad(t *testing.T) {
+	const list = `[Adblock Plus 2.0]
+! Title: Example list
+! A comment.
+
+||example.com/ads^
+||example.com/beacon^$redirect=nooptext
+@@||example.com/ads/required.js
+@@||bank.example.org^
+||api.example.com/v1/feed^$method=post|put,test-edit=a\,b
+/banner/*
+example.com##.ad
+||example.com^$third-party
+`
+	rs, err := testLoader().Load("fallback", strings.NewReader(list))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if rs.Name != "Example list" {
+		t.Errorf("Name = %q, want the ! Title", rs.Name)
+	}
+
+	var actions []rule.Action
+	for _, r := range rs.Rules {
+		actions = append(actions, r.Action)
+		if r.Ruleset != "Example list" {
+			t.Errorf("rule %q has Ruleset %q", r.Text, r.Ruleset)
+		}
+	}
+
+	if want := []rule.Action{rule.Abort, rule.Block, rule.Allow, rule.Allow, rule.Rewrite, rule.Abort}; !slices.Equal(actions, want) {
+		t.Errorf("actions = %v, want %v", actions, want)
+	}
+
+	rewrite := rs.Rules[4]
+	if ft, ok := rewrite.Transform.(fakeTransform); !ok || ft.value != "a,b" {
+		t.Errorf("transform = %#v, want value with the escaped comma unescaped", rewrite.Transform)
+	}
+
+	if !slices.Equal(rewrite.Match.Methods, []string{"POST", "PUT"}) || rewrite.Host != "api.example.com" {
+		t.Errorf("rewrite rule = %+v", rewrite)
+	}
+
+	if got, want := rs.Domains.List(), []string{"example.com"}; !slices.Equal(got, want) {
+		t.Errorf("Domains = %v, want %v, without the exception's bank.example.org", got, want)
+	}
+
+	var skippedLines []int
+	for _, s := range rs.Skipped {
+		skippedLines = append(skippedLines, s.Line)
+	}
+
+	if want := []int{11, 12}; !slices.Equal(skippedLines, want) {
+		t.Errorf("skipped lines = %v, want %v", skippedLines, want)
+	}
+}
+
+func TestRuleMatches(t *testing.T) {
+	tests := []struct {
+		rule   string
+		method string
+		url    string
+		want   bool
+	}{
+		{rule: "||example.com^", url: "https://example.com/", want: true},
+		{rule: "||example.com^", url: "https://a.example.com/x", want: true},
+		{rule: "||example.com^", url: "https://notexample.com/", want: false},
+		{rule: "||example.com^", url: "https://example.com.evil.test/", want: false},
+		{rule: "||example.com/ads^", url: "https://example.com/ads?x=1", want: true},
+		{rule: "||example.com/ads^", url: "https://example.com/adsense", want: false},
+		{rule: "||example.com/*.js", url: "https://example.com/x/y.js", want: true},
+		{rule: "||EXAMPLE.com/Ads", url: "https://example.com/ads", want: true},
+		{rule: "/banner/*", url: "https://cdn.example.net/img/banner/1.png", want: true},
+		{rule: "|https://example.com/a|", url: "https://example.com/a", want: true},
+		{rule: "|https://example.com/a|", url: "https://example.com/ab", want: false},
+		{rule: "||example.com^$method=post", method: "GET", url: "https://example.com/", want: false},
+		{rule: "||example.com^$method=post", method: "POST", url: "https://example.com/", want: true},
+		{rule: "||example.com^$method=~get", method: "GET", url: "https://example.com/", want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.rule+" "+tt.url, func(t *testing.T) {
+			method := tt.method
+			if method == "" {
+				method = "GET"
+			}
+
+			rs := loadLine(t, tt.rule)
+			if got := rs.Rules[0].Match.Matches(method, tt.url); got != tt.want {
+				t.Errorf("%s Matches(%s, %s) = %v, want %v", tt.rule, method, tt.url, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestLoadSkipsUnsupportedSyntax(t *testing.T) {
+	tests := map[string]string{
+		"example.com##.banner":               "cosmetic",
+		"/ads[0-9]/":                         "regular expression",
+		"||example.com^$third-party":         "$third-party",
+		"||example.com^$redirect=noopjs":     "$redirect",
+		"@@||example.com^$test-edit=x":       "exceptions",
+		"*$method=get":                       "every request",
+		"||example.com^$method=get|~post":    "mixes",
+		"@@||example.com^$redirect=nooptext": "exceptions",
+	}
+	for line, reason := range tests {
+		t.Run(line, func(t *testing.T) {
+			rs := loadLine(t, line)
+			if len(rs.Rules) != 0 || len(rs.Skipped) != 1 || !strings.Contains(rs.Skipped[0].Reason, reason) {
+				t.Errorf("Load(%q) = rules %d, skipped %+v, want one skip mentioning %q", line, len(rs.Rules), rs.Skipped, reason)
+			}
+		})
+	}
+}
+
+func TestLoadRejectsMisusedModifiers(t *testing.T) {
+	for _, line := range []string{
+		"/feed$test-edit=x",
+		"||*.example.com/feed$test-edit=x",
+		"||example.com^$test-edit=",
+		"||example.com^$test-edit=a,test-edit=b",
+		"||example.com^$test-edit=a,redirect=nooptext",
+	} {
+		t.Run(line, func(t *testing.T) {
+			if _, err := testLoader().Load("test", strings.NewReader(line)); err == nil {
+				t.Errorf("Load(%q) succeeded, want an error", line)
+			}
+		})
+	}
+}

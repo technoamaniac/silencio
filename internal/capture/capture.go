@@ -1,0 +1,86 @@
+// Package capture saves intercepted response bodies to disk so ruleset authors can find the field numbers and markers to match.
+package capture
+
+import (
+	"bytes"
+	"compress/gzip"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"os"
+	"path"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+)
+
+// maxBody is the largest response saved; bigger ones pass through unrecorded.
+const maxBody = 16 << 20
+
+var unsafeName = regexp.MustCompile(`[^a-zA-Z0-9._-]+`)
+
+// Recorder writes each response it is shown to one file in a directory; it is safe for concurrent use.
+type Recorder struct {
+	dir string
+	log *slog.Logger
+}
+
+// New returns a Recorder saving into dir, which it creates readable only by its owner.
+func New(dir string, log *slog.Logger) (*Recorder, error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, fmt.Errorf("creating capture directory: %w", err)
+	}
+
+	return &Recorder{dir: dir, log: log}, nil
+}
+
+// Capture saves resp's body, gunzipped when it was gzipped, as <unix ms>-<host>-<last path segment>.bin, and leaves resp readable as before.
+// Media, failed and oversized responses are skipped.
+func (r *Recorder) Capture(resp *http.Response) {
+	contentType := resp.Header.Get("Content-Type")
+	media := strings.HasPrefix(contentType, "video/") || strings.HasPrefix(contentType, "audio/") || strings.HasPrefix(contentType, "image/") || strings.HasPrefix(contentType, "font/")
+	if resp.StatusCode != http.StatusOK || media || resp.ContentLength > maxBody || resp.Body == nil {
+		return
+	}
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
+	rest := resp.Body
+	resp.Body = readCloser{Reader: io.MultiReader(bytes.NewReader(body), rest), Closer: rest}
+	if err != nil || len(body) > maxBody {
+		return
+	}
+
+	suffix := ""
+	switch encoding := resp.Header.Get("Content-Encoding"); encoding {
+	case "":
+	case "gzip":
+		zr, err := gzip.NewReader(bytes.NewReader(body))
+		if err != nil {
+			return
+		}
+
+		if body, err = io.ReadAll(zr); err != nil {
+			return
+		}
+	default:
+		suffix = "-" + unsafeName.ReplaceAllString(encoding, "_") // Not decodable here, so saved as received.
+	}
+
+	segment := path.Base(resp.Request.URL.Path)
+	if segment == "/" || segment == "." {
+		segment = "index"
+	}
+
+	name := fmt.Sprintf("%d-%s-%s%s.bin", time.Now().UnixMilli(), unsafeName.ReplaceAllString(resp.Request.Host, "_"), unsafeName.ReplaceAllString(segment, "_"), suffix)
+	if err := os.WriteFile(filepath.Join(r.dir, name), body, 0o600); err != nil {
+		r.log.Warn("could not save captured response", "file", name, "err", err)
+	}
+}
+
+// readCloser reads from one reader and closes another, so the body replacing resp.Body still closes the original.
+type readCloser struct {
+	io.Reader
+	io.Closer
+}

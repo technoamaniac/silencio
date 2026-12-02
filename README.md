@@ -1,0 +1,53 @@
+# silencio
+
+A TLS content filter. silencio intercepts HTTPS for the domains you choose,
+decrypts it with its own CA, and blocks requests or rewrites response bodies
+(JSON, protobuf) according to declarative rulesets.
+
+- **Standalone:** point a device's DNS at silencio. It answers for ruleset hosts and passes every other lookup to your usual DNS, so only those hosts reach its proxy and nothing on the router changes.
+- **Declarative:** what to block or strip lives in Adblock Plus–style rulesets, not code; existing filter lists work as they are.
+- **Safe:** if a rewrite fails, the original response is forwarded.
+- **Ships as** a single static binary and a container image.
+
+> Status: early development. The proxy, DNS server and web UI work; ruleset subscriptions, reloading and packaging are still to come.
+
+## How it works
+
+1. Open `https://<silencio's IP>:8443/` on each device and accept the browser's warning about the self-signed certificate once (or give silencio your own with `SILENCIO_WEB_CERT` and `SILENCIO_WEB_KEY`): it has the root certificate with install steps, how to set the device's DNS to silencio, and a check that tells you when it works.
+2. Set the device's DNS server to silencio's IP, removing every other server (IPv6 ones included).
+3. Write or add rulesets. See [docs/RULESETS.md](docs/RULESETS.md).
+
+## Running
+
+silencio is configured entirely with `SILENCIO_*` variables, usually in a `.env` file next to the binary. Copy [examples/silencio.env](examples/silencio.env) to `.env`, edit it, then:
+
+```sh
+silencio serve
+```
+
+`silencio help` lists every setting. Variables in the real environment win over the file, and `SILENCIO_ENV_FILE` points at a different file. By default silencio listens on 443 (intercepted HTTPS), 53 (DNS) and 8443 (web UI), answers DNS with the address of its default route, and sends every other lookup to the host's own DNS servers (`SILENCIO_UPSTREAM_DNS` overrides them). Set `SILENCIO_ADMIN_PASSWORD` to turn on the admin pages (live feed, devices, top hosts); everyone on the network can still see the overview, rulesets and setup. Counts, device names and learned hosts live in `silencio.db` in the data directory; silencio never stores a history of what was requested. To find what a ruleset should match, set `SILENCIO_CAPTURE_DIR` to save intercepted response bodies for a while; they hold account data, so keep the directory private and delete the files afterwards.
+
+### Docker
+
+`make docker` builds the image, and [deploy/compose.yaml](deploy/compose.yaml) runs it: `docker compose -f deploy/compose.yaml up -d --build` reads `.env`, mounts `rulesets/` read-only and keeps the data directory in a volume. It uses host networking so silencio sees each device's real address and answers DNS with the host's own; that works on Linux hosts, not Docker Desktop.
+
+## Limits
+
+- **Pinned apps:** apps that pin their certificates reject silencio's and are passed through unfiltered.
+- **Platforms:** many mobile apps ignore user-installed certificates, so they can only be filtered on platforms where the user's CA is trusted.
+- **Ads inside media:** ads stitched into a media stream on the server can't be told apart from content.
+- **Bypass:** clients with hardcoded DNS-over-HTTPS or IP addresses, or with private or encrypted DNS turned on, never reach silencio.
+- **Availability:** a device pointed at silencio can't look up any name while silencio is down.
+
+## Docs
+
+- [Rulesets](docs/RULESETS.md): the rule file format.
+- [CLAUDE.md](CLAUDE.md): architecture, decisions and contributor rules.
+
+## Development
+
+```sh
+make test   # go test -race ./...
+make lint   # go vet, gofmt, go mod tidy and prettier checks
+make build  # bin/silencio
+```

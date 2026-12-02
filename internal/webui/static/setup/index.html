@@ -1,0 +1,247 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#1d5c50" />
+    <title>Set up this device · silencio</title>
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="stylesheet" href="/style.css" />
+    <script src="/setup.js" type="module"></script>
+  </head>
+  <body>
+    <div class="shell">
+      <nav class="side" id="nav" aria-label="Pages">
+        <noscript>
+          <a class="tab" href="/overview/">Overview</a>
+          <a class="tab" href="/rulesets/">Rulesets</a>
+          <a class="tab" href="/setup/" aria-current="page">Setup</a>
+        </noscript>
+      </nav>
+      <div class="content">
+        <header class="topbar" id="topbar"></header>
+        <div id="banner"></div>
+        <main id="main">
+          <section class="intro">
+            <h1>Set up this device</h1>
+            <p>
+              Two things make silencio work: this device must trust silencio's certificate and use silencio as its DNS server.
+              You only need to do this once per device.
+            </p>
+            <p class="muted">
+              silencio only acts on the hosts in your rulesets. Everything else goes straight to your usual DNS and is never decrypted.
+            </p>
+            <a class="pill" id="summary" href="#check" data-state="checking">
+              <span data-when="checking">Checking this device…</span>
+              <span data-when="ok"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8 12.5l3 3 5-6"/></svg>This device is ready</span>
+              <span data-when="dns"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17.5v.5"/></svg>Not ready yet. Follow the steps</span>
+              <span data-when="error">Couldn't load details</span>
+            </a>
+            <noscript>
+              <p class="note warn">
+                Without JavaScript the fingerprint and the check are unavailable. The download still works, and silencio's address is the one in this page's address bar.
+              </p>
+            </noscript>
+          </section>
+
+          <ol class="steps">
+            <li class="card" id="step-1">
+              <div class="step-head">
+                <span class="step-number" aria-hidden="true">1</span>
+                <h2>Trust the certificate</h2>
+              </div>
+              <p>Download it, then install it and turn on full trust. Without that, this device will refuse silencio's connections.</p>
+              <a class="button big" href="/ca.crt" download>
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 11l5 5 5-5M5 20h14"/></svg>
+                Download certificate
+              </a>
+
+              <div class="platforms">
+                <h3>Then install it on this device</h3>
+            <details class="platform">
+              <summary>
+                <span>Phone or tablet<small>Settings shows “Profile Downloaded”</small></span>
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+              </summary>
+              <div class="platform-body">
+                <ol>
+                  <li>Open this page in the device's built-in browser, download the certificate and choose Allow.</li>
+                  <li>Open Settings and tap <strong>Profile Downloaded</strong> at the top. Tap Install and enter your passcode.</li>
+                  <li>Go to Settings, General, About, <strong>Certificate Trust Settings</strong>, and switch on full trust for silencio. Installing alone isn't enough.</li>
+                </ol>
+              </div>
+            </details>
+            <details class="platform">
+              <summary>
+                <span>Phone or tablet<small>Install from Security settings</small></span>
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+              </summary>
+              <div class="platform-body">
+                <ol>
+                  <li>Download the certificate.</li>
+                  <li>Open Settings, Security (sometimes Security &amp; privacy, then More security settings), then <strong>Encryption &amp; credentials</strong>.</li>
+                  <li>Tap <strong>Install a certificate</strong>, then <strong>CA certificate</strong>, confirm the warning and pick the file you downloaded.</li>
+                </ol>
+                <p class="small muted">Menu names vary by maker. Many apps ignore certificates you add yourself; those apps stay unfiltered.</p>
+              </div>
+            </details>
+            <details class="platform">
+              <summary>
+                <span>Laptop or desktop<small>With a keychain app</small></span>
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+              </summary>
+              <div class="platform-body">
+                <ol>
+                  <li>Double-click the downloaded file to add it to your keychain.</li>
+                  <li>Open the keychain app and find <strong>silencio</strong> under certificates. Double-click it.</li>
+                  <li>Expand <strong>Trust</strong> and set “When using this certificate” to <strong>Always Trust</strong>. Close the window and enter your password.</li>
+                </ol>
+              </div>
+            </details>
+            <details class="platform">
+              <summary>
+                <span>Laptop or desktop<small>With a certificate manager</small></span>
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+              </summary>
+              <div class="platform-body">
+                <ol>
+                  <li>Open the downloaded file and choose <strong>Install Certificate</strong>.</li>
+                  <li>Pick <strong>Local Machine</strong>, then place the certificate in the <strong>Trusted Root Certification Authorities</strong> store.</li>
+                  <li>Finish and restart your browser.</li>
+                </ol>
+                <p class="small muted">Some browsers keep their own list. If this one doesn't trust it, import the file in the browser's certificate settings under Authorities.</p>
+              </div>
+            </details>
+              </div>
+
+              <div class="field">
+                <span class="field-label">Fingerprint (SHA-256). It should match what your device shows while installing.</span>
+                <code class="fingerprint" id="fingerprint">loading…</code>
+                <button class="button quiet" type="button" data-copy="fingerprint">
+                  <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h8"/></svg>
+                  <span aria-live="polite">Copy</span>
+                </button>
+              </div>
+              <p class="small muted" id="expires"></p>
+            </li>
+
+            <li class="card" id="step-2">
+              <div class="step-head">
+                <span class="step-number" aria-hidden="true">2</span>
+                <h2>Use silencio for DNS</h2>
+              </div>
+              <p>Set this device's DNS server to silencio's address. silencio answers for the hosts it filters and passes every other lookup on to your network's usual DNS.</p>
+
+              <div class="field">
+                <span class="field-label">DNS server</span>
+                <span class="value mono" id="ip">…</span>
+                <button class="button quiet" type="button" data-copy="ip">
+                  <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h8"/></svg>
+                  <span aria-live="polite">Copy</span>
+                </button>
+              </div>
+
+              <div class="platforms">
+                <h3>Where to set it</h3>
+            <details class="platform">
+              <summary>
+                <span>Phone or tablet<small>Wi-Fi network details, Configure DNS</small></span>
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+              </summary>
+              <div class="platform-body">
+                <ol>
+                  <li>Open Settings, then Wi-Fi, and tap the info button next to the connected network.</li>
+                  <li>Tap <strong>Configure DNS</strong>, choose <strong>Manual</strong>, delete the servers listed and add silencio's address.</li>
+                  <li>Tap Save. Repeat on every Wi-Fi network where you want filtering.</li>
+                </ol>
+              </div>
+            </details>
+            <details class="platform">
+              <summary>
+                <span>Phone or tablet<small>Wi-Fi network settings, IP settings</small></span>
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+              </summary>
+              <div class="platform-body">
+                <ol>
+                  <li>Open Settings, then Wi-Fi, and open the connected network's settings (sometimes under Advanced or Modify).</li>
+                  <li>Set <strong>IP settings</strong> to <strong>Static</strong>, keep the address it fills in and enter silencio's address as <strong>DNS 1</strong>. Clear DNS 2.</li>
+                  <li>Turn off <strong>Private DNS</strong> under Network settings, or it skips silencio.</li>
+                </ol>
+                <p class="small muted">Menu names vary by maker.</p>
+              </div>
+            </details>
+            <details class="platform">
+              <summary>
+                <span>Laptop or desktop<small>Network settings, DNS</small></span>
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+              </summary>
+              <div class="platform-body">
+                <ol>
+                  <li>Open the network settings for the Wi-Fi or Ethernet connection you use, then its details or properties.</li>
+                  <li>Find <strong>DNS</strong> (sometimes “Edit DNS server assignment”), switch it to manual and replace every server with silencio's address.</li>
+                  <li>Turn off any secure or encrypted DNS in the browser's privacy settings, or the browser skips silencio.</li>
+                </ol>
+              </div>
+            </details>
+              </div>
+
+              <p class="small muted">
+                Remove every other DNS server, IPv6 ones included, or the device may use them and skip silencio. If silencio stops, this device can't look up any names until you undo this step.
+              </p>
+            </li>
+
+            <li class="card check" id="check" data-state="checking">
+              <div class="step-head">
+                <span class="step-number" aria-hidden="true">3</span>
+                <h2>Check it works</h2>
+              </div>
+
+              <div class="state" data-when="checking" role="status">
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+                <p class="state-title">Checking this device…</p>
+              </div>
+
+              <div class="state" data-when="ok" role="status">
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8 12.5l3 3 5-6"/></svg>
+                <div>
+                  <p class="state-title">This device trusts silencio</p>
+                  <p>The certificate is trusted and this device uses silencio for DNS. Apps that ignore added certificates stay unfiltered.</p>
+                </div>
+              </div>
+
+              <div class="state" data-when="dns" role="status">
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17.5v.5"/></svg>
+                <div>
+                  <p class="state-title">This device isn't ready</p>
+                  <p>It couldn't make a trusted connection to silencio by name. Common causes:</p>
+                </div>
+              </div>
+
+              <ol class="reasons" data-when="dns">
+                <li>The certificate isn't installed, or full trust isn't switched on. Repeat step 1.</li>
+                <li>The DNS server isn't set, or another one is still listed. Repeat step 2.</li>
+                <li>A private relay, tracking protection that hides your IP address, a VPN, or the browser's own secure DNS sends lookups elsewhere. Turn it off for this network.</li>
+              </ol>
+
+              <div class="state" data-when="error" role="status">
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17.5v.5"/></svg>
+                <p>Couldn't load details from silencio. Reload the page.</p>
+              </div>
+
+              <button class="button quiet" type="button" id="recheck">
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.5-5.8M20 4v5h-5"/></svg>
+                Check again
+              </button>
+            </li>
+          </ol>
+        </main>
+        <footer>
+          <p>silencio <span id="version"></span>. This page is only reachable on your local network.</p>
+        </footer>
+      </div>
+    </div>
+  </body>
+</html>
