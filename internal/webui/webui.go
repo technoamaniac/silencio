@@ -47,15 +47,20 @@ type PinnedHosts interface {
 	Forget(client netip.Addr, host string) error
 }
 
+// Rules lists the loaded rulesets and the hosts they intercept; both may change while silencio runs.
+type Rules interface {
+	Rulesets() []*ruleset.Ruleset
+	Hosts() []string
+}
+
 // Config holds what the web UI shows; an empty AdminPassword turns the admin endpoints off.
 type Config struct {
 	Version       string
 	StartedAt     time.Time
 	IP            netip.Addr // The address devices use as their DNS server.
 	Root          *x509.Certificate
-	Hosts         []string // The intercepted hosts, each with its subdomains.
-	CheckHost     string   // A name only silencio's DNS answers and whose HTTPS the proxy answers, so the page can test DNS and trust together.
-	Rulesets      []*ruleset.Ruleset
+	CheckHost     string // A name only silencio's DNS answers and whose HTTPS the proxy answers, so the page can test DNS and trust together.
+	Rules         Rules
 	Names         []string       // When set, the only host names the web UI answers to; otherwise it answers to IP addresses and localhost.
 	Proxies       []netip.Prefix // Reverse proxies whose X-Forwarded-For is believed when telling devices apart.
 	AdminPassword string

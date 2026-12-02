@@ -95,9 +95,8 @@ func newFixture(t *testing.T, adminPassword string) *fixture {
 		StartedAt:     time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC),
 		IP:            netip.MustParseAddr("192.168.1.2"),
 		Root:          f.root,
-		Hosts:         []string{"api.example.com", "example.com"},
 		CheckHost:     "check.silencio.internal",
-		Rulesets:      []*ruleset.Ruleset{rs},
+		Rules:         fakeRules{rs},
 		AdminPassword: adminPassword,
 		Activity:      f.events,
 		Metrics:       fakeMetrics{},
@@ -480,3 +479,10 @@ func TestClientAddrTrustsForwardedForOnlyFromProxies(t *testing.T) {
 		})
 	}
 }
+
+// fakeRules serves one fixed ruleset.
+type fakeRules struct{ *ruleset.Ruleset }
+
+func (f fakeRules) Rulesets() []*ruleset.Ruleset { return []*ruleset.Ruleset{f.Ruleset} }
+
+func (f fakeRules) Hosts() []string { return []string{"api.example.com", "example.com"} }

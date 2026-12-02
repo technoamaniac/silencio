@@ -9,13 +9,13 @@ decrypts it with its own CA, and blocks requests or rewrites response bodies
 - **Safe:** if a rewrite fails, the original response is forwarded.
 - **Ships as** a single static binary and a container image.
 
-> Status: early development. The proxy, DNS server and web UI work; ruleset subscriptions, reloading and packaging are still to come.
+> Status: early development. The proxy, DNS server and web UI work; packaging and a web UI view of subscriptions are still to come.
 
 ## How it works
 
 1. Open `https://<silencio's IP>:8443/` on each device and accept the browser's warning about the self-signed certificate once (or give silencio your own with `SILENCIO_WEB_CERT` and `SILENCIO_WEB_KEY`; `SILENCIO_WEB_HOSTS` makes it answer only to the names you list, for use behind a reverse proxy; by default it refuses every name; `SILENCIO_WEB_PROXIES` names the proxies whose `X-Forwarded-For` is believed, so sign-in limits count each visitor, not the proxy): it has the root certificate with install steps, how to set the device's DNS to silencio, and a check that tells you when it works.
 2. Set the device's DNS server to silencio's IP, removing every other server (IPv6 ones included).
-3. Write or add rulesets. See [docs/RULESETS.md](docs/RULESETS.md).
+3. Write or add rulesets, or subscribe to ones others publish with `SILENCIO_SUBSCRIPTIONS`. See [docs/RULESETS.md](docs/RULESETS.md).
 
 ## Running
 
@@ -25,7 +25,7 @@ silencio is configured entirely with `SILENCIO_*` variables, usually in a `.env`
 silencio serve
 ```
 
-`silencio help` lists every setting. Variables in the real environment win over the file, and `SILENCIO_ENV_FILE` points at a different file. By default silencio listens on 443 (intercepted HTTPS), 53 (DNS) and 8443 (web UI), answers DNS with the address of its default route, and sends every other lookup to the host's own DNS servers (`SILENCIO_UPSTREAM_DNS` overrides them). Set `SILENCIO_ADMIN_PASSWORD` to turn on the admin pages (live feed, devices, top hosts); everyone on the network can still see the overview, rulesets and setup. Counts, device names and learned hosts live in `silencio.db` in the data directory; silencio never stores a history of what was requested. To find what a ruleset should match, set `SILENCIO_CAPTURE_DIR` to save intercepted response bodies for a while; they hold account data, so keep the directory private and delete the files afterwards.
+`silencio help` lists every setting. Variables in the real environment win over the file, and `SILENCIO_ENV_FILE` points at a different file. By default silencio listens on 443 (intercepted HTTPS), 53 (DNS) and 8443 (web UI), answers DNS with the address of its default route, and sends every other lookup to the host's own DNS servers (`SILENCIO_UPSTREAM_DNS` overrides them). Set `SILENCIO_ADMIN_PASSWORD` to turn on the admin pages (live feed, devices, top hosts); everyone on the network can still see the overview, rulesets and setup. Subscribed rulesets (`SILENCIO_SUBSCRIPTIONS`, HTTPS URLs) are downloaded into the data directory and checked daily; `kill -HUP` reloads the rulesets without a restart, and an invalid change keeps the old ones. Counts, device names and learned hosts live in `silencio.db` in the data directory; silencio never stores a history of what was requested. To find what a ruleset should match, set `SILENCIO_CAPTURE_DIR` to save intercepted response bodies for a while; they hold account data, so keep the directory private and delete the files afterwards.
 
 ### Docker
 

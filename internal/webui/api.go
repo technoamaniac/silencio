@@ -93,7 +93,8 @@ func (s *Server) serveMetrics(w http.ResponseWriter, req *http.Request) {
 	}
 
 	rules := 0
-	for _, rs := range s.cfg.Rulesets {
+	rulesets := s.cfg.Rules.Rulesets()
+	for _, rs := range rulesets {
 		rules += len(rs.Rules)
 	}
 
@@ -111,7 +112,7 @@ func (s *Server) serveMetrics(w http.ResponseWriter, req *http.Request) {
 		TopClients *[]metrics.TopClient `json:"topClients,omitempty"`
 	}{
 		Range: snap.Range, Buckets: snap.Buckets, Totals: snap.Totals,
-		Loaded: loaded{Rules: rules, Hosts: len(s.cfg.Hosts), Rulesets: len(s.cfg.Rulesets)},
+		Loaded: loaded{Rules: rules, Hosts: len(s.cfg.Rules.Hosts()), Rulesets: len(rulesets)},
 	}
 	if s.sessions.signedIn(req) {
 		hosts, clients := append([]metrics.TopHost{}, snap.TopHosts...), append([]metrics.TopClient{}, snap.TopClients...)
@@ -187,7 +188,7 @@ func (s *Server) serveRulesets(w http.ResponseWriter, _ *http.Request) {
 	}
 
 	list := []rulesetInfo{}
-	for _, rs := range s.cfg.Rulesets {
+	for _, rs := range s.cfg.Rules.Rulesets() {
 		info := rulesetInfo{Name: rs.Name, Rules: len(rs.Rules), Hosts: rs.Domains.List(), Skipped: []skippedLine{}}
 		for _, skipped := range rs.Skipped {
 			info.Skipped = append(info.Skipped, skippedLine{Line: skipped.Line, Text: skipped.Text, Reason: skipped.Reason})

@@ -37,7 +37,7 @@ Layers; packages import downward only, and only `cmd/silencio` knows concrete ty
   dnsserver  proxy  webui                       edges: talk to clients
   metrics  clients  pinning                     state kept about what happened and who for, in SQLite
   db                                            opens the database and runs its migrations
-  certauthority  resolver  pinning  subscription  infrastructure: implement interfaces the edges and engine declare (subscription planned)
+  certauthority  resolver  pinning  subscription  rulebook   infrastructure: implement interfaces the edges and engine declare
   ruleset  transform/*                          turn ruleset files into rules
   activity  capture                             events: what silencio did, in memory and streamed; debug dumps of responses
   engine                                        decisions: what to do with each request and response
@@ -58,6 +58,8 @@ Layers; packages import downward only, and only `cmd/silencio` knows concrete ty
 | `proxy`              | Reads SNI, splices or decrypts, runs the engine per request, forwards upstream over HTTP/1.1 or HTTP/2                                                |
 | `resolver`           | Real addresses from the upstream DNS servers over TCP, cached a minute                                                                                |
 | `dnsserver`          | Answers intercepted hosts with silencio's address, empty HTTPS/SVCB answers (defeats ECH), forwards the rest upstream                                 |
+| `rulebook`           | The loaded rulesets, their engine and intercepted hosts; `Reload` swaps them atomically and keeps the old ones if the new are invalid                 |
+| `subscription`       | Downloads ruleset URLs (HTTPS only) on a schedule into the data directory, validated, and tells the rulebook to reload                                |
 | `pinning`            | Learns per client which hosts reject silencio's certificate and saves them                                                                            |
 | `config`             | `SILENCIO_*` settings from the environment and a `.env` file                                                                                          |
 | `webui`              | Web UI (overview, live feed, devices, rulesets, setup) and its JSON API; static files embedded from `internal/webui/static/`                          |
@@ -68,19 +70,13 @@ Layers; packages import downward only, and only `cmd/silencio` knows concrete ty
 | `db`                 | Opens `silencio.db` (SQLite, WAL) and applies the embedded `migrations/NNN_*.sql`; the only package that imports the driver                           |
 | `atomicfile`         | Writes files so readers never see half of one                                                                                                         |
 
-Planned packages, created when their code is written:
-
-| Package        | One job                                                    |
-| -------------- | ---------------------------------------------------------- |
-| `subscription` | Downloads ruleset URLs on a schedule and triggers a reload |
-
 Request lifecycle: `dnsserver` answers for owned names and forwards the rest → `proxy` reads SNI and splices (host not owned, or client pins its certificate), closes (no SNI) or issues a leaf → `engine.ActionFor` returns `Allow` if an exception rule matches, otherwise the first matching blocking rule's action (`Abort` = drop the connection, `Block` = empty response) → `resolver` finds the real server → if `engine.WillRewrite`, the proxy buffers the body and `engine.RewriteResponse` decodes it once, runs every matching rewrite rule in order and fixes headers.
 
 Principles:
 
 - **Fail open at runtime:** if decoding, buffering or a transform fails, the original response is forwarded untouched and a warning is logged.
 - **Fail loud at startup:** a misused silencio modifier or a body-editing rule without a `||host` anchor stops the load. Standard filter syntax silencio doesn't support is skipped and reported, as ad blockers do, so existing lists still load.
-- **Immutable runtime state:** the engine and domain set are built once; a reload builds new ones and swaps them atomically.
+- **Immutable runtime state:** the engine and domain set are built once; a reload (SIGHUP, or a subscription that changed) builds new ones and swaps them atomically, keeping the old ones if the new fail to load.
 - **Every block or rewrite logs** `ruleset`, `rule` and `action`, or the applied rules and `removed`.
 
 Proxy lessons from the prototype:
@@ -107,6 +103,7 @@ Proxy lessons from the prototype:
 - **The web UI is HTTPS on its own port (8443), opened by IP, with a self-signed certificate (or `SILENCIO_WEB_CERT`/`SILENCIO_WEB_KEY`):** devices download the root before they trust it, so they accept the browser warning once; port 80 is not used, and requests addressed by any name are refused with 421, which defeats DNS rebinding. The check uses `check.silencio.internal` (the private-use `.internal` domain), which only silencio's DNS answers: HTTPS to it, answered by the proxy, succeeds only if DNS reaches silencio and the root is trusted. A host under a real intercepted domain failed on devices whose tracking protection treats ad domains specially. The UI is static HTML/CSS/JS (ES modules) with no build step and no external requests, and the setup page and certificate download work without JavaScript; `make ui` previews it with fake data and no Go server.
 - **Every request and lookup becomes one `activity.Event`:** the proxy and DNS server record it, the `Log` numbers it and passes it to `metrics` and `clients`, and the web UI streams it as server-sent events to the admin only. Only counts and settings are stored, in SQLite; no request history is ever written to disk, and the live feed stays in memory. The admin signs in with `SILENCIO_ADMIN_PASSWORD` (in-memory sessions, `HttpOnly` `SameSite=Strict` cookie); with no password the admin endpoints answer 401.
 - **State lives in one SQLite file, `silencio.db`, behind `database/sql`:** counts per hour (so ranges and tops are `GROUP BY` queries), device names the admin chose, and learned pinned hosts. Schema changes are new numbered files in `internal/db/migrations/`, tracked with `PRAGMA user_version`. The pool has one connection, so writers never collide, and metrics are batched in memory and written every few seconds. The CA files stay plain files. `pinned.json` from earlier versions is imported once and renamed.
+- **Rulesets come from two places:** files in `SILENCIO_RULESETS` and subscriptions (`SILENCIO_SUBSCRIPTIONS`, HTTPS URLs) cached in `data/subscriptions/`, checked with `If-None-Match`/`If-Modified-Since`, size-capped and parsed before they replace a working copy. A subscribed list is trusted like a local one, since it can make silencio decrypt more hosts; startup never waits on the network.
 - **Layout follows go.dev's server layout:** `cmd/` + `internal/`, no `pkg/`, since silencio is an application, not a library.
 
 ## Layout

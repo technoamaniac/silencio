@@ -11,25 +11,28 @@ import (
 	"net/netip"
 	"os"
 	"strings"
+	"time"
 )
 
 // Config is everything silencio needs to start.
 type Config struct {
-	EnvFile         string // The .env file that was read, or empty when there was none.
-	DataDir         string
-	RulesetDir      string
-	ProxyAddr       string
-	DNSAddr         string
-	WebAddr         string
-	IPv4            netip.Addr       // The address DNS answers point to.
-	IPv6            netip.Addr       // Optional; without it, AAAA answers are empty.
-	UpstreamDNS     []netip.AddrPort // Where lookups for hosts silencio doesn't intercept go.
-	WebHosts        []string
-	WebProxies      []netip.Prefix
-	WebCert, WebKey string // Optional files replacing the web UI's self-signed certificate.
-	AdminPassword   string // Empty turns the admin pages off.
-	CaptureDir      string // Empty turns response capture off.
-	LogLevel        slog.Level
+	EnvFile              string // The .env file that was read, or empty when there was none.
+	DataDir              string
+	RulesetDir           string
+	ProxyAddr            string
+	DNSAddr              string
+	WebAddr              string
+	IPv4                 netip.Addr       // The address DNS answers point to.
+	IPv6                 netip.Addr       // Optional; without it, AAAA answers are empty.
+	UpstreamDNS          []netip.AddrPort // Where lookups for hosts silencio doesn't intercept go.
+	WebHosts             []string
+	WebProxies           []netip.Prefix
+	WebCert, WebKey      string // Optional files replacing the web UI's self-signed certificate.
+	Subscriptions        []string
+	SubscriptionInterval time.Duration
+	AdminPassword        string // Empty turns the admin pages off.
+	CaptureDir           string // Empty turns response capture off.
+	LogLevel             slog.Level
 }
 
 // setting is one SILENCIO_* variable, its default and what it's for.
@@ -41,6 +44,8 @@ var settings = []setting{
 	{"SILENCIO_ENV_FILE", ".env", "file of KEY=VALUE lines read at startup; the environment wins over it"},
 	{"SILENCIO_DATA", "data", "directory for the root CA and learned state"},
 	{"SILENCIO_RULESETS", "rulesets", "directory of ruleset files (*.txt)"},
+	{"SILENCIO_SUBSCRIPTIONS", "", "https:// URLs of ruleset files to download and keep up to date, comma-separated; they are loaded after the files in SILENCIO_RULESETS"},
+	{"SILENCIO_SUBSCRIPTION_INTERVAL", "24h", "how often subscriptions are checked for changes, at least 1h"},
 	{"SILENCIO_LISTEN_HTTPS", ":443", "address for intercepted HTTPS"},
 	{"SILENCIO_LISTEN_DNS", ":53", "address for DNS (UDP and TCP)"},
 	{"SILENCIO_LISTEN_WEB", ":8443", "address for the web UI (HTTPS)"},
@@ -139,6 +144,18 @@ func Load(environ []string) (Config, error) {
 		}
 
 		cfg.WebProxies = append(cfg.WebProxies, prefix)
+	}
+
+	for _, entry := range strings.Split(values["SILENCIO_SUBSCRIPTIONS"], ",") {
+		if entry = strings.TrimSpace(entry); entry != "" {
+			cfg.Subscriptions = append(cfg.Subscriptions, entry)
+		}
+	}
+
+	var intervalErr error
+	cfg.SubscriptionInterval, intervalErr = time.ParseDuration(values["SILENCIO_SUBSCRIPTION_INTERVAL"])
+	if intervalErr != nil || cfg.SubscriptionInterval < time.Hour {
+		return Config{}, errors.New("SILENCIO_SUBSCRIPTION_INTERVAL: use a duration of at least 1h, such as 24h")
 	}
 
 	cfg.WebCert, cfg.WebKey = values["SILENCIO_WEB_CERT"], values["SILENCIO_WEB_KEY"]

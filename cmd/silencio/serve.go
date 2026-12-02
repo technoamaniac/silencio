@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -9,8 +10,11 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"os"
+	"os/signal"
 	"path/filepath"
 	"slices"
+	"syscall"
 	"time"
 
 	"github.com/technoamaniac/silencio/internal/activity"
@@ -20,14 +24,13 @@ import (
 	"github.com/technoamaniac/silencio/internal/config"
 	"github.com/technoamaniac/silencio/internal/db"
 	"github.com/technoamaniac/silencio/internal/dnsserver"
-	"github.com/technoamaniac/silencio/internal/domains"
-	"github.com/technoamaniac/silencio/internal/engine"
 	"github.com/technoamaniac/silencio/internal/metrics"
 	"github.com/technoamaniac/silencio/internal/pinning"
 	"github.com/technoamaniac/silencio/internal/proxy"
 	"github.com/technoamaniac/silencio/internal/resolver"
-	"github.com/technoamaniac/silencio/internal/rule"
+	"github.com/technoamaniac/silencio/internal/rulebook"
 	"github.com/technoamaniac/silencio/internal/ruleset"
+	"github.com/technoamaniac/silencio/internal/subscription"
 	"github.com/technoamaniac/silencio/internal/webui"
 )
 
@@ -36,34 +39,32 @@ const checkHost = "check.silencio.internal"
 
 // serve builds every component from cfg and runs the listeners until ctx is cancelled or one of them fails.
 func serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
-	files, err := filepath.Glob(filepath.Join(cfg.RulesetDir, "*.txt"))
-	if err != nil || len(files) == 0 {
-		return fmt.Errorf("no rulesets (*.txt) in %s", cfg.RulesetDir)
-	}
-
 	startedAt := time.Now()
 	loader := ruleset.NewLoader(builtinTransforms())
-	var rulesets []*ruleset.Ruleset
-	var rules []rule.Rule
-	var hosts []string
-	for _, file := range files {
-		rs, err := loader.LoadFile(file)
-		if err != nil {
-			return err
-		}
-
-		rulesets = append(rulesets, rs)
-
-		for _, skipped := range rs.Skipped {
-			log.Warn("skipped unsupported ruleset line", "ruleset", rs.Name, "line", skipped.Line, "reason", skipped.Reason)
-		}
-
-		rules = append(rules, rs.Rules...)
-		hosts = append(hosts, rs.Domains.List()...)
+	subscriptionDir := filepath.Join(cfg.DataDir, "subscriptions")
+	book, err := rulebook.New(loader, log, cfg.RulesetDir, subscriptionDir)
+	if err != nil {
+		return err
 	}
 
-	intercepted := domains.NewSet(hosts)
-	zones := intercepted.List()
+	if len(book.Rulesets()) == 0 && len(cfg.Subscriptions) == 0 {
+		return fmt.Errorf("no rulesets (*.txt) in %s and no SILENCIO_SUBSCRIPTIONS", cfg.RulesetDir)
+	}
+
+	subscriptions, err := subscription.New(subscription.Config{
+		URLs: cfg.Subscriptions, Dir: subscriptionDir, Interval: cfg.SubscriptionInterval, Log: log,
+		Validate: func(body []byte) error {
+			_, err := loader.Load("subscription", bytes.NewReader(body))
+
+			return err
+		},
+		OnChange: func() { reload(book, log) },
+	})
+	if err != nil {
+		return err
+	}
+
+	zones := book.Hosts()
 
 	ca, err := certauthority.LoadOrCreate(cfg.DataDir)
 	if err != nil {
@@ -182,19 +183,18 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 
 	log.Info("silencio started",
 		"version", version, "env_file", cfg.EnvFile, "https", proxyListener.Addr(), "dns", dnsPacketConn.LocalAddr(), "web", webListener.Addr(), "answer", cfg.IPv4, "upstream", cfg.UpstreamDNS,
-		"rulesets", len(files), "rules", len(rules), "hosts", zones, "admin", cfg.AdminPassword != "")
+		"rulesets", len(book.Rulesets()), "subscriptions", len(cfg.Subscriptions), "hosts", len(zones), "admin", cfg.AdminPassword != "")
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	filter := engine.New(rules, log)
 	services := []func() error{
 		func() error {
 			return proxy.New(proxy.Config{
 				CheckHost:    checkHost,
-				Engine:       filter,
+				Engine:       book,
 				Certificates: ca,
-				Domains:      intercepted,
+				Domains:      book,
 				Passthrough:  learner,
 				Recorder:     events,
 				Capturer:     capturer,
@@ -203,7 +203,7 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 			}).Serve(ctx, proxyListener)
 		},
 		func() error {
-			return dnsserver.New(dnsserver.Config{Domains: domains.NewSet(append(hosts, checkHost)), IPv4: cfg.IPv4, IPv6: cfg.IPv6, Upstream: cfg.UpstreamDNS, Recorder: events, Log: log}).Serve(ctx, dnsPacketConn, dnsListener)
+			return dnsserver.New(dnsserver.Config{Domains: withHost{book, checkHost}, IPv4: cfg.IPv4, IPv6: cfg.IPv6, Upstream: cfg.UpstreamDNS, Recorder: events, Log: log}).Serve(ctx, dnsPacketConn, dnsListener)
 		},
 		func() error {
 			return webui.New(webui.Config{
@@ -211,11 +211,10 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 				StartedAt:     startedAt,
 				IP:            cfg.IPv4,
 				Root:          ca.Root(),
-				Hosts:         zones,
 				CheckHost:     checkHost,
 				Names:         cfg.WebHosts,
 				Proxies:       cfg.WebProxies,
-				Rulesets:      rulesets,
+				Rules:         book,
 				AdminPassword: cfg.AdminPassword,
 				Activity:      events,
 				Metrics:       counts,
@@ -223,6 +222,25 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 				Pinned:        learner,
 				Log:           log,
 			}).Serve(ctx, webListener)
+		},
+		func() error {
+			hangups := make(chan os.Signal, 1)
+			signal.Notify(hangups, syscall.SIGHUP)
+			defer signal.Stop(hangups)
+
+			for {
+				select {
+				case <-hangups:
+					reload(book, log)
+				case <-ctx.Done():
+					return nil
+				}
+			}
+		},
+		func() error {
+			subscriptions.Run(ctx)
+
+			return nil
 		},
 		func() error {
 			devices.Run(ctx)
@@ -249,4 +267,25 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	}
 
 	return err
+}
+
+// withHost is a set of intercepted hosts that also answers for one more name.
+type withHost struct {
+	hosts interface{ Contains(string) bool }
+	extra string
+}
+
+func (w withHost) Contains(host string) bool {
+	return host == w.extra || w.hosts.Contains(host)
+}
+
+// reload loads the rulesets again, keeping the current ones if the new ones are invalid.
+func reload(book *rulebook.Rulebook, log *slog.Logger) {
+	if err := book.Reload(); err != nil {
+		log.Error("could not reload rulesets, keeping the previous ones", "err", err)
+
+		return
+	}
+
+	log.Info("reloaded rulesets", "rulesets", len(book.Rulesets()), "hosts", len(book.Hosts()))
 }
