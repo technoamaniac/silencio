@@ -44,6 +44,14 @@ silencio serve
 - [Rulesets](docs/RULESETS.md): the rule file format.
 - [CLAUDE.md](CLAUDE.md): architecture, decisions and contributor rules.
 
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md); report security problems as described in [SECURITY.md](SECURITY.md).
+
+## License
+
+[MIT](LICENSE)
+
 ## Development
 
 ```sh

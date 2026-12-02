@@ -185,6 +185,14 @@ Markdown is formatted with prettier through `npx` (version pinned in the `Makefi
 
 `make test` and `make lint` pass before every commit.
 
+## Dependencies and pins
+
+Everything is pinned: GitHub Actions by commit SHA, container base images by digest, Go modules by `go.sum` (CI runs `go mod verify`). Dependabot waits seven days before proposing a new version, so a hijacked release is likely caught first; do not shorten that except for a security fix.
+
+## Releases
+
+Pushing a tag like `v1.2.3` runs `.github/workflows/release.yml`: the `build` job tests and builds the archives with a read-only token and no secrets, and the `publish` job, which checks out no code, attests their provenance (`gh attestation verify`), writes `SHA256SUMS` and creates the release with its `CHANGELOG.md` section. Every stable version needs a changelog entry or the release fails. Keep workflows on `permissions: {}` with read access granted per job.
+
 ## Private notes
 
 If `local/` exists (gitignored), it holds private rulesets for real sites in `local/rulesets/`. Never move its contents into committed files.
