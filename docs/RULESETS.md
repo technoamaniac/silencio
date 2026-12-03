@@ -50,6 +50,6 @@ Modifiers follow the last `$`, separated by commas. Escape a literal `,` or `$` 
 
 ## Errors and skipped lines
 
-- **Skipped and reported:** standard syntax silencio doesn't support, as ad blockers do with syntax they don't know. This covers cosmetic rules (`##`), regular-expression rules (`/…/`), and modifiers such as `$third-party` or `$script` that a proxy can't evaluate.
+- **Skipped and reported:** standard syntax silencio doesn't support, as ad blockers do with syntax they don't know. This covers cosmetic rules (`##`), regular-expression rules (`/…/`), and modifiers such as `$third-party` or `$script` that a proxy can't evaluate. A blocking rule anchored on a public suffix, such as `||co.uk^`, is skipped too, because silencio would have to decrypt every site under it.
 - **Errors that stop the load:** a misused silencio modifier, such as a bad field path, an unknown option or a body rule without `||host`.
 - **At runtime:** if a body can't be decoded or a modifier fails on it, the original response is forwarded and a warning is logged.

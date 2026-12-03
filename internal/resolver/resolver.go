@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/technoamaniac/silencio/internal/iprange"
 )
 
 const (
@@ -22,8 +24,8 @@ const (
 // Config lists the upstream DNS servers to ask.
 type Config struct {
 	Servers []netip.AddrPort
-	// NeverDial holds silencio's own addresses and the sinkhole answers blocklists give, so an upstream that hands silencio its own address can't make it connect to itself.
-	NeverDial []netip.Prefix
+	// NeverDial holds silencio's own, local and sinkhole addresses, so neither a looping upstream nor a client can make it connect to them.
+	NeverDial iprange.Set
 }
 
 // Resolver looks up and dials hosts through the upstream DNS servers; it is safe for concurrent use.
@@ -84,8 +86,8 @@ func (r *Resolver) DialContext(ctx context.Context, network, address string) (ne
 
 	var errs []error
 	for _, addr := range addrs {
-		if slices.ContainsFunc(r.cfg.NeverDial, func(p netip.Prefix) bool { return p.Contains(addr) }) {
-			errs = append(errs, fmt.Errorf("%s resolved to %s, which is silencio itself or a sinkhole: the upstream DNS must return real addresses, so don't forward this host to silencio", host, addr))
+		if r.cfg.NeverDial.Contains(addr) {
+			errs = append(errs, fmt.Errorf("%s resolved to %s, which is silencio itself, a local address or a sinkhole: the upstream DNS must return public addresses, so don't forward this host to silencio", host, addr))
 
 			continue
 		}

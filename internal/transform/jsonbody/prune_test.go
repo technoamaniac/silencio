@@ -62,7 +62,9 @@ func TestPruneRejects(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := tr.Apply(t.Context(), nil, []byte("not json")); err == nil {
-		t.Error("Apply on non-JSON succeeded, want an error")
+	for _, body := range []string{"not json", `{"a":1}` + "\n" + `{"b":2}`, `{"a":1} trailing`} {
+		if _, err := tr.Apply(t.Context(), nil, []byte(body)); err == nil {
+			t.Errorf("Apply(%q) succeeded, want an error rather than losing what follows the first value", body)
+		}
 	}
 }

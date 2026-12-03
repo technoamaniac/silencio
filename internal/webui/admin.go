@@ -9,7 +9,6 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -92,6 +91,14 @@ func (s *Server) signIn(w http.ResponseWriter, req *http.Request) {
 
 	sess.mu.Lock()
 	now := time.Now()
+	if len(sess.failures) >= maxSessionKept {
+		for addr, times := range sess.failures {
+			if now.Sub(times[len(times)-1]) >= failureWindow {
+				delete(sess.failures, addr)
+			}
+		}
+	}
+
 	recent := sess.failures[client][:0]
 	for _, at := range sess.failures[client] {
 		if now.Sub(at) < failureWindow {
@@ -99,8 +106,12 @@ func (s *Server) signIn(w http.ResponseWriter, req *http.Request) {
 		}
 	}
 
-	sess.failures[client] = recent
 	limited := len(recent) >= failureLimit
+	if !limited {
+		recent = append(recent, now) // Counted before checking, so concurrent guesses can't slip past the limit; a right password clears it.
+	}
+
+	sess.failures[client] = recent
 	sess.mu.Unlock()
 
 	if limited {
@@ -111,9 +122,6 @@ func (s *Server) signIn(w http.ResponseWriter, req *http.Request) {
 
 	given := sha256.Sum256([]byte(body.Password))
 	if !sess.enabled || subtle.ConstantTimeCompare(given[:], sess.password[:]) != 1 {
-		sess.mu.Lock()
-		sess.failures[client] = append(sess.failures[client], now)
-		sess.mu.Unlock()
 		s.cfg.Log.Warn("wrong admin password", "client", client)
 		http.Error(w, "wrong password", http.StatusUnauthorized)
 
@@ -138,6 +146,7 @@ func (s *Server) signIn(w http.ResponseWriter, req *http.Request) {
 	}
 
 	sess.tokens[token] = now.Add(sessionLife)
+	delete(sess.failures, client)
 	sess.mu.Unlock()
 
 	// Secure and SameSite=Strict keep the cookie off plain HTTP and away from other sites.
@@ -159,17 +168,13 @@ func (s *Server) signOut(w http.ResponseWriter, req *http.Request) {
 
 // clientAddr returns the address of whoever made req, reading X-Forwarded-For only when the connection comes from a configured proxy.
 func (s *Server) clientAddr(req *http.Request) netip.Addr {
-	trusted := func(addr netip.Addr) bool {
-		return slices.ContainsFunc(s.cfg.Proxies, func(prefix netip.Prefix) bool { return prefix.Contains(addr) })
-	}
-
 	host, _, _ := net.SplitHostPort(req.RemoteAddr)
 	client, _ := netip.ParseAddr(host)
 	client = client.Unmap()
 
 	// Walk the chain from the nearest hop; the first address that is not a trusted proxy is the client.
 	hops := strings.Split(strings.Join(req.Header.Values("X-Forwarded-For"), ","), ",")
-	for i := len(hops) - 1; i >= 0 && trusted(client); i-- {
+	for i := len(hops) - 1; i >= 0 && s.cfg.Proxies.Contains(client); i-- {
 		hop, err := netip.ParseAddr(strings.TrimSpace(hops[i]))
 		if err != nil {
 			break

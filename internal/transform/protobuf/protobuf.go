@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/technoamaniac/silencio/internal/transform"
 )
@@ -25,8 +26,9 @@ const (
 )
 
 const (
-	maxFieldNumber = 1<<29 - 1
-	maxDepth       = 64
+	maxFieldNumber  = 1<<29 - 1
+	maxDepth        = 64
+	minMarkerLength = 4
 )
 
 var errNotMessage = errors.New("not a protobuf message")
@@ -88,6 +90,24 @@ func parseMessage(msg []byte, depth int) ([]field, error) {
 	}
 
 	return fields, nil
+}
+
+// parseMarkers splits "a|b" into markers, each at least minMarkerLength bytes so it doesn't match ordinary content by chance; empty means none.
+func parseMarkers(value string) ([][]byte, error) {
+	if value == "" {
+		return nil, nil
+	}
+
+	var markers [][]byte
+	for _, marker := range strings.Split(value, "|") {
+		if len(marker) < minMarkerLength {
+			return nil, fmt.Errorf("contains: markers must be at least %d characters so they don't match ordinary content", minMarkerLength)
+		}
+
+		markers = append(markers, []byte(marker))
+	}
+
+	return markers, nil
 }
 
 // appendBytesField appends a length-delimited field with the given number and payload to dst.

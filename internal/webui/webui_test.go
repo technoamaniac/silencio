@@ -14,6 +14,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -555,5 +557,31 @@ func TestCheckSaysWhichListInterceptsAHost(t *testing.T) {
 		if resp := f.request("GET", "/api/check?host="+url.QueryEscape(bad), "", nil); resp.StatusCode != http.StatusBadRequest {
 			t.Errorf("GET /api/check?host=%q = %d, want 400, since it isn't a domain like example.com", bad, resp.StatusCode)
 		}
+	}
+}
+
+func TestConcurrentGuessesShareTheLimit(t *testing.T) {
+	f := newFixture(t, password)
+	var wg sync.WaitGroup
+	var unlimited atomic.Int32
+	for range 5 * failureLimit {
+		wg.Go(func() {
+			if f.request("POST", "/api/session", `{"password":"wrong"}`, nil).StatusCode != http.StatusTooManyRequests {
+				unlimited.Add(1)
+			}
+		})
+	}
+
+	wg.Wait()
+	if got := unlimited.Load(); got != failureLimit {
+		t.Errorf("concurrent wrong guesses checked = %d, want %d", got, failureLimit)
+	}
+}
+
+func TestClientsOutsideTheAllowedRangesAreForbidden(t *testing.T) {
+	f := newFixture(t, password)
+	f.cfg.AllowedClients = []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}
+	if resp := f.request("GET", "/api/status", "", nil); resp.StatusCode != http.StatusForbidden {
+		t.Errorf("GET /api/status from 192.0.2.1 with only 10.0.0.0/8 allowed = %d, want 403", resp.StatusCode)
 	}
 }

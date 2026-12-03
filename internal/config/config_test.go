@@ -43,7 +43,7 @@ func TestLoadEnvFile(t *testing.T) {
 SILENCIO_LISTEN_DNS=:1053
 export SILENCIO_DATA="/var/lib/silencio"
 SILENCIO_UPSTREAM_DNS = '192.0.2.53, 192.0.2.54:5353'
-SILENCIO_LOG_LEVEL=debug
+SILENCIO_LOG_LEVEL=debug # for now
 SILENCIO_IPV4=10.0.0.5
 TZ=Europe/Example
 `)
@@ -88,6 +88,7 @@ func TestLoadRejects(t *testing.T) {
 		"bad log level":               {"SILENCIO_IPV4=10.0.0.5", "SILENCIO_LOG_LEVEL=loud"},
 		"IPv4 given as IPv6":          {"SILENCIO_IPV4=10.0.0.5", "SILENCIO_IPV6=10.0.0.6"},
 		"misspelled setting":          {"SILENCIO_IPV4=10.0.0.5", "SILENCIO_LISTEN_HTTP=:443"},
+		"allowed client by name":      {"SILENCIO_IPV4=10.0.0.5", "SILENCIO_ALLOWED_CLIENTS=lan.example.com"},
 		"named env file is missing":   {"SILENCIO_IPV4=10.0.0.5", "SILENCIO_ENV_FILE=/nonexistent/.env"},
 		"malformed env file":          {"SILENCIO_IPV4=10.0.0.5", "SILENCIO_ENV_FILE=" + writeEnvFile(t, "SILENCIO_DATA\n")},
 		"misspelled key in env file":  {"SILENCIO_ENV_FILE=" + writeEnvFile(t, "SILENCIO_IPV4=10.0.0.5\nSILENCIO_RULSETS=x\n")},
@@ -124,5 +125,48 @@ func TestUsageListsEverySetting(t *testing.T) {
 		if !strings.Contains(Usage(), s.name+"=") {
 			t.Errorf("Usage() doesn't mention %s", s.name)
 		}
+	}
+}
+
+func TestAllowedClients(t *testing.T) {
+	tests := []struct {
+		name    string
+		environ []string
+		allowed []string
+		refused []string
+	}{
+		{
+			name:    "default is local addresses and silencio's IPv6 /64",
+			environ: []string{"SILENCIO_IPV4=10.0.0.5", "SILENCIO_IPV6=2001:db8:1:2::5", "SILENCIO_UPSTREAM_DNS=10.0.0.1"},
+			allowed: []string{"192.168.1.20", "10.1.2.3", "127.0.0.1", "fe80::1", "fd00::1", "2001:db8:1:2::99"},
+			refused: []string{"203.0.113.7", "2001:db8:9::1"},
+		},
+		{
+			name:    "a list replaces the default",
+			environ: []string{"SILENCIO_IPV4=10.0.0.5", "SILENCIO_UPSTREAM_DNS=10.0.0.1", "SILENCIO_ALLOWED_CLIENTS=203.0.113.0/24, 198.51.100.9"},
+			allowed: []string{"203.0.113.7", "198.51.100.9"},
+			refused: []string{"192.168.1.20", "198.51.100.10"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg, err := Load(tt.environ)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			allows := func(addr string) bool { return cfg.AllowedClients.Contains(netip.MustParseAddr(addr)) }
+			for _, addr := range tt.allowed {
+				if !allows(addr) {
+					t.Errorf("AllowedClients = %v, want it to contain %s", cfg.AllowedClients, addr)
+				}
+			}
+
+			for _, addr := range tt.refused {
+				if allows(addr) {
+					t.Errorf("AllowedClients = %v, want it not to contain %s", cfg.AllowedClients, addr)
+				}
+			}
+		})
 	}
 }

@@ -6,14 +6,10 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
-	"strings"
 
 	"github.com/technoamaniac/silencio/internal/rule"
 	"github.com/technoamaniac/silencio/internal/transform"
 )
-
-// minMarkerLength keeps markers long enough that they don't match ordinary content by chance.
-const minMarkerLength = 4
 
 // dropEntries removes top-level entries of one repeated field that contain a marker or have a given nested field.
 type dropEntries struct {
@@ -45,14 +41,8 @@ func newDropEntries(value string) (rule.Transform, error) {
 		}
 	}
 
-	if opts["contains"] != "" {
-		for _, marker := range strings.Split(opts["contains"], "|") {
-			if len(marker) < minMarkerLength {
-				return nil, errors.New("contains: markers must be at least 4 characters so they don't match ordinary content")
-			}
-
-			t.contains = append(t.contains, []byte(marker))
-		}
+	if t.contains, err = parseMarkers(opts["contains"]); err != nil {
+		return nil, err
 	}
 
 	return t, nil

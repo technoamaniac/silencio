@@ -24,6 +24,7 @@ import (
 	"github.com/technoamaniac/silencio/internal/config"
 	"github.com/technoamaniac/silencio/internal/db"
 	"github.com/technoamaniac/silencio/internal/dnsserver"
+	"github.com/technoamaniac/silencio/internal/iprange"
 	"github.com/technoamaniac/silencio/internal/metrics"
 	"github.com/technoamaniac/silencio/internal/proxy"
 	"github.com/technoamaniac/silencio/internal/resolver"
@@ -41,15 +42,8 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	startedAt := time.Now()
 	loader := ruleset.NewLoader(builtinTransforms())
 	subscriptionDir := filepath.Join(cfg.DataDir, "subscriptions")
-	book, err := rulebook.New(loader, log, rulebook.Dir{Path: cfg.RulesetDir, Source: ruleset.SourceFile}, rulebook.Dir{Path: subscriptionDir, Source: ruleset.SourceSubscription})
-	if err != nil {
-		return err
-	}
-
-	if len(book.Rulesets()) == 0 && len(cfg.Subscriptions) == 0 {
-		return fmt.Errorf("no rulesets (*.txt) in %s and no SILENCIO_SUBSCRIPTIONS", cfg.RulesetDir)
-	}
-
+	// The subscriber comes first: it removes copies of subscriptions no longer configured, which the rulebook would otherwise still load.
+	var book *rulebook.Rulebook
 	subscriptions, err := subscription.New(subscription.Config{
 		URLs: cfg.Subscriptions, Dir: subscriptionDir, Interval: cfg.SubscriptionInterval, Log: log,
 		Validate: func(body []byte) error {
@@ -61,6 +55,15 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	})
 	if err != nil {
 		return err
+	}
+
+	book, err = rulebook.New(loader, log, rulebook.Dir{Path: cfg.RulesetDir, Source: ruleset.SourceFile}, rulebook.Dir{Path: subscriptionDir, Source: ruleset.SourceSubscription})
+	if err != nil {
+		return err
+	}
+
+	if len(book.Rulesets()) == 0 && len(cfg.Subscriptions) == 0 {
+		return fmt.Errorf("no rulesets (*.txt) in %s and no SILENCIO_SUBSCRIPTIONS", cfg.RulesetDir)
 	}
 
 	zones := book.Hosts()
@@ -85,11 +88,8 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	counts := metrics.New(metrics.Config{DB: conn, Log: log})
 	events := activity.New(devices, devices, counts)
 
-	neverDial := []netip.Prefix{
-		netip.MustParsePrefix("127.0.0.0/8"), netip.MustParsePrefix("::1/128"),
-		netip.MustParsePrefix("0.0.0.0/32"), netip.MustParsePrefix("::/128"),
-		netip.PrefixFrom(cfg.IPv4, cfg.IPv4.BitLen()),
-	}
+	// Intercepted hosts are public servers, so local and private addresses are refused too: no request can make silencio reach into the network it serves.
+	neverDial := append(iprange.Local(), netip.MustParsePrefix("0.0.0.0/8"), netip.MustParsePrefix("::/128"), netip.PrefixFrom(cfg.IPv4, cfg.IPv4.BitLen()))
 	if cfg.IPv6.IsValid() {
 		neverDial = append(neverDial, netip.PrefixFrom(cfg.IPv6, cfg.IPv6.BitLen()))
 	}
@@ -105,16 +105,14 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		addrs, err := realAddresses.LookupHost(checkCtx, zones[0])
 		cancelCheck()
 
-		looped := slices.ContainsFunc(addrs, func(addr netip.Addr) bool {
-			return slices.ContainsFunc(neverDial, func(p netip.Prefix) bool { return p.Contains(addr) })
-		})
+		looped := slices.ContainsFunc(addrs, neverDial.Contains)
 		var notFound *net.DNSError
 		switch {
 		case errors.As(err, &notFound) && notFound.IsNotFound:
 		case err != nil:
 			log.Warn("upstream DNS isn't answering; set SILENCIO_UPSTREAM_DNS to your network's DNS server", "upstream", cfg.UpstreamDNS, "err", err)
 		case looped:
-			log.Warn("upstream DNS answers an intercepted host with silencio's own address or a sinkhole; stop forwarding these hosts to silencio on your network resolver",
+			log.Warn("upstream DNS answers an intercepted host with silencio's own address, a local address or a sinkhole; stop forwarding these hosts to silencio on your network resolver",
 				"upstream", cfg.UpstreamDNS, "host", zones[0], "answer", addrs)
 		}
 	}
@@ -130,53 +128,18 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		log.Warn("saving every intercepted response to disk, including account data; turn off SILENCIO_CAPTURE_DIR when done", "dir", cfg.CaptureDir)
 	}
 
-	var listeners []io.Closer
-	closeListeners := func() {
-		for _, l := range listeners {
-			l.Close()
-		}
-	}
-
-	proxyListener, err := net.Listen("tcp", cfg.ProxyAddr)
-	if err != nil {
-		return err
-	}
-
-	listeners = append(listeners, proxyListener)
-	dnsPacketConn, err := net.ListenPacket("udp", cfg.DNSAddr)
-	if err != nil {
-		closeListeners()
-
-		return err
-	}
-
-	listeners = append(listeners, dnsPacketConn)
-	dnsListener, err := net.Listen("tcp", cfg.DNSAddr)
-	if err != nil {
-		closeListeners()
-
-		return err
-	}
-
-	listeners = append(listeners, dnsListener)
 	webCert, err := webui.LoadCertificate(cfg.DataDir, cfg.IPv4, cfg.WebHosts, cfg.WebCert, cfg.WebKey)
 	if err != nil {
-		closeListeners()
-
 		return err
 	}
 
-	webListener, err := net.Listen("tcp", cfg.WebAddr)
+	sock, err := listen(cfg, webCert)
 	if err != nil {
-		closeListeners()
-
 		return err
 	}
-
-	webListener = tls.NewListener(webListener, &tls.Config{Certificates: []tls.Certificate{webCert}, MinVersion: tls.VersionTLS12})
 
 	log.Info("silencio started",
-		"version", version, "env_file", cfg.EnvFile, "https", proxyListener.Addr(), "dns", dnsPacketConn.LocalAddr(), "web", webListener.Addr(), "answer", cfg.IPv4, "upstream", cfg.UpstreamDNS,
+		"version", version, "env_file", cfg.EnvFile, "https", sock.proxy.Addr(), "dns", sock.dnsUDP.LocalAddr(), "web", sock.web.Addr(), "answer", cfg.IPv4, "upstream", cfg.UpstreamDNS,
 		"rulesets", len(book.Rulesets()), "subscriptions", len(cfg.Subscriptions), "hosts", len(zones), "admin", cfg.AdminPassword != "")
 
 	ctx, cancel := context.WithCancel(ctx)
@@ -185,36 +148,38 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	services := []func() error{
 		func() error {
 			return proxy.New(proxy.Config{
-				CheckHost:    checkHost,
-				Engine:       book,
-				Certificates: ca,
-				Domains:      book,
-				Recorder:     events,
-				Capturer:     capturer,
-				Dialer:       realAddresses,
-				Log:          log,
-			}).Serve(ctx, proxyListener)
+				CheckHost:      checkHost,
+				Engine:         book,
+				Certificates:   ca,
+				Domains:        book,
+				Recorder:       events,
+				Capturer:       capturer,
+				Dialer:         realAddresses,
+				AllowedClients: cfg.AllowedClients,
+				Log:            log,
+			}).Serve(ctx, sock.proxy)
 		},
 		func() error {
-			return dnsserver.New(dnsserver.Config{Domains: withHost{book, checkHost}, IPv4: cfg.IPv4, IPv6: cfg.IPv6, Upstream: cfg.UpstreamDNS, Recorder: events, Log: log}).Serve(ctx, dnsPacketConn, dnsListener)
+			return dnsserver.New(dnsserver.Config{Domains: withHost{book, checkHost}, IPv4: cfg.IPv4, IPv6: cfg.IPv6, Upstream: cfg.UpstreamDNS, Recorder: events, AllowedClients: cfg.AllowedClients, Log: log}).Serve(ctx, sock.dnsUDP, sock.dnsTCP)
 		},
 		func() error {
 			return webui.New(webui.Config{
-				Version:       version,
-				StartedAt:     startedAt,
-				IP:            cfg.IPv4,
-				Root:          ca.Root(),
-				CheckHost:     checkHost,
-				Names:         cfg.WebHosts,
-				Proxies:       cfg.WebProxies,
-				Rules:         book,
-				AdminPassword: cfg.AdminPassword,
-				Activity:      events,
-				Metrics:       counts,
-				Clients:       devices,
-				Subscriptions: subscriptions,
-				Log:           log,
-			}).Serve(ctx, webListener)
+				Version:        version,
+				StartedAt:      startedAt,
+				IP:             cfg.IPv4,
+				Root:           ca.Root(),
+				CheckHost:      checkHost,
+				Names:          cfg.WebHosts,
+				Proxies:        cfg.WebProxies,
+				AllowedClients: cfg.AllowedClients,
+				Rules:          book,
+				AdminPassword:  cfg.AdminPassword,
+				Activity:       events,
+				Metrics:        counts,
+				Clients:        devices,
+				Subscriptions:  subscriptions,
+				Log:            log,
+			}).Serve(ctx, sock.web)
 		},
 		func() error {
 			hangups := make(chan os.Signal, 1)
@@ -260,6 +225,47 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	}
 
 	return err
+}
+
+// sockets are the listening sockets every service serves on.
+type sockets struct {
+	proxy, dnsTCP, web net.Listener
+	dnsUDP             net.PacketConn
+}
+
+// listen opens every socket, closing those already open if one fails.
+func listen(cfg config.Config, webCert tls.Certificate) (s sockets, err error) {
+	var opened []io.Closer
+	defer func() {
+		if err != nil {
+			for _, c := range opened {
+				c.Close()
+			}
+		}
+	}()
+
+	if s.proxy, err = net.Listen("tcp", cfg.ProxyAddr); err != nil {
+		return s, err
+	}
+
+	opened = append(opened, s.proxy)
+	if s.dnsUDP, err = net.ListenPacket("udp", cfg.DNSAddr); err != nil {
+		return s, err
+	}
+
+	opened = append(opened, s.dnsUDP)
+	if s.dnsTCP, err = net.Listen("tcp", cfg.DNSAddr); err != nil {
+		return s, err
+	}
+
+	opened = append(opened, s.dnsTCP)
+	if s.web, err = net.Listen("tcp", cfg.WebAddr); err != nil {
+		return s, err
+	}
+
+	s.web = tls.NewListener(s.web, &tls.Config{Certificates: []tls.Certificate{webCert}, MinVersion: tls.VersionTLS12})
+
+	return s, nil
 }
 
 // withHost is a set of intercepted hosts that also answers for one more name.

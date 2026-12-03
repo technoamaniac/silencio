@@ -180,6 +180,10 @@ func (l *Loader) parseRule(text string) (rule.Rule, error) {
 	}
 
 	r.Host = anchoredHost(pattern)
+	if _, ok := domains.Registrable(r.Host); r.Host != "" && !ok && r.Action != rule.Allow {
+		return rule.Rule{}, fmt.Errorf("%w: ||%s is a public suffix, so silencio would decrypt every site under it", errUnsupported, r.Host)
+	}
+
 	if r.Action == rule.Rewrite && r.Host == "" {
 		return rule.Rule{}, errors.New("body-editing rules must start with ||host so they only touch that host")
 	}

@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/technoamaniac/silencio/internal/atomicfile"
+	"github.com/technoamaniac/silencio/internal/domains"
 )
 
 const (
@@ -90,9 +91,10 @@ func (a *Authority) GetCertificate(hello *tls.ClientHelloInfo) (*tls.Certificate
 		return nil, errors.New("client sent no server name")
 	}
 
-	// Hosts below a parent domain share one wildcard leaf, so CDN hosts with many unique names don't each need their own.
+	// Hosts below a registrable domain share one wildcard leaf, so CDN hosts with many unique names don't each need their own; a wildcard over a public suffix such as *.co.uk is never valid.
 	cacheKey, names := host, []string{host}
-	if parent := host[strings.IndexByte(host, '.')+1:]; strings.Contains(parent, ".") {
+	if registrable, ok := domains.Registrable(host); ok && host != registrable {
+		parent := host[strings.IndexByte(host, '.')+1:]
 		cacheKey, names = "*."+parent, []string{"*." + parent, parent}
 	}
 

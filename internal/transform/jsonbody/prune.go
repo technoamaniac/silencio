@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 
@@ -66,6 +67,11 @@ func (p *prune) Apply(_ context.Context, _ *http.Request, body []byte) (rule.Res
 	var doc any
 	if err := dec.Decode(&doc); err != nil {
 		return rule.Result{}, fmt.Errorf("body is not JSON: %w", err)
+	}
+
+	// Re-encoding keeps only the decoded value, so anything after it, as in a stream of JSON lines, would be lost.
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return rule.Result{}, errors.New("body holds more than one JSON value")
 	}
 
 	doc, removed := p.prune(doc)

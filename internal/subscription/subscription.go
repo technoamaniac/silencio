@@ -66,7 +66,7 @@ type validators struct {
 	LastModified string `json:"lastModified,omitempty"`
 }
 
-// New returns a Subscriber, failing if a URL isn't HTTPS, since a ruleset can make silencio decrypt hosts and must not be tampered with in transit.
+// New returns a Subscriber and deletes the saved copies of URLs no longer listed, failing if a URL isn't HTTPS, since a ruleset can make silencio decrypt hosts and must not be tampered with in transit.
 func New(cfg Config) (*Subscriber, error) {
 	for _, raw := range cfg.URLs {
 		if u, err := url.Parse(raw); err != nil || u.Scheme != "https" || u.Host == "" {
@@ -96,9 +96,31 @@ func New(cfg Config) (*Subscriber, error) {
 	}
 
 	s := &Subscriber{cfg: cfg, status: make(map[string]Status, len(cfg.URLs))}
+	configured := map[string]bool{}
 	for _, raw := range cfg.URLs {
 		changed, size := s.savedCopy(raw)
 		s.status[raw] = Status{URL: raw, Key: filepath.Base(s.filePath(raw)), LastChanged: changed, Bytes: size}
+		configured[s.filePath(raw)] = true
+	}
+
+	// A copy left from a URL no longer configured would still be loaded, and keep its hosts intercepted.
+	for _, ext := range []string{".txt", ".json"} {
+		saved, err := filepath.Glob(filepath.Join(cfg.Dir, "*"+ext))
+		if err != nil {
+			return nil, err
+		}
+
+		for _, file := range saved {
+			if configured[strings.TrimSuffix(file, ext)] {
+				continue
+			}
+
+			if err := os.Remove(file); err != nil {
+				return nil, fmt.Errorf("removing unsubscribed ruleset: %w", err)
+			}
+
+			cfg.Log.Info("removed ruleset no longer subscribed to", "file", filepath.Base(file))
+		}
 	}
 
 	return s, nil
@@ -152,7 +174,7 @@ func (s *Subscriber) Update(ctx context.Context) bool {
 
 		s.record(raw, err)
 		if err != nil {
-			s.cfg.Log.Warn("could not update ruleset subscription", "url", raw, "err", err)
+			s.cfg.Log.Warn("could not update ruleset subscription", "key", filepath.Base(s.filePath(raw)), "err", err)
 
 			continue
 		}
@@ -217,6 +239,10 @@ func (s *Subscriber) fetch(ctx context.Context, raw string) (bool, error) {
 	}
 
 	resp, err := s.cfg.Client.Do(req)
+	if urlErr := (*url.Error)(nil); errors.As(err, &urlErr) {
+		return false, fmt.Errorf("%s: %w", urlErr.Op, urlErr.Err) // Without the URL, which may hold an access token and ends up in logs.
+	}
+
 	if err != nil {
 		return false, err
 	}
@@ -263,7 +289,7 @@ func (s *Subscriber) fetch(ctx context.Context, raw string) (bool, error) {
 		return false, err
 	}
 
-	s.cfg.Log.Info("updated ruleset subscription", "url", raw, "bytes", len(body))
+	s.cfg.Log.Info("updated ruleset subscription", "key", filepath.Base(base), "bytes", len(body))
 
 	return true, nil
 }
@@ -281,7 +307,7 @@ func (s *Subscriber) filePath(raw string) string {
 	return filepath.Join(s.cfg.Dir, safeName(name)+"-"+hex.EncodeToString(sum[:4]))
 }
 
-// safeName keeps letters, digits, dots, dashes and underscores, so a URL can't pick a path outside Dir.
+// safeName keeps letters, digits, dashes and underscores, so a URL can't pick a path outside Dir.
 func safeName(name string) string {
 	return strings.Map(func(r rune) rune {
 		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_' {

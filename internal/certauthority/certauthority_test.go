@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 )
@@ -124,6 +125,14 @@ func TestGetCertificateSharesWildcardLeavesAndRenews(t *testing.T) {
 
 	if get("example.com") == get("api.example.com") {
 		t.Error("example.com shared the *.example.com leaf, want its own")
+	}
+
+	if names := get("example.co.uk").Leaf.DNSNames; !slices.Equal(names, []string{"example.co.uk"}) {
+		t.Errorf("leaf for example.co.uk names %v, want only example.co.uk, never a *.co.uk wildcard", names)
+	}
+
+	if names := get("www.example.co.uk").Leaf.DNSNames; !slices.Equal(names, []string{"*.example.co.uk", "example.co.uk"}) {
+		t.Errorf("leaf for www.example.co.uk names %v, want *.example.co.uk and example.co.uk", names)
 	}
 
 	a.now = func() time.Time { return first.Leaf.NotAfter.Add(-time.Hour) }

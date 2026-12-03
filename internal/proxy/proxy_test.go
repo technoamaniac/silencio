@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"regexp"
 	"sync"
 	"testing"
@@ -58,11 +59,11 @@ func (s *testSetup) Record(event activity.Event) { s.events <- event }
 func startProxy(t *testing.T) *testSetup {
 	t.Helper()
 
-	return startCapturingProxy(t, nil)
+	return startProxyWith(t, func(*Config) {})
 }
 
-// startCapturingProxy is startProxy with a Capturer, which may be nil.
-func startCapturingProxy(t *testing.T, capturer Capturer) *testSetup {
+// startProxyWith is startProxy with its Config changed by configure first.
+func startProxyWith(t *testing.T, configure func(*Config)) *testSetup {
 	t.Helper()
 	setup := &testSetup{upstreamGot: make(chan *http.Request, 10), events: make(chan activity.Event, 20)}
 
@@ -99,7 +100,7 @@ func startCapturingProxy(t *testing.T, capturer Capturer) *testSetup {
 		return rule.Rule{Text: pattern, Match: rule.Match{URL: regexp.MustCompile(pattern)}, Action: action, Transform: transform}
 	}
 	log := slog.New(slog.DiscardHandler)
-	p := New(Config{
+	cfg := Config{
 		CheckHost: "check.silencio.internal",
 		Engine: engine.New([]rule.Rule{
 			newRule(`/abort$`, rule.Abort, nil),
@@ -109,7 +110,6 @@ func startCapturingProxy(t *testing.T, capturer Capturer) *testSetup {
 		Certificates: ca,
 		Domains:      domains.NewSet([]string{"example.com"}),
 		Recorder:     setup,
-		Capturer:     capturer,
 		Dialer:       dialer,
 		Transport: &http.Transport{
 			DialContext:        dialer.DialContext,
@@ -118,7 +118,9 @@ func startCapturingProxy(t *testing.T, capturer Capturer) *testSetup {
 			DisableCompression: true,
 		},
 		Log: log,
-	})
+	}
+	configure(&cfg)
+	p := New(cfg)
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -211,8 +213,17 @@ func TestInterceptedRequests(t *testing.T) {
 				t.Errorf("rewritten GET = (%q, encoding %q, %v), want HELLO uncompressed", body, resp.Header.Get("Content-Encoding"), err)
 			}
 
+			if got := (<-s.upstreamGot).Header.Get("Accept-Encoding"); got != "" {
+				t.Errorf("upstream Accept-Encoding for a client without gzip = %q, want none, so the body comes unencoded", got)
+			}
+
+			resp, body, err = get(t, client, "https://api.example.com/rewrite", http.Header{"Accept-Encoding": {"gzip, br"}})
+			if err != nil || body != "HELLO" || resp.Header.Get("Content-Encoding") != "" {
+				t.Errorf("rewritten GET accepting gzip = (%q, encoding %q, %v), want HELLO uncompressed", body, resp.Header.Get("Content-Encoding"), err)
+			}
+
 			if got := (<-s.upstreamGot).Header.Get("Accept-Encoding"); got != "gzip" {
-				t.Errorf("upstream Accept-Encoding = %q, want gzip, the only encoding the engine decodes", got)
+				t.Errorf("upstream Accept-Encoding for a client with gzip = %q, want gzip alone, the only encoding the engine decodes", got)
 			}
 
 			resp, _, err = get(t, client, "https://check.silencio.internal/", nil)
@@ -305,7 +316,7 @@ func (c pathCapturer) Capture(resp *http.Response) { c <- resp.Request.URL.Path 
 
 func TestCapturerSeesResponsesBeforeTheyAreRewritten(t *testing.T) {
 	seen := make(pathCapturer, 4)
-	s := startCapturingProxy(t, seen)
+	s := startProxyWith(t, func(cfg *Config) { cfg.Capturer = seen })
 	client := s.client(s.roots, false)
 
 	if _, body, err := get(t, client, "https://api.example.com/rewrite", http.Header{"Accept-Encoding": {"br"}}); err != nil || body != "HELLO" {
@@ -316,7 +327,37 @@ func TestCapturerSeesResponsesBeforeTheyAreRewritten(t *testing.T) {
 		t.Errorf("captured %q, want /rewrite", got)
 	}
 
-	if got := (<-s.upstreamGot).Header.Get("Accept-Encoding"); got != "gzip" {
-		t.Errorf("upstream Accept-Encoding = %q, want gzip so captures can be decoded", got)
+	if got := (<-s.upstreamGot).Header.Get("Accept-Encoding"); got != "" {
+		t.Errorf("upstream Accept-Encoding = %q, want none for a client that can't read gzip, even while capturing", got)
+	}
+}
+
+func TestRequestsForHostsNotInterceptedAreMisdirected(t *testing.T) {
+	s := startProxy(t)
+	for _, http2 := range []bool{true, false} {
+		t.Run(map[bool]string{true: "HTTP/2", false: "HTTP/1.1"}[http2], func(t *testing.T) {
+			req, err := http.NewRequestWithContext(t.Context(), "GET", "https://api.example.com/hello", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			req.Host = "internal.example.net"
+			resp, err := s.client(s.roots, http2).Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusMisdirectedRequest {
+				t.Errorf("GET with Host %s = %d, want 421", req.Host, resp.StatusCode)
+			}
+		})
+	}
+}
+
+func TestClientsOutsideTheAllowedRangesAreHungUpOn(t *testing.T) {
+	s := startProxyWith(t, func(cfg *Config) { cfg.AllowedClients = []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")} })
+	if _, _, err := get(t, s.client(s.roots, false), "https://api.example.com/hello", nil); err == nil {
+		t.Error("GET from 127.0.0.1 with only 10.0.0.0/8 allowed succeeded, want the connection closed")
 	}
 }

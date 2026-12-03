@@ -61,7 +61,8 @@ func (r *Recorder) Capture(resp *http.Response) {
 			return
 		}
 
-		if body, err = io.ReadAll(zr); err != nil {
+		// Bounded like the compressed body, so a small gzip bomb can't exhaust memory.
+		if body, err = io.ReadAll(io.LimitReader(zr, maxBody+1)); err != nil || len(body) > maxBody {
 			return
 		}
 	default:

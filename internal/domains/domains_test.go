@@ -51,3 +51,23 @@ func TestSet(t *testing.T) {
 		})
 	}
 }
+
+func TestRegistrable(t *testing.T) {
+	tests := []struct {
+		host   string
+		want   string
+		wantOK bool
+	}{
+		{host: "www.example.co.uk", want: "example.co.uk", wantOK: true},
+		{host: "Example.COM.", want: "example.com", wantOK: true},
+		{host: "a.b.example.com", want: "example.com", wantOK: true},
+		{host: "check.silencio.internal", want: "silencio.internal", wantOK: true},
+		{host: "co.uk"},
+		{host: "com"},
+	}
+	for _, tt := range tests {
+		if got, ok := Registrable(tt.host); got != tt.want && tt.wantOK || ok != tt.wantOK {
+			t.Errorf("Registrable(%q) = %q, %v, want %q, %v", tt.host, got, ok, tt.want, tt.wantOK)
+		}
+	}
+}

@@ -28,11 +28,9 @@ type Rulebook struct {
 
 // snapshot is one loaded state, never modified after it is built.
 type snapshot struct {
-	rulesets  []*ruleset.Ruleset
-	engine    *engine.Engine
-	hosts     *domains.Set
-	hostList  []string   // The set's domains, sorted, kept for browsing.
-	byRuleset [][]string // Each ruleset's own domains, sorted, in rulesets order.
+	rulesets []*ruleset.Ruleset
+	engine   *engine.Engine
+	hosts    *domains.Set
 }
 
 // Dir is a directory of *.txt rulesets and where they came from: ruleset.SourceFile or ruleset.SourceSubscription.

@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/netip"
 	"testing"
+	"time"
 
 	"github.com/miekg/dns"
 
@@ -23,6 +24,13 @@ func startServer(t *testing.T, ipv6 netip.Addr, upstream ...netip.AddrPort) stri
 // startRecordingServer is startServer that also reports every lookup to recorder.
 func startRecordingServer(t *testing.T, recorder Recorder, ipv6 netip.Addr, upstream ...netip.AddrPort) string {
 	t.Helper()
+
+	return serveConfig(t, Config{Upstream: upstream, Recorder: recorder, IPv6: ipv6})
+}
+
+// serveConfig starts a server for cfg, answering for example.com with 192.0.2.10, and returns its address.
+func serveConfig(t *testing.T, cfg Config) string {
+	t.Helper()
 	packetConn, err := net.ListenPacket("udp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -33,14 +41,8 @@ func startRecordingServer(t *testing.T, recorder Recorder, ipv6 netip.Addr, upst
 		t.Fatal(err)
 	}
 
-	server := New(Config{
-		Domains:  domains.NewSet([]string{"example.com"}),
-		IPv4:     netip.MustParseAddr("192.0.2.10"),
-		IPv6:     ipv6,
-		Upstream: upstream,
-		Recorder: recorder,
-		Log:      slog.New(slog.DiscardHandler),
-	})
+	cfg.Domains, cfg.IPv4, cfg.Log = domains.NewSet([]string{"example.com"}), netip.MustParseAddr("192.0.2.10"), slog.New(slog.DiscardHandler)
+	server := New(cfg)
 	ctx, cancel := context.WithCancel(context.Background())
 	served := make(chan error)
 	go func() { served <- server.Serve(ctx, packetConn, listener) }()
@@ -206,6 +208,16 @@ func TestLookupsAreRecorded(t *testing.T) {
 		event := <-events
 		if event.Host != want.host || event.Action != want.action || event.Kind != activity.KindDNS || event.QType != "A" || !event.Client.IP.IsLoopback() {
 			t.Errorf("event = %+v, want a %s DNS event for %s from loopback", event, want.action, want.host)
+		}
+	}
+}
+
+func TestClientsOutsideTheAllowedRangesGetNoAnswer(t *testing.T) {
+	addr := serveConfig(t, Config{AllowedClients: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}})
+	for _, network := range []string{"udp", "tcp"} {
+		client := &dns.Client{Net: network, Timeout: 200 * time.Millisecond}
+		if reply, _, err := client.Exchange(new(dns.Msg).SetQuestion("example.com.", dns.TypeA), addr); err == nil {
+			t.Errorf("%s query from 127.0.0.1 with only 10.0.0.0/8 allowed = %v, want no answer", network, reply)
 		}
 	}
 }

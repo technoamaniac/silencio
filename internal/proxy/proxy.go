@@ -18,6 +18,7 @@ import (
 
 	"github.com/technoamaniac/silencio/internal/activity"
 	"github.com/technoamaniac/silencio/internal/engine"
+	"github.com/technoamaniac/silencio/internal/iprange"
 	"github.com/technoamaniac/silencio/internal/rule"
 )
 
@@ -58,17 +59,18 @@ type Capturer interface {
 	Capture(resp *http.Response)
 }
 
-// Config holds what a Proxy needs; Recorder, Capturer and CheckHost may be empty, and Transport defaults to HTTPS through Dialer.
+// Config holds what a Proxy needs; Recorder, Capturer, CheckHost and AllowedClients may be empty, and Transport defaults to HTTPS through Dialer.
 type Config struct {
-	CheckHost    string // A host the proxy always intercepts and answers itself with 204, so the setup page can test whether a device trusts the root.
-	Engine       Engine
-	Certificates CertificateAuthority
-	Domains      Domains
-	Recorder     Recorder
-	Capturer     Capturer
-	Dialer       Dialer
-	Transport    http.RoundTripper
-	Log          *slog.Logger
+	CheckHost      string // A host the proxy always intercepts and answers itself with 204, so the setup page can test whether a device trusts the root.
+	Engine         Engine
+	Certificates   CertificateAuthority
+	Domains        Domains
+	Recorder       Recorder
+	Capturer       Capturer
+	Dialer         Dialer
+	Transport      http.RoundTripper
+	AllowedClients iprange.Set // The only source addresses served; empty serves everyone.
+	Log            *slog.Logger
 }
 
 // Proxy accepts TLS connections meant for real servers and either intercepts or splices them.
@@ -107,8 +109,13 @@ func New(cfg Config) *Proxy {
 			pr.Out.URL.Scheme = "https"
 			pr.Out.URL.Host = host
 			pr.Out.Host = host
+			// The engine and the capturer decode only gzip, so they ask for gzip if the client accepts it and for an unencoded body otherwise, since an untouched body is forwarded as received.
 			if cfg.Capturer != nil || cfg.Engine.WillRewrite(pr.In) {
-				pr.Out.Header.Set("Accept-Encoding", "gzip") // The engine and the capturer can only decode gzip.
+				if strings.Contains(strings.ToLower(pr.In.Header.Get("Accept-Encoding")), "gzip") {
+					pr.Out.Header.Set("Accept-Encoding", "gzip")
+				} else {
+					pr.Out.Header.Del("Accept-Encoding")
+				}
 			}
 		},
 		Transport:     cfg.Transport,
@@ -184,6 +191,13 @@ func (p *Proxy) Serve(ctx context.Context, ln net.Listener) error {
 
 // handleConn reads the client's server name and either hands the decrypted connection to the HTTP server or splices it to the real server.
 func (p *Proxy) handleConn(ctx context.Context, conn net.Conn, intercepted *connListener) {
+	client, _ := netip.ParseAddrPort(conn.RemoteAddr().String())
+	if len(p.cfg.AllowedClients) > 0 && !p.cfg.AllowedClients.Contains(client.Addr()) {
+		conn.Close()
+
+		return
+	}
+
 	_ = conn.SetReadDeadline(time.Now().Add(handshakeTimeout))
 	serverName, replay, err := readServerName(conn)
 	if err != nil || serverName == "" {
@@ -195,14 +209,11 @@ func (p *Proxy) handleConn(ctx context.Context, conn net.Conn, intercepted *conn
 	}
 
 	host := strings.TrimSuffix(strings.ToLower(serverName), ".")
-	client, _ := netip.ParseAddrPort(conn.RemoteAddr().String())
-	if host != p.cfg.CheckHost {
-		if !p.cfg.Domains.Contains(host) {
-			_ = conn.SetReadDeadline(time.Time{})
-			p.splice(ctx, replay, host)
+	if host != p.cfg.CheckHost && !p.cfg.Domains.Contains(host) {
+		_ = conn.SetReadDeadline(time.Time{})
+		p.splice(ctx, replay, host)
 
-			return
-		}
+		return
 	}
 
 	tlsConn := tls.Server(replay, p.tlsConfig)
@@ -226,6 +237,13 @@ func (p *Proxy) serveHTTP(w http.ResponseWriter, req *http.Request) {
 	if p.cfg.CheckHost != "" && strings.EqualFold(hostWithoutPort(req.Host), p.cfg.CheckHost) {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
 		w.WriteHeader(http.StatusNoContent)
+
+		return
+	}
+
+	// A connection decrypted for one host may carry requests for others (HTTP/2 coalescing, or a forged Host); 421 makes clients retry on their own connection (RFC 9110 §15.5.20) and keeps silencio from relaying to hosts it doesn't filter.
+	if !p.cfg.Domains.Contains(strings.TrimSuffix(strings.ToLower(hostWithoutPort(req.Host)), ".")) {
+		w.WriteHeader(http.StatusMisdirectedRequest)
 
 		return
 	}

@@ -86,7 +86,9 @@ type hour struct {
 type Recorder struct {
 	cfg Config
 
-	mu      sync.Mutex
+	flushing sync.Mutex // Serialises flushes, so a Snapshot's flush waits for one already writing.
+
+	mu      sync.Mutex      // Guards pending only, and is never held while the database is written, so Record never waits on the disk.
 	pending map[int64]*hour // Keyed by Unix hour.
 }
 
@@ -171,15 +173,55 @@ func (r *Recorder) Run(ctx context.Context) {
 	}
 }
 
-// flush writes what has been counted since the last flush; on failure the counts are kept for the next try.
+// flush writes what has been counted since the last flush; on failure the counts go back to be tried again.
 func (r *Recorder) flush(ctx context.Context) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
+	r.flushing.Lock()
+	defer r.flushing.Unlock()
 
-	if len(r.pending) == 0 {
+	r.mu.Lock()
+	pending := r.pending
+	r.pending = map[int64]*hour{}
+	r.mu.Unlock()
+
+	if len(pending) == 0 {
 		return nil
 	}
 
+	err := r.write(ctx, pending)
+	if err == nil {
+		return nil
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	for key, h := range pending {
+		current := r.pending[key]
+		if current == nil {
+			r.pending[key] = h
+
+			continue
+		}
+
+		current.add(h.Counts)
+		for host, n := range h.hosts {
+			current.hosts[host] += n
+		}
+
+		for ip, client := range h.clients {
+			if c := current.clients[ip]; c != nil {
+				c.Blocked += client.Blocked
+			} else {
+				current.clients[ip] = client
+			}
+		}
+	}
+
+	return err
+}
+
+// write adds pending to the database in one transaction.
+func (r *Recorder) write(ctx context.Context, pending map[int64]*hour) error {
 	tx, err := r.cfg.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -187,7 +229,7 @@ func (r *Recorder) flush(ctx context.Context) error {
 
 	defer tx.Rollback()
 
-	for key, h := range r.pending {
+	for key, h := range pending {
 		_, err := tx.ExecContext(ctx, `INSERT INTO hours (hour, blocked, aborted, rewritten, allowed, removed, dns_queries) VALUES (?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT (hour) DO UPDATE SET blocked = blocked + excluded.blocked, aborted = aborted + excluded.aborted, rewritten = rewritten + excluded.rewritten,
 				allowed = allowed + excluded.allowed, removed = removed + excluded.removed, dns_queries = dns_queries + excluded.dns_queries`,
@@ -210,13 +252,7 @@ func (r *Recorder) flush(ctx context.Context) error {
 		}
 	}
 
-	if err := tx.Commit(); err != nil {
-		return err
-	}
-
-	clear(r.pending)
-
-	return nil
+	return tx.Commit()
 }
 
 func (r *Recorder) prune(ctx context.Context, now time.Time) error {

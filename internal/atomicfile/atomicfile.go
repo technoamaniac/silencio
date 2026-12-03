@@ -28,6 +28,13 @@ func Write(path string, data []byte, perm os.FileMode) error {
 		return err
 	}
 
+	// Without a sync, a power cut soon after the rename can leave an empty file, as renameio guards against.
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+
+		return err
+	}
+
 	if err := tmp.Close(); err != nil {
 		return err
 	}

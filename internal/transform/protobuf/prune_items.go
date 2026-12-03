@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
-	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
@@ -58,23 +57,15 @@ func newPruneItems(value string) (rule.Transform, error) {
 	}
 	for _, raw := range strings.Split(opts["types"], "|") {
 		n, err := strconv.Atoi(raw)
-		if err != nil || n <= 0 {
+		if err != nil || n <= 0 || n > maxFieldNumber {
 			return nil, errors.New("types: use positive field numbers separated by |")
 		}
 
 		t.types[n] = true
 	}
 
-	for _, marker := range strings.Split(opts["contains"], "|") {
-		if opts["contains"] == "" {
-			break
-		}
-
-		if len(marker) < minMarkerLength {
-			return nil, fmt.Errorf("contains: markers must be at least %d characters", minMarkerLength)
-		}
-
-		t.contains = append(t.contains, []byte(marker))
+	if t.contains, err = parseMarkers(opts["contains"]); err != nil {
+		return nil, err
 	}
 
 	return t, nil

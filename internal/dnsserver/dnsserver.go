@@ -13,6 +13,7 @@ import (
 	"github.com/miekg/dns"
 
 	"github.com/technoamaniac/silencio/internal/activity"
+	"github.com/technoamaniac/silencio/internal/iprange"
 )
 
 const (
@@ -33,12 +34,13 @@ type Recorder interface {
 
 // Config holds the addresses silencio answers with, where IPv6 may be invalid to leave AAAA answers empty, and the servers other queries go to, where none means refusing them; Recorder may be nil.
 type Config struct {
-	Domains  Domains
-	IPv4     netip.Addr
-	IPv6     netip.Addr
-	Upstream []netip.AddrPort
-	Recorder Recorder
-	Log      *slog.Logger
+	Domains        Domains
+	IPv4           netip.Addr
+	IPv6           netip.Addr
+	Upstream       []netip.AddrPort
+	Recorder       Recorder
+	AllowedClients iprange.Set // The only source addresses answered; empty answers everyone.
+	Log            *slog.Logger
 }
 
 // Server is the DNS server devices are pointed at; it is safe for concurrent use.
@@ -88,6 +90,12 @@ func (s *Server) Serve(ctx context.Context, packetConn net.PacketConn, listener 
 
 // answer replies with silencio's address for intercepted hosts and with no records for their HTTPS and SVCB, so clients can't switch to ECH, and forwards everything else.
 func (s *Server) answer(ctx context.Context, w dns.ResponseWriter, query *dns.Msg) {
+	// Others get no reply at all, as dnsmasq's --local-service, so silencio can't be used to amplify floods of spoofed queries.
+	client, _ := netip.ParseAddrPort(w.RemoteAddr().String())
+	if len(s.cfg.AllowedClients) > 0 && !s.cfg.AllowedClients.Contains(client.Addr()) {
+		return
+	}
+
 	reply := new(dns.Msg)
 	reply.SetReply(query)
 
@@ -134,8 +142,8 @@ func (s *Server) answer(ctx context.Context, w dns.ResponseWriter, query *dns.Ms
 	}
 
 	event := activity.Event{Time: start, Kind: activity.KindDNS, Host: name, Action: action, QType: dns.TypeToString[question.Qtype], DurationMs: time.Since(start).Milliseconds()}
-	if addr, err := netip.ParseAddrPort(w.RemoteAddr().String()); err == nil {
-		event.Client.IP = addr.Addr()
+	if client.IsValid() {
+		event.Client.IP = client.Addr()
 	}
 
 	s.cfg.Recorder.Record(event)

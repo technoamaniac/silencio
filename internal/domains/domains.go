@@ -4,6 +4,8 @@ package domains
 import (
 	"slices"
 	"strings"
+
+	"golang.org/x/net/publicsuffix"
 )
 
 // IsSameOrSubdomain reports whether host equals domain or is one of its subdomains, ignoring case and trailing dots.
@@ -12,6 +14,13 @@ func IsSameOrSubdomain(host, domain string) bool {
 	domain = strings.TrimSuffix(strings.ToLower(domain), ".")
 
 	return host == domain || strings.HasSuffix(host, "."+domain)
+}
+
+// Registrable returns the domain under which host's owner registered it, such as example.co.uk for www.example.co.uk, and false when host is itself a public suffix such as co.uk.
+func Registrable(host string) (string, bool) {
+	domain, err := publicsuffix.EffectiveTLDPlusOne(strings.TrimSuffix(strings.ToLower(host), "."))
+
+	return domain, err == nil
 }
 
 // Set is an immutable set of domains where each entry also covers its subdomains; it is safe for concurrent use.

@@ -189,3 +189,31 @@ func TestUpdateSkipsWhileAnotherRuns(t *testing.T) {
 		t.Error("the first Update = false, want true")
 	}
 }
+
+func TestNewRemovesCopiesOfURLsNoLongerConfigured(t *testing.T) {
+	dir := t.TempDir()
+	kept := "https://lists.example.com/kept.txt"
+	sub, err := New(Config{URLs: []string{kept}, Dir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	keptBase := sub.filePath(kept)
+	files := []string{keptBase + ".txt", keptBase + ".json", filepath.Join(dir, "dropped-0123abcd.txt"), filepath.Join(dir, "dropped-0123abcd.json")}
+	for _, file := range files {
+		if err := os.WriteFile(file, []byte("||example.com^"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if _, err := New(Config{URLs: []string{kept}, Dir: dir}); err != nil {
+		t.Fatal(err)
+	}
+
+	for i, file := range files {
+		_, err := os.Stat(file)
+		if exists := err == nil; exists != (i < 2) {
+			t.Errorf("%s exists = %v after restart, want %v", filepath.Base(file), exists, i < 2)
+		}
+	}
+}

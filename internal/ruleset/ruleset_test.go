@@ -147,6 +147,8 @@ func TestLoadSkipsUnsupportedSyntax(t *testing.T) {
 		"*$method=get":                       "every request",
 		"||example.com^$method=get|~post":    "mixes",
 		"@@||example.com^$redirect=nooptext": "exceptions",
+		"||co.uk^":                           "public suffix",
+		"||CO.UK/ads/$redirect=nooptext":     "public suffix",
 	}
 	for line, reason := range tests {
 		t.Run(line, func(t *testing.T) {

@@ -1,6 +1,7 @@
 package metrics
 
 import (
+	"context"
 	"database/sql"
 	"log/slog"
 	"net/netip"
@@ -114,5 +115,25 @@ func TestPruneDropsOldHours(t *testing.T) {
 	var rows int
 	if err := r.cfg.DB.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM hour_hosts").Scan(&rows); err != nil || rows != 1 {
 		t.Errorf("hour_hosts has %d rows after pruning, want 1 (%v)", rows, err)
+	}
+}
+
+func TestFailedFlushKeepsCountsForTheNext(t *testing.T) {
+	r := newRecorder(t, openDB(t, filepath.Join(t.TempDir(), "silencio.db")))
+	r.Record(http(now, activity.Blocked, "ads.example.com", "10.0.0.2", 0))
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := r.flush(cancelled); err == nil {
+		t.Fatal("flush with a cancelled context succeeded, want an error")
+	}
+
+	r.Record(http(now, activity.Blocked, "ads.example.com", "10.0.0.2", 0))
+	snap, err := r.Snapshot(t.Context(), "24h", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if snap.Totals.Blocked != 2 || len(snap.TopClients) != 1 || snap.TopClients[0].Blocked != 2 {
+		t.Errorf("after a failed flush: totals %+v, top clients %+v, want both blocked requests kept", snap.Totals, snap.TopClients)
 	}
 }

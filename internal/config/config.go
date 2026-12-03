@@ -12,6 +12,8 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"github.com/technoamaniac/silencio/internal/iprange"
 )
 
 // Config is everything silencio needs to start.
@@ -26,8 +28,9 @@ type Config struct {
 	IPv6                 netip.Addr       // Optional; without it, AAAA answers are empty.
 	UpstreamDNS          []netip.AddrPort // Where lookups for hosts silencio doesn't intercept go.
 	WebHosts             []string
-	WebProxies           []netip.Prefix
-	WebCert, WebKey      string // Optional files replacing the web UI's self-signed certificate.
+	WebProxies           iprange.Set
+	AllowedClients       iprange.Set // The only source addresses DNS, the proxy and the web UI serve.
+	WebCert, WebKey      string      // Optional files replacing the web UI's self-signed certificate.
 	Subscriptions        []string
 	SubscriptionInterval time.Duration
 	AdminPassword        string // Empty turns the admin pages off.
@@ -46,10 +49,10 @@ var settings = []setting{
 	{"SILENCIO_RULESETS", "rulesets", "directory of ruleset files (*.txt)"},
 	{"SILENCIO_SUBSCRIPTIONS", "", "https:// URLs of ruleset files to download and keep up to date, comma-separated; they are loaded after the files in SILENCIO_RULESETS"},
 	{"SILENCIO_SUBSCRIPTION_INTERVAL", "24h", "how often subscriptions are checked for changes, at least 1h"},
+	{"SILENCIO_ALLOWED_CLIENTS", "", "the only client addresses served, comma-separated IPs or CIDRs (empty: private, link-local and loopback ranges and the /64 of SILENCIO_IPV6); 0.0.0.0/0,::/0 serves everyone"},
 	{"SILENCIO_LISTEN_HTTPS", ":443", "address for intercepted HTTPS"},
 	{"SILENCIO_LISTEN_DNS", ":53", "address for DNS (UDP and TCP)"},
 	{"SILENCIO_LISTEN_WEB", ":8443", "address for the web UI (HTTPS)"},
-	{"SILENCIO_WEB_PROXIES", "", "reverse proxies in front of the web UI, comma-separated IPs or CIDRs, whose X-Forwarded-For is trusted so sign-in limits apply per visitor, not per proxy"},
 	{"SILENCIO_WEB_PROXIES", "", "reverse proxies in front of the web UI, comma-separated IPs or CIDRs, whose X-Forwarded-For is trusted so sign-in limits apply per visitor, not per proxy"},
 	{"SILENCIO_WEB_CERT", "", "certificate file for the web UI (empty: a self-signed one is made in the data directory); needs SILENCIO_WEB_KEY"},
 	{"SILENCIO_WEB_HOSTS", "", "the only host names the web UI answers to, comma-separated, for use behind a reverse proxy (empty: IP addresses and localhost); the self-signed certificate covers them"},
@@ -129,21 +132,12 @@ func Load(environ []string) (Config, error) {
 		}
 	}
 
-	for _, entry := range strings.Split(values["SILENCIO_WEB_PROXIES"], ",") {
-		if entry = strings.TrimSpace(entry); entry == "" {
-			continue
-		}
+	if cfg.WebProxies, err = iprange.Parse(values["SILENCIO_WEB_PROXIES"]); err != nil {
+		return Config{}, fmt.Errorf("SILENCIO_WEB_PROXIES %w", err)
+	}
 
-		prefix, err := netip.ParsePrefix(entry)
-		if addr, addrErr := netip.ParseAddr(entry); err != nil && addrErr == nil {
-			prefix, err = netip.PrefixFrom(addr, addr.BitLen()), nil
-		}
-
-		if err != nil {
-			return Config{}, fmt.Errorf("SILENCIO_WEB_PROXIES %q: use IP addresses or CIDR ranges", entry)
-		}
-
-		cfg.WebProxies = append(cfg.WebProxies, prefix)
+	if cfg.AllowedClients, err = iprange.Parse(values["SILENCIO_ALLOWED_CLIENTS"]); err != nil {
+		return Config{}, fmt.Errorf("SILENCIO_ALLOWED_CLIENTS %w", err)
 	}
 
 	for _, entry := range strings.Split(values["SILENCIO_SUBSCRIPTIONS"], ",") {
@@ -218,6 +212,14 @@ func Load(environ []string) (Config, error) {
 		conn.Close()
 	}
 
+	// Local addresses by default, as dnsmasq's --local-service, so a port opened to the internet by mistake serves no one there.
+	if len(cfg.AllowedClients) == 0 {
+		cfg.AllowedClients = iprange.Local()
+		if cfg.IPv6.IsValid() {
+			cfg.AllowedClients = append(cfg.AllowedClients, netip.PrefixFrom(cfg.IPv6, 64).Masked())
+		}
+	}
+
 	for _, server := range cfg.UpstreamDNS {
 		if server.Addr() == cfg.IPv4 || server.Addr() == cfg.IPv6 {
 			return Config{}, fmt.Errorf("SILENCIO_UPSTREAM_DNS: %s is silencio itself, which would loop; set it to your network's DNS server", server)
@@ -273,6 +275,8 @@ func readEnvFile(path string) (map[string]string, error) {
 
 		if len(value) >= 2 && (value[0] == '"' || value[0] == '\'') && value[len(value)-1] == value[0] {
 			value = value[1 : len(value)-1]
+		} else if before, _, found := strings.Cut(value, " #"); found {
+			value = strings.TrimSpace(before) // An unquoted value ends at an inline comment, as in docker compose.
 		}
 
 		values[key] = value

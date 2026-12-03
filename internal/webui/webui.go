@@ -18,6 +18,7 @@ import (
 
 	"github.com/technoamaniac/silencio/internal/activity"
 	"github.com/technoamaniac/silencio/internal/clients"
+	"github.com/technoamaniac/silencio/internal/iprange"
 	"github.com/technoamaniac/silencio/internal/metrics"
 	"github.com/technoamaniac/silencio/internal/rulebook"
 	"github.com/technoamaniac/silencio/internal/ruleset"
@@ -58,20 +59,21 @@ type Subscriptions interface {
 
 // Config holds what the web UI shows; an empty AdminPassword turns the admin endpoints off.
 type Config struct {
-	Version       string
-	StartedAt     time.Time
-	IP            netip.Addr // The address devices use as their DNS server.
-	Root          *x509.Certificate
-	CheckHost     string // A name only silencio's DNS answers and whose HTTPS the proxy answers, so the page can test DNS and trust together.
-	Rules         Rules
-	Names         []string       // When set, the only host names the web UI answers to; otherwise it answers to IP addresses and localhost.
-	Proxies       []netip.Prefix // Reverse proxies whose X-Forwarded-For is believed when telling devices apart.
-	AdminPassword string
-	Activity      Stream
-	Metrics       Metrics
-	Clients       Roster
-	Subscriptions Subscriptions
-	Log           *slog.Logger
+	Version        string
+	StartedAt      time.Time
+	IP             netip.Addr // The address devices use as their DNS server.
+	Root           *x509.Certificate
+	CheckHost      string // A name only silencio's DNS answers and whose HTTPS the proxy answers, so the page can test DNS and trust together.
+	Rules          Rules
+	Names          []string    // When set, the only host names the web UI answers to; otherwise it answers to IP addresses and localhost.
+	Proxies        iprange.Set // Reverse proxies whose X-Forwarded-For is believed when telling devices apart.
+	AllowedClients iprange.Set // The only source addresses served, before X-Forwarded-For; empty serves everyone.
+	AdminPassword  string
+	Activity       Stream
+	Metrics        Metrics
+	Clients        Roster
+	Subscriptions  Subscriptions
+	Log            *slog.Logger
 }
 
 // Server serves the web UI and its API; it is an http.Handler and safe for concurrent use.
@@ -131,6 +133,13 @@ func (s *Server) Serve(ctx context.Context, listener net.Listener) error {
 
 // ServeHTTP answers only requests addressed to a configured name or, when none is configured, to an IP or localhost, which defeats DNS rebinding from other websites.
 func (s *Server) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	client, _ := netip.ParseAddrPort(req.RemoteAddr)
+	if len(s.cfg.AllowedClients) > 0 && !s.cfg.AllowedClients.Contains(client.Addr()) {
+		http.Error(w, "silencio serves only devices on its own network", http.StatusForbidden)
+
+		return
+	}
+
 	host := req.Host
 	if h, _, err := net.SplitHostPort(host); err == nil {
 		host = h
