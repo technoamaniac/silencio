@@ -12,8 +12,7 @@ Thanks for helping. Read [CLAUDE.md](CLAUDE.md) first: it holds the architecture
 
 ## Hard rules
 
-- No names of sites, apps or brands in code, comments, docs, tests or examples. Use `example.com`-style placeholders.
-- No router or firewall product names.
+- Keep everything generic: use `example.com`-style placeholders, not real names.
 - Never commit captured traffic. Fixtures are synthetic.
 
 ## Reporting bugs

@@ -16,8 +16,7 @@ References: [Organizing a Go module](https://go.dev/doc/modules/layout), [Go Cod
 
 ## Hard rules
 
-- **No names of sites, apps or brands anywhere** (code, comments, docs, tests, examples). Use `example.com`-style placeholders. Dependency names and import paths are fine, and so are operating-system and device names (iPhone, Android, Mac, Windows, Linux) in the setup page's instructions, where they say which device the steps are for.
-- **No router or firewall product names.** Say "router", "network resolver".
+- **Keep everything generic:** code, comments, docs, tests and examples use `example.com`-style placeholders, not real names.
 - **Never commit captured traffic.** It contains account data; fixtures are synthetic.
 - Do not push. Commit only when asked.
 
