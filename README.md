@@ -45,6 +45,24 @@ The two work well together: the blocker drops whole ad domains, and silencio han
    - setting the device's DNS to silencio (remove every other server, IPv6 included),
    - a check that tells you when it works.
 
+## Performance
+
+DNS is the part of browsing you notice when it's slow, so silencio is built to add almost nothing. Measured with `make bench` on a Mac, over loopback:
+
+| What                                      | Time                                                                                        |
+| ----------------------------------------- | ------------------------------------------------------------------------------------------- |
+| DNS answer for an intercepted host        | about 6 µs more than asking the upstream directly                                           |
+| Repeat lookup of any other name           | answered from silencio's cache, as fast as an intercepted host, with no upstream round trip |
+| Deciding what to do with a request        | 0.25–0.65 µs, the same with 20 rules or 20,000                                              |
+| A request through the proxy               | about 80 µs more than asking the server directly                                            |
+| A dead upstream DNS server or lost packet | about 0.25 s instead of a 2 s timeout                                                       |
+| An unreachable server address             | 0.3 s before the next is tried, instead of a 5 s timeout                                    |
+
+- **Answers come from memory.** Forwarded answers are cached for their TTL and refreshed before they expire, so popular names never wait on the upstream. If every upstream is down, recently expired answers keep working.
+- **Rules are indexed by host.** A request runs only the rules for its own host, so large filter lists cost nothing extra.
+- **Slow paths are raced, not waited on.** A silent upstream or server address gets a short head start before the next is tried too, and the first answer wins.
+- **The next step starts early.** When a device looks up an intercepted host, silencio finds the real server right away, so the first request doesn't wait for it.
+
 ## Configuration
 
 Settings are `SILENCIO_*` variables, read from the environment or a `.env` file. The environment wins. `silencio help` lists them all.
