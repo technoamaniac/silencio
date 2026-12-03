@@ -95,6 +95,7 @@ The web UI works behind an ordinary HTTPS reverse proxy. Set `SILENCIO_WEB_HOSTS
 
 ```sh
 make test   # go test -race ./...
+make bench  # benchmarks only; compare runs with benchstat
 make lint   # go vet, gofmt, go mod tidy and prettier checks
 make build  # bin/silencio
 make ui     # preview the web UI with fake data

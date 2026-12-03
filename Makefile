@@ -1,4 +1,4 @@
-.PHONY: build test lint fmt run ui docker
+.PHONY: build test bench lint fmt run ui docker
 
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 
@@ -11,6 +11,13 @@ build:
 
 test:
 	go test -race ./...
+
+# bench runs only the benchmarks, ten times each so benchstat can compare a run before a change with one after; BENCH picks which, as in make bench BENCH=Answer.
+BENCH ?= .
+COUNT ?= 10
+BENCHTIME ?= 1s
+bench:
+	go test -run '^$$' -bench '$(BENCH)' -benchmem -count $(COUNT) -benchtime $(BENCHTIME) ./...
 
 lint:
 	go vet ./...

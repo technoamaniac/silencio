@@ -152,6 +152,7 @@ Proxy lessons from the prototype:
 - Helpers call `t.Helper()`; use `t.Context()`, `t.TempDir()` and `t.Cleanup()` instead of hand-rolled setup.
 - Transforms are pure functions over bytes: table and golden tests with synthetic bodies. Golden files live in `testdata/` and are regenerated with an `-update` flag, never by hand.
 - Test through the real API with small hand-written fakes, not mocking frameworks.
+- Benchmarks live in each package's `bench_test.go` (as in `encoding/json`) and cover the paths a client waits on, each with a baseline such as asking the upstream directly where one exists. `make test` never runs them; `make bench` does, and a speed-up is shown with `benchstat` (golang.org/x/perf), not single runs. CI runs each once so they keep working.
 
 ## Where changes go
 
@@ -171,6 +172,7 @@ A new body edit's file holds an unexported type implementing `rule.Transform` an
 
 ```sh
 make test    # go test -race ./...
+make bench   # benchmarks only, -count 10 for benchstat; BENCH=<regexp> picks some
 make lint    # go vet, gofmt, go mod tidy and prettier checks
 make fmt     # gofmt + prettier on every .md file
 make build   # bin/silencio

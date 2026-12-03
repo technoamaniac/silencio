@@ -31,6 +31,7 @@ jobs:
       - run: go mod verify
       - run: make lint
       - run: make test
+      - run: make bench COUNT=1 BENCHTIME=1x # Each benchmark runs once, so they keep working; timings on CI runners are too noisy to compare.
       - run: scripts/test-release-notes.sh
 
   docker:

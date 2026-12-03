@@ -29,7 +29,7 @@ func startRecordingServer(t *testing.T, recorder Recorder, ipv6 netip.Addr, upst
 }
 
 // serveConfig starts a server for cfg, answering for example.com with 192.0.2.10, and returns its address.
-func serveConfig(t *testing.T, cfg Config) string {
+func serveConfig(t testing.TB, cfg Config) string {
 	t.Helper()
 	packetConn, err := net.ListenPacket("udp", "127.0.0.1:0")
 	if err != nil {
@@ -112,7 +112,7 @@ func TestAAAAWithIPv6(t *testing.T) {
 }
 
 // startUpstream runs a stand-in upstream on local UDP and TCP ports that answers every A query with count addresses.
-func startUpstream(t *testing.T, count int) netip.AddrPort {
+func startUpstream(t testing.TB, count int) netip.AddrPort {
 	t.Helper()
 	packetConn, err := net.ListenPacket("udp", "127.0.0.1:0")
 	if err != nil {

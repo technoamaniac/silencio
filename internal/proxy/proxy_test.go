@@ -64,7 +64,7 @@ func startProxy(t *testing.T) *testSetup {
 }
 
 // startProxyWith is startProxy with its Config changed by configure first.
-func startProxyWith(t *testing.T, configure func(*Config)) *testSetup {
+func startProxyWith(t testing.TB, configure func(*Config)) *testSetup {
 	t.Helper()
 	setup := &testSetup{upstreamGot: make(chan *http.Request, 10), events: make(chan activity.Event, 20)}
 

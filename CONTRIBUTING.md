@@ -7,6 +7,7 @@ Thanks for helping. Read [CLAUDE.md](CLAUDE.md) first: it holds the architecture
 - Keep each change to one thing, with its tests and docs.
 - Run `make test` and `make lint`; both must pass.
 - Run `make fmt` after editing any `.md` file.
+- A change meant to make silencio faster shows `benchstat` output comparing `make bench` before and after.
 - A site that changed its format needs a ruleset change, not a code change.
 
 ## Hard rules
