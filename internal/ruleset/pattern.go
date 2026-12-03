@@ -37,27 +37,27 @@ func compilePattern(pattern string) (*regexp.Regexp, error) {
 	return regexp.Compile(re.String())
 }
 
-// anchoredHost returns the host a "||host" pattern names, or "" when the pattern has no plain host.
-func anchoredHost(pattern string) string {
+// anchoredHost returns the host a "||host" pattern names, or "" when the pattern has no plain host, and whether a separator ends it, so the pattern can't match longer host names such as example.community for ||example.com.
+func anchoredHost(pattern string) (string, bool) {
 	rest, ok := strings.CutPrefix(pattern, "||")
 	if !ok {
-		return ""
+		return "", false
 	}
 
-	host := rest
+	host, ended := rest, false
 	if end := strings.IndexAny(rest, "/^|:?*"); end >= 0 {
 		if rest[end] == '*' {
-			return ""
+			return "", false
 		}
 
-		host = rest[:end]
+		host, ended = rest[:end], true
 	}
 
 	host = strings.ToLower(host)
 	if !strings.Contains(host, ".") || strings.HasPrefix(host, ".") || strings.HasSuffix(host, ".") ||
 		strings.Trim(host, "abcdefghijklmnopqrstuvwxyz0123456789.-") != "" {
-		return ""
+		return "", false
 	}
 
-	return host
+	return host, ended
 }

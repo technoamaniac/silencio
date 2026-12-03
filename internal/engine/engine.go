@@ -3,17 +3,20 @@ package engine
 
 import (
 	"context"
+	"iter"
 	"log/slog"
 	"net/http"
+	"slices"
+	"strings"
 
 	"github.com/technoamaniac/silencio/internal/rule"
 )
 
 // Engine applies rules to requests and responses; its rules never change, and it is safe for concurrent use.
 type Engine struct {
-	allowRules   []rule.Rule
-	blockRules   []rule.Rule
-	rewriteRules []rule.Rule
+	allowRules   ruleIndex
+	blockRules   ruleIndex
+	rewriteRules ruleIndex
 	log          *slog.Logger
 }
 
@@ -23,11 +26,11 @@ func New(rules []rule.Rule, log *slog.Logger) *Engine {
 	for _, r := range rules {
 		switch r.Action {
 		case rule.Allow:
-			e.allowRules = append(e.allowRules, r)
+			e.allowRules.add(r)
 		case rule.Rewrite:
-			e.rewriteRules = append(e.rewriteRules, r)
+			e.rewriteRules.add(r)
 		default:
-			e.blockRules = append(e.blockRules, r)
+			e.blockRules.add(r)
 		}
 	}
 
@@ -36,12 +39,12 @@ func New(rules []rule.Rule, log *slog.Logger) *Engine {
 
 // ActionFor returns Allow, Block or Abort for req, and the rule that decided it, nil when no rule matched; as in filter lists, an exception beats any blocking rule.
 func (e *Engine) ActionFor(ctx context.Context, req *http.Request) (rule.Action, *rule.Rule) {
-	url := rule.RequestURL(req)
-	if r, ok := firstMatch(e.allowRules, req.Method, url); ok {
+	host, url := rule.RequestHost(req), rule.RequestURL(req)
+	if r, ok := e.allowRules.first(req.Method, host, url); ok {
 		return rule.Allow, &r
 	}
 
-	r, ok := firstMatch(e.blockRules, req.Method, url)
+	r, ok := e.blockRules.first(req.Method, host, url)
 	if !ok {
 		return rule.Allow, nil
 	}
@@ -53,7 +56,7 @@ func (e *Engine) ActionFor(ctx context.Context, req *http.Request) (rule.Action,
 
 // WillRewrite reports whether a rewrite rule matches req, so the proxy only buffers bodies it must.
 func (e *Engine) WillRewrite(req *http.Request) bool {
-	_, ok := firstMatch(e.rewriteRules, req.Method, rule.RequestURL(req))
+	_, ok := e.rewriteRules.first(req.Method, rule.RequestHost(req), rule.RequestURL(req))
 
 	return ok
 }
@@ -78,14 +81,7 @@ func (e *Engine) RewriteResponse(ctx context.Context, req *http.Request, resp *h
 		return Rewrite{}
 	}
 
-	url := rule.RequestURL(req)
-	var matching []rule.Rule
-	for _, r := range e.rewriteRules {
-		if r.Match.Matches(req.Method, url) {
-			matching = append(matching, r)
-		}
-	}
-
+	matching := e.rewriteRules.all(req.Method, rule.RequestHost(req), rule.RequestURL(req))
 	if len(matching) == 0 {
 		return Rewrite{}
 	}
@@ -129,12 +125,91 @@ func (e *Engine) RewriteResponse(ctx context.Context, req *http.Request, resp *h
 	return result
 }
 
-func firstMatch(rules []rule.Rule, method, url string) (rule.Rule, bool) {
-	for _, r := range rules {
-		if r.Match.Matches(method, url) {
-			return r, true
+// ruleIndex groups rules by the host they are anchored on, so a request is tried only against its own host's rules and those without one, as ad blockers bucket filters; its zero value is empty and ready to use.
+type ruleIndex struct {
+	rules      []rule.Rule
+	byHost     map[string][]int // Positions in rules, ascending, of the rules for each host.
+	unanchored []int
+}
+
+func (ix *ruleIndex) add(r rule.Rule) {
+	position := len(ix.rules)
+	ix.rules = append(ix.rules, r)
+	if r.Match.Host == "" {
+		ix.unanchored = append(ix.unanchored, position)
+
+		return
+	}
+
+	if ix.byHost == nil {
+		ix.byHost = map[string][]int{}
+	}
+
+	ix.byHost[r.Match.Host] = append(ix.byHost[r.Match.Host], position)
+}
+
+// candidates yields the positions of the rules that can match host: those without a host, then those for host and each of its parent domains.
+func (ix *ruleIndex) candidates(host string) iter.Seq[[]int] {
+	return func(yield func([]int) bool) {
+		if !yield(ix.unanchored) {
+			return
+		}
+
+		for name := host; ; {
+			if positions, ok := ix.byHost[name]; ok && !yield(positions) {
+				return
+			}
+
+			_, rest, found := strings.Cut(name, ".")
+			if !found {
+				return
+			}
+
+			name = rest
+		}
+	}
+}
+
+// first returns the earliest rule in ruleset order that matches.
+func (ix *ruleIndex) first(method, host, url string) (rule.Rule, bool) {
+	best := -1
+	for positions := range ix.candidates(host) {
+		for _, p := range positions {
+			if best >= 0 && p > best {
+				break
+			}
+
+			if ix.rules[p].Match.Matches(method, url) {
+				best = p
+
+				break
+			}
 		}
 	}
 
-	return rule.Rule{}, false
+	if best < 0 {
+		return rule.Rule{}, false
+	}
+
+	return ix.rules[best], true
+}
+
+// all returns every matching rule in ruleset order.
+func (ix *ruleIndex) all(method, host, url string) []rule.Rule {
+	var matched []int
+	for positions := range ix.candidates(host) {
+		for _, p := range positions {
+			if ix.rules[p].Match.Matches(method, url) {
+				matched = append(matched, p)
+			}
+		}
+	}
+
+	slices.Sort(matched)
+	rules := make([]rule.Rule, len(matched))
+	for i, p := range matched {
+		rules[i] = ix.rules[p]
+	}
+
+	return rules
 }

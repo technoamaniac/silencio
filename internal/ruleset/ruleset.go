@@ -179,7 +179,12 @@ func (l *Loader) parseRule(text string) (rule.Rule, error) {
 		r.Action = rule.Block
 	}
 
-	r.Host = anchoredHost(pattern)
+	host, ended := anchoredHost(pattern)
+	r.Host = host
+	if ended {
+		r.Match.Host = host
+	}
+
 	if _, ok := domains.Registrable(r.Host); r.Host != "" && !ok && r.Action != rule.Allow {
 		return rule.Rule{}, fmt.Errorf("%w: ||%s is a public suffix, so silencio would decrypt every site under it", errUnsupported, r.Host)
 	}

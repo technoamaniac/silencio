@@ -137,6 +137,28 @@ func TestRuleMatches(t *testing.T) {
 	}
 }
 
+func TestMatchHost(t *testing.T) {
+	tests := []struct {
+		rule string
+		want string
+	}{
+		{rule: "||example.com^", want: "example.com"},
+		{rule: "||Example.com/ads", want: "example.com"},
+		{rule: "||api.example.com:8443/x", want: "api.example.com"},
+		{rule: "||example.com", want: ""},
+		{rule: "||example.*/ads", want: ""},
+		{rule: "/banner/*", want: ""},
+		{rule: "|https://example.com/a", want: ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.rule, func(t *testing.T) {
+			if got := loadLine(t, tt.rule).Rules[0].Match.Host; got != tt.want {
+				t.Errorf("%s Match.Host = %q, want %q", tt.rule, got, tt.want)
+			}
+		})
+	}
+}
+
 func TestLoadSkipsUnsupportedSyntax(t *testing.T) {
 	tests := map[string]string{
 		"example.com##.banner":               "cosmetic",

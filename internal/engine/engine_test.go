@@ -10,9 +10,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/technoamaniac/silencio/internal/rule"
+	"github.com/technoamaniac/silencio/internal/ruleset"
+	"github.com/technoamaniac/silencio/internal/transform"
 )
 
 type uppercase struct{ err error }
@@ -158,4 +162,60 @@ func decodedBody(t *testing.T, resp *http.Response) string {
 	}
 
 	return string(b)
+}
+
+func TestRuleIndexAgreesWithScanningEveryRule(t *testing.T) {
+	const list = `||example.com/a^
+||www.example.com^$method=post
+/a/b
+||example.com
+||www.example.com/a^
+||example.org^
+||cdn.example.org/a/b
+`
+	rs, err := ruleset.NewLoader(transform.NewRegistry()).Load("test", strings.NewReader(list))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var ix ruleIndex
+	for _, r := range rs.Rules {
+		ix.add(r)
+	}
+
+	urls := []string{
+		"https://example.com/a",
+		"https://www.example.com/a/b",
+		"https://www.example.com/c",
+		"https://example.community/x",
+		"https://cdn.example.org/a/b",
+		"https://other.example.net/a/b",
+		"https://other.example.net/c",
+	}
+	for _, method := range []string{"GET", "POST"} {
+		for _, url := range urls {
+			req := httptest.NewRequest(method, url, nil)
+			host, full := rule.RequestHost(req), rule.RequestURL(req)
+			var want []string
+			for _, r := range rs.Rules {
+				if r.Match.Matches(method, full) {
+					want = append(want, r.Text)
+				}
+			}
+
+			var got []string
+			for _, r := range ix.all(method, host, full) {
+				got = append(got, r.Text)
+			}
+
+			if !slices.Equal(got, want) {
+				t.Errorf("all(%s %s) = %q, want %q", method, url, got, want)
+			}
+
+			first, ok := ix.first(method, host, full)
+			if wantFirst := len(want) > 0; ok != wantFirst || ok && first.Text != want[0] {
+				t.Errorf("first(%s %s) = %q, %t, want the first of %q", method, url, first.Text, ok, want)
+			}
+		}
+	}
 }

@@ -10,7 +10,7 @@ A ruleset is an Adblock Plus–style filter list: one rule per line, `!` for com
 ||api.example.com/v1/item^$protobuf-drop=7|12.3
 ```
 
-The hosts silencio intercepts are the ones named by `||host` anchors in blocking and body-editing rules; exceptions never add a host. silencio's DNS server answers them with its own address and forwards every other lookup, so other hosts never reach its proxy, and requests on an intercepted host that match no rule are forwarded unchanged. A `! Title:` line names the ruleset in logs, otherwise the file name is used.
+The hosts silencio intercepts are the ones named by `||host` anchors in blocking and body-editing rules; exceptions never add a host. silencio's DNS server answers them with its own address and forwards every other lookup, so other hosts never reach its proxy, and requests on an intercepted host that match no rule are forwarded unchanged. A request is checked only against the rules for its host and the rules without a `||host` anchor, so large lists stay fast; end the host with `^`, `/` or `:` (`||example.com^`), since `||example.com` alone also matches hosts such as `example.community` and is checked on every request. A `! Title:` line names the ruleset in logs, otherwise the file name is used.
 
 ## Patterns
 
