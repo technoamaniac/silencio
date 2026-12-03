@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -111,8 +112,14 @@ func TestAAAAWithIPv6(t *testing.T) {
 	}
 }
 
-// startUpstream runs a stand-in upstream on local UDP and TCP ports that answers every A query with count addresses.
-func startUpstream(t testing.TB, count int) netip.AddrPort {
+// upstream is a stand-in upstream server and how many queries it has answered.
+type upstream struct {
+	addr    netip.AddrPort
+	queries atomic.Int64
+}
+
+// startUpstream runs an upstream on local UDP and TCP ports that answers every A query with count addresses, each with a TTL of 60.
+func startUpstream(t testing.TB, count int) *upstream {
 	t.Helper()
 	packetConn, err := net.ListenPacket("udp", "127.0.0.1:0")
 	if err != nil {
@@ -124,7 +131,9 @@ func startUpstream(t testing.TB, count int) netip.AddrPort {
 		t.Fatal(err)
 	}
 
+	u := &upstream{addr: netip.MustParseAddrPort(packetConn.LocalAddr().String())}
 	handler := dns.HandlerFunc(func(w dns.ResponseWriter, query *dns.Msg) {
+		u.queries.Add(1)
 		reply := new(dns.Msg).SetReply(query)
 		for i := range count {
 			header := dns.RR_Header{Name: query.Question[0].Name, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 60}
@@ -139,7 +148,7 @@ func startUpstream(t testing.TB, count int) netip.AddrPort {
 		t.Cleanup(func() { _ = server.Shutdown() })
 	}
 
-	return netip.MustParseAddrPort(packetConn.LocalAddr().String())
+	return u
 }
 
 func TestForwards(t *testing.T) {
@@ -152,11 +161,11 @@ func TestForwards(t *testing.T) {
 		wantCount int
 		wantTC    bool
 	}{
-		{name: "udp", network: "udp", upstream: []netip.AddrPort{startUpstream(t, 1)}, wantCount: 1},
-		{name: "tcp", network: "tcp", upstream: []netip.AddrPort{startUpstream(t, 1)}, wantCount: 1},
-		{name: "next upstream after a failure", network: "udp", upstream: []netip.AddrPort{unreachable, startUpstream(t, 1)}, wantCount: 1},
-		{name: "large answer truncated over udp", network: "udp", upstream: []netip.AddrPort{startUpstream(t, 40)}, wantTC: true},
-		{name: "large answer whole over tcp", network: "tcp", upstream: []netip.AddrPort{startUpstream(t, 40)}, wantCount: 40},
+		{name: "udp", network: "udp", upstream: []netip.AddrPort{startUpstream(t, 1).addr}, wantCount: 1},
+		{name: "tcp", network: "tcp", upstream: []netip.AddrPort{startUpstream(t, 1).addr}, wantCount: 1},
+		{name: "next upstream after a failure", network: "udp", upstream: []netip.AddrPort{unreachable, startUpstream(t, 1).addr}, wantCount: 1},
+		{name: "large answer truncated over udp", network: "udp", upstream: []netip.AddrPort{startUpstream(t, 40).addr}, wantTC: true},
+		{name: "large answer whole over tcp", network: "tcp", upstream: []netip.AddrPort{startUpstream(t, 40).addr}, wantCount: 40},
 		{name: "every upstream fails", network: "udp", upstream: []netip.AddrPort{unreachable}, wantRcode: dns.RcodeServerFailure},
 	}
 	for _, tt := range tests {
@@ -177,7 +186,7 @@ func TestForwards(t *testing.T) {
 }
 
 func TestInterceptedHostsAreNotForwarded(t *testing.T) {
-	addr := startServer(t, netip.Addr{}, startUpstream(t, 1))
+	addr := startServer(t, netip.Addr{}, startUpstream(t, 1).addr)
 	reply, _, err := new(dns.Client).ExchangeContext(t.Context(), new(dns.Msg).SetQuestion("api.example.com.", dns.TypeHTTPS), addr)
 	if err != nil {
 		t.Fatal(err)
@@ -194,7 +203,7 @@ func (r recorded) Record(event activity.Event) { r <- event }
 
 func TestLookupsAreRecorded(t *testing.T) {
 	events := make(recorded, 3)
-	good := startUpstream(t, 1)
+	good := startUpstream(t, 1).addr
 	addr := startRecordingServer(t, events, netip.Addr{}, good)
 	failing := startRecordingServer(t, events, netip.Addr{}, netip.MustParseAddrPort("127.0.0.1:1"))
 
@@ -219,5 +228,56 @@ func TestClientsOutsideTheAllowedRangesGetNoAnswer(t *testing.T) {
 		if reply, _, err := client.Exchange(new(dns.Msg).SetQuestion("example.com.", dns.TypeA), addr); err == nil {
 			t.Errorf("%s query from 127.0.0.1 with only 10.0.0.0/8 allowed = %v, want no answer", network, reply)
 		}
+	}
+}
+
+func TestLookup(t *testing.T) {
+	unreachable := netip.MustParseAddrPort("127.0.0.1:1")
+	tests := []struct {
+		name          string
+		cachedAge     time.Duration // How old the cached answer is; zero for none.
+		upstreamDown  bool
+		wantRcode     int
+		wantTTL       uint32
+		wantQueries   int64 // Asked of the upstream, by both lookups and any refresh.
+		wantRefreshed bool  // Whether the cache holds a new answer afterwards.
+	}{
+		{name: "asks upstream once, then answers from the cache", wantTTL: 60, wantQueries: 1},
+		{name: "refreshes in the background near expiry", cachedAge: 55 * time.Second, wantTTL: 5, wantQueries: 1, wantRefreshed: true},
+		{name: "asks upstream again after expiry", cachedAge: 61 * time.Second, wantTTL: 60, wantQueries: 1},
+		{name: "expired answer when no upstream answers", cachedAge: 61 * time.Second, upstreamDown: true, wantTTL: staleTTL},
+		{name: "failure with nothing cached", upstreamDown: true, wantRcode: dns.RcodeServerFailure},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			up := startUpstream(t, 1)
+			server := New(Config{Upstream: []netip.AddrPort{up.addr}, Log: slog.New(slog.DiscardHandler)})
+			if tt.upstreamDown {
+				server.cfg.Upstream = []netip.AddrPort{unreachable}
+			}
+
+			query := new(dns.Msg).SetQuestion("example.net.", dns.TypeA)
+			if tt.cachedAge > 0 {
+				server.cache.put(query, upstreamReply(dns.RcodeSuccess, aRecord(60)), time.Now().Add(-tt.cachedAge))
+			}
+
+			got := server.lookup(t.Context(), query, false)
+			server.lookup(t.Context(), query, false)
+			server.refreshes.Wait()
+
+			var ttl uint32
+			if len(got.Answer) > 0 {
+				ttl = got.Answer[0].Header().Ttl
+			}
+
+			if got.Rcode != tt.wantRcode || ttl != tt.wantTTL || up.queries.Load() != tt.wantQueries {
+				t.Errorf("lookup = rcode %s, TTL %d, %d upstream queries, want %s, %d, %d",
+					dns.RcodeToString[got.Rcode], ttl, up.queries.Load(), dns.RcodeToString[tt.wantRcode], tt.wantTTL, tt.wantQueries)
+			}
+
+			if cached, _, _ := server.cache.get(query, time.Now()); tt.wantRefreshed && cached.Answer[0].Header().Ttl != 60 {
+				t.Errorf("cached TTL after refresh = %d, want 60", cached.Answer[0].Header().Ttl)
+			}
+		})
 	}
 }

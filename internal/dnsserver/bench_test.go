@@ -1,6 +1,7 @@
 package dnsserver
 
 import (
+	"fmt"
 	"net/netip"
 	"testing"
 
@@ -11,15 +12,17 @@ import (
 
 // BenchmarkAnswer times one lookup over UDP, with asking the upstream directly as the baseline silencio adds to.
 func BenchmarkAnswer(b *testing.B) {
-	upstream := startUpstream(b, 1)
+	upstream := startUpstream(b, 1).addr
 	addr := serveConfig(b, Config{Upstream: []netip.AddrPort{upstream}, Recorder: activity.New(nil)})
 	benchmarks := []struct {
 		name   string
 		server string
 		qname  string
+		unique bool // Ask a new name each time, so no answer comes from the cache.
 	}{
 		{name: "intercepted", server: addr, qname: "www.example.com."},
-		{name: "forwarded", server: addr, qname: "example.net."},
+		{name: "forwarded", server: addr, qname: "example.net.", unique: true},
+		{name: "cached", server: addr, qname: "example.net."},
 		{name: "upstream directly", server: upstream.String(), qname: "example.net."},
 	}
 	for _, bm := range benchmarks {
@@ -33,7 +36,11 @@ func BenchmarkAnswer(b *testing.B) {
 			defer conn.Close()
 
 			query := new(dns.Msg).SetQuestion(bm.qname, dns.TypeA)
-			for b.Loop() {
+			for i := 0; b.Loop(); i++ {
+				if bm.unique {
+					query.SetQuestion(fmt.Sprintf("n%d.%s", i, bm.qname), dns.TypeA)
+				}
+
 				if _, _, err := client.ExchangeWithConn(query, conn); err != nil {
 					b.Fatal(err)
 				}

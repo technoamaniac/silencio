@@ -1,4 +1,4 @@
-// Package dnsserver answers DNS for intercepted hosts with silencio's own address and forwards every other query upstream.
+// Package dnsserver answers DNS for intercepted hosts with silencio's own address and forwards every other query upstream, caching the answers.
 package dnsserver
 
 import (
@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/netip"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/miekg/dns"
@@ -45,7 +46,9 @@ type Config struct {
 
 // Server is the DNS server devices are pointed at; it is safe for concurrent use.
 type Server struct {
-	cfg Config
+	cfg       Config
+	cache     cache
+	refreshes sync.WaitGroup // Background refreshes of cached answers, waited for when Serve returns.
 }
 
 // New returns a Server for cfg.
@@ -80,6 +83,8 @@ func (s *Server) Serve(ctx context.Context, packetConn net.PacketConn, listener 
 	for ; stopped < len(servers); stopped++ {
 		<-errs
 	}
+
+	s.refreshes.Wait()
 
 	if ctx.Err() != nil {
 		return nil
@@ -126,7 +131,17 @@ func (s *Server) answer(ctx context.Context, w dns.ResponseWriter, query *dns.Ms
 		reply.Rcode = dns.RcodeRefused
 
 	default:
-		reply = s.forward(ctx, w, query)
+		_, overTCP := w.RemoteAddr().(*net.TCPAddr)
+		reply = s.lookup(ctx, query, overTCP)
+		// A UDP client gets a truncated answer and retries over TCP itself, as CoreDNS's forward plugin does.
+		if !overTCP {
+			size := dns.MinMsgSize
+			if opt := query.IsEdns0(); opt != nil {
+				size = int(opt.UDPSize())
+			}
+
+			reply.Truncate(size)
+		}
 	}
 
 	if err := w.WriteMsg(reply); err != nil && !errors.Is(err, net.ErrClosed) {
@@ -149,10 +164,41 @@ func (s *Server) answer(ctx context.Context, w dns.ResponseWriter, query *dns.Ms
 	s.cfg.Recorder.Record(event)
 }
 
-// forward asks each upstream in turn over the client's transport, so a UDP client gets a truncated answer and retries over TCP itself, as CoreDNS's forward plugin does.
-func (s *Server) forward(ctx context.Context, w dns.ResponseWriter, query *dns.Msg) *dns.Msg {
-	_, overTCP := w.RemoteAddr().(*net.TCPAddr)
-	// A large receive buffer accepts upstreams that overflow the client's size, since the reply is truncated for the client below anyway.
+// lookup answers from the cache, refreshing answers about to expire in the background, and otherwise asks upstream, falling back to an expired answer when no upstream answers (RFC 8767).
+func (s *Server) lookup(ctx context.Context, query *dns.Msg, overTCP bool) *dns.Msg {
+	cached, fresh, refresh := s.cache.get(query, time.Now())
+	if refresh {
+		query := query.Copy()
+		s.refreshes.Go(func() {
+			if reply, err := s.forward(ctx, query, overTCP); err == nil {
+				s.cache.put(query, reply, time.Now())
+			}
+		})
+	}
+
+	if fresh {
+		return cached
+	}
+
+	reply, err := s.forward(ctx, query, overTCP)
+	if err == nil {
+		s.cache.put(query, reply, time.Now())
+
+		return reply
+	}
+
+	if cached != nil {
+		return cached
+	}
+
+	s.cfg.Log.Debug("no upstream dns server answered", "name", query.Question[0].Name, "err", err)
+
+	return new(dns.Msg).SetRcode(query, dns.RcodeServerFailure)
+}
+
+// forward asks each upstream in turn over the client's transport.
+func (s *Server) forward(ctx context.Context, query *dns.Msg, overTCP bool) (*dns.Msg, error) {
+	// A large receive buffer accepts upstreams that overflow the client's size, since the reply is truncated for the client anyway.
 	client := &dns.Client{Net: "udp", UDPSize: dns.DefaultMsgSize, Timeout: forwardTimeout}
 	if overTCP {
 		client.Net = "tcp"
@@ -161,25 +207,12 @@ func (s *Server) forward(ctx context.Context, w dns.ResponseWriter, query *dns.M
 	var errs []error
 	for _, server := range s.cfg.Upstream {
 		reply, _, err := client.ExchangeContext(ctx, query, server.String())
-		if err != nil {
-			errs = append(errs, err)
-
-			continue
+		if err == nil {
+			return reply, nil
 		}
 
-		if !overTCP {
-			size := dns.MinMsgSize
-			if opt := query.IsEdns0(); opt != nil {
-				size = int(opt.UDPSize())
-			}
-
-			reply.Truncate(size)
-		}
-
-		return reply
+		errs = append(errs, err)
 	}
 
-	s.cfg.Log.Debug("no upstream dns server answered", "name", query.Question[0].Name, "err", errors.Join(errs...))
-
-	return new(dns.Msg).SetRcode(query, dns.RcodeServerFailure)
+	return nil, errors.Join(errs...)
 }
