@@ -3,10 +3,12 @@ package certauthority
 import (
 	"crypto/tls"
 	"crypto/x509"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 )
@@ -134,6 +136,20 @@ func TestGetCertificateSharesWildcardLeavesAndRenews(t *testing.T) {
 	if names := get("www.example.co.uk").Leaf.DNSNames; !slices.Equal(names, []string{"*.example.co.uk", "example.co.uk"}) {
 		t.Errorf("leaf for www.example.co.uk names %v, want *.example.co.uk and example.co.uk", names)
 	}
+
+	// First connections at once, to several hosts and to the same one, each get a leaf that covers their host.
+	var wg sync.WaitGroup
+	for i := range 32 {
+		host := fmt.Sprintf("www.site%d.example.org", i%8)
+		wg.Go(func() {
+			cert, err := a.GetCertificate(&tls.ClientHelloInfo{ServerName: host})
+			if err != nil || cert.Leaf.VerifyHostname(host) != nil {
+				t.Errorf("concurrent GetCertificate(%s) = %v, want a leaf covering it", host, err)
+			}
+		})
+	}
+
+	wg.Wait()
 
 	a.now = func() time.Time { return first.Leaf.NotAfter.Add(-time.Hour) }
 	if renewed := get("a.cdn.example.net"); renewed == first {
