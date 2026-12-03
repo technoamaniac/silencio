@@ -38,7 +38,13 @@ type Client struct {
 	LastSeen   time.Time
 	Blocked    int64 // Today.
 	Rewritten  int64 // Today.
+
+	// NotDecrypting is set when the device looked up intercepted hosts today but none of its HTTPS reached silencio decrypted, as when it doesn't trust the certificate.
+	NotDecrypting bool
 }
+
+// minLookups is how many intercepted lookups a device makes before silencio calls it a device that never gets decrypted.
+const minLookups = 3
 
 type entry struct {
 	userName    string
@@ -47,6 +53,8 @@ type entry struct {
 	day         string
 	blocked     int64
 	rewritten   int64
+	intercepted int64 // DNS lookups silencio answered with its own address, today.
+	requests    int64 // HTTPS requests silencio decrypted, today.
 }
 
 // Registry is the set of known devices; it is safe for concurrent use.
@@ -135,7 +143,15 @@ func (r *Registry) Record(event activity.Event) {
 
 	e.lastSeen = event.Time
 	if today := now.Format(time.DateOnly); e.day != today {
-		e.day, e.blocked, e.rewritten = today, 0, 0
+		e.day, e.blocked, e.rewritten, e.intercepted, e.requests = today, 0, 0, 0, 0
+	}
+
+	if event.Kind == activity.KindDNS && event.Action == activity.Intercepted {
+		e.intercepted++
+	}
+
+	if event.Kind == activity.KindHTTP {
+		e.requests++
 	}
 
 	switch event.Action {
@@ -196,6 +212,7 @@ func (r *Registry) List() []Client {
 
 		if e.day == today {
 			c.Blocked, c.Rewritten = e.blocked, e.rewritten
+			c.NotDecrypting = e.intercepted >= minLookups && e.requests == 0
 		}
 
 		list = append(list, c)

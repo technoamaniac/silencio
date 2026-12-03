@@ -12,6 +12,7 @@ const paths = {
   ok: "M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18M8 12.5l3 3 5-6",
   close: "M6 6l12 12M18 6L6 18",
   chevron: "M6 9l6 6 6-6",
+  edit: "M4 20h4L19 9l-4-4L4 16zM13 7l4 4",
   copy: "M9 9h11v11H9zM5 15V6a2 2 0 0 1 2-2h8",
   reload: "M20 12a8 8 0 1 1-2.5-5.8M20 4v5h-5",
   pause: "M9 5v14M15 5v14",
@@ -25,12 +26,12 @@ const paths = {
   aborted: "M7 7l10 10M17 7L7 17",
   rewritten: "M4 7h16M4 12h10M4 17h6",
   allowed: "M5 12h14M13 6l6 6-6 6",
-  passthrough: "M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3",
   intercepted: "M12 4a8 8 0 1 0 0 16a8 8 0 1 0 0-16M12 9a3 3 0 1 0 0 6a3 3 0 1 0 0-6",
   forwarded: "M7 17L17 7M9 7h8v8",
   failed: "M12 4l9 16H3zM12 10v4M12 17.5v.5",
   plus: "M12 5v14M5 12h14",
   download: "M12 4v11M7 11l5 5 5-5M5 20h14",
+  link: "M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1",
 };
 
 const svgNS = "http://www.w3.org/2000/svg";
@@ -175,7 +176,7 @@ export async function boot(active, { admin = false } = {}) {
       .filter((page) => !page.admin || signedIn)
       .map((page) => h("a", { class: "tab", href: page.href, "aria-current": page.key === active ? "page" : false }, icon(page.key), page.label)),
     h("div", { class: "spacer" }),
-    h("div", { class: "foot" }, h("span", {}, status ? `silencio ${status.version} · ${status.ip}` : "silencio"), account()),
+    h("div", { class: "foot" }, h("span", {}, status ? `${status.version} · ${status.ip}` : ""), account()),
   );
   document.getElementById("topbar").replaceChildren(brand(), account());
 

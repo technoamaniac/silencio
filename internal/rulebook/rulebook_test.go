@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/technoamaniac/silencio/internal/rule"
@@ -29,7 +30,7 @@ func TestReloadSwapsRulesetsAndKeepsOldOnError(t *testing.T) {
 	registry := transform.NewRegistry()
 	jsonbody.Register(registry)
 
-	book, err := New(ruleset.NewLoader(registry), slog.New(slog.DiscardHandler), first, second)
+	book, err := New(ruleset.NewLoader(registry), slog.New(slog.DiscardHandler), Dir{first, ruleset.SourceFile}, Dir{second, ruleset.SourceFile})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,5 +60,54 @@ func TestReloadSwapsRulesetsAndKeepsOldOnError(t *testing.T) {
 
 	if !book.Contains("other.example.org") {
 		t.Errorf("after a failed Reload hosts = %v, want the previous rulesets kept", book.Hosts())
+	}
+}
+
+func TestSubscriptionsAreNamedWithoutTheirURL(t *testing.T) {
+	files, subscriptions := t.TempDir(), t.TempDir()
+	write(t, files, "home.txt", "||ads.example.com^\n")
+	write(t, subscriptions, "secret-token-1a2b3c4d.txt", "||tracker.example.net^\n")
+	write(t, subscriptions, "titled-5e6f7a8b.txt", "! Title: Shared list\n||other.example.org^\n")
+
+	book, err := New(ruleset.NewLoader(nil), slog.New(slog.DiscardHandler), Dir{files, ruleset.SourceFile}, Dir{subscriptions, ruleset.SourceSubscription})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var got []string
+	for _, rs := range book.Rulesets() {
+		got = append(got, rs.Name+" ("+rs.Source+")")
+	}
+
+	want := []string{"home (file)", "Subscription 1a2b3c4d (subscription)", "Shared list (subscription)"}
+	if !slices.Equal(got, want) {
+		t.Errorf("Rulesets() = %q, want %q", got, want)
+	}
+}
+
+func TestLookupNamesTheListsThatCoverAHost(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, "a.txt", "! Title: Alpha\n||shared.example.com^\n||only-a.example.com^\n")
+	write(t, dir, "b.txt", "! Title: Beta\n||example.com^\n")
+
+	book, err := New(ruleset.NewLoader(transform.NewRegistry()), slog.New(slog.DiscardHandler), Dir{Path: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tt := range []struct {
+		host string
+		want []Match
+	}{
+		{"only-a.example.com", []Match{{"Alpha", "only-a.example.com"}, {"Beta", "example.com"}}},
+		{"deep.sub.shared.example.com", []Match{{"Alpha", "shared.example.com"}, {"Beta", "example.com"}}},
+		{"example.com", []Match{{"Beta", "example.com"}}},
+		{"example.net", nil},
+	} {
+		t.Run(tt.host, func(t *testing.T) {
+			if got := book.Lookup(tt.host); !slices.Equal(got, tt.want) {
+				t.Errorf("Lookup(%q) = %v, want %v", tt.host, got, tt.want)
+			}
+		})
 	}
 }

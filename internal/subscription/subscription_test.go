@@ -114,3 +114,78 @@ func TestUpdateRefusesOversizedLists(t *testing.T) {
 		t.Errorf("an oversized list was saved: %v", files)
 	}
 }
+
+func TestStatusRemembersEachCheck(t *testing.T) {
+	status, body := http.StatusOK, "||ads.example.com^\n"
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(body))
+	}))
+	t.Cleanup(server.Close)
+
+	dir, raw := t.TempDir(), server.URL+"/a.txt"
+	sub, err := New(Config{URLs: []string{raw}, Dir: dir, Interval: time.Hour, Client: server.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got := sub.Status(); len(got) != 1 || got[0].URL != raw || !got[0].LastChecked.IsZero() || got[0].Bytes != 0 {
+		t.Fatalf("Status() before any check = %+v, want one unchecked URL without a copy", got)
+	}
+
+	sub.Update(t.Context())
+	first := sub.Status()[0]
+	if first.LastChecked.IsZero() || first.LastChanged.IsZero() || first.Bytes != int64(len(body)) || first.Error != "" {
+		t.Fatalf("Status() after a good check = %+v, want it checked and changed, %d bytes and no error", first, len(body))
+	}
+
+	status = http.StatusInternalServerError
+	sub.Update(t.Context())
+	failed := sub.Status()[0]
+	if !strings.Contains(failed.Error, "500") || failed.Bytes != first.Bytes || !failed.LastChanged.Equal(first.LastChanged) || failed.LastChecked.Before(first.LastChecked) {
+		t.Errorf("Status() after a failed check = %+v, want the error and the earlier copy's size and time", failed)
+	}
+
+	status = http.StatusOK
+	sub.Update(t.Context())
+	if got := sub.Status()[0]; got.Error != "" {
+		t.Errorf("Status() after a later good check has error %q, want it cleared", got.Error)
+	}
+
+	restarted, err := New(Config{URLs: []string{raw}, Dir: dir, Interval: time.Hour, Client: server.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got := restarted.Status()[0]; got.Bytes != int64(len(body)) || got.LastChanged.IsZero() || !got.LastChecked.IsZero() {
+		t.Errorf("Status() after a restart = %+v, want the saved copy's size and time, not yet checked", got)
+	}
+}
+
+func TestUpdateSkipsWhileAnotherRuns(t *testing.T) {
+	entered, release := make(chan struct{}), make(chan struct{})
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		close(entered)
+		<-release
+		_, _ = w.Write([]byte("||ads.example.com^\n"))
+	}))
+	t.Cleanup(server.Close)
+
+	sub, err := New(Config{URLs: []string{server.URL + "/a.txt"}, Dir: t.TempDir(), Interval: time.Hour, Client: server.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan bool)
+	go func() { done <- sub.Update(t.Context()) }()
+
+	<-entered
+	if sub.Update(t.Context()) {
+		t.Error("Update during another Update = true, want false")
+	}
+
+	close(release)
+	if !<-done {
+		t.Error("the first Update = false, want true")
+	}
+}

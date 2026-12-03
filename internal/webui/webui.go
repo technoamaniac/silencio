@@ -19,7 +19,9 @@ import (
 	"github.com/technoamaniac/silencio/internal/activity"
 	"github.com/technoamaniac/silencio/internal/clients"
 	"github.com/technoamaniac/silencio/internal/metrics"
+	"github.com/technoamaniac/silencio/internal/rulebook"
 	"github.com/technoamaniac/silencio/internal/ruleset"
+	"github.com/technoamaniac/silencio/internal/subscription"
 )
 
 //go:embed static
@@ -41,16 +43,17 @@ type Roster interface {
 	Rename(ctx context.Context, ip netip.Addr, name string) error
 }
 
-// PinnedHosts lists and forgets the hosts each client was learned to reject silencio's certificate for.
-type PinnedHosts interface {
-	Pinned() map[netip.Addr][]string
-	Forget(client netip.Addr, host string) error
-}
-
-// Rules lists the loaded rulesets and the hosts they intercept; both may change while silencio runs.
+// Rules lists the loaded rulesets and says which of them intercept a host; both may change while silencio runs.
 type Rules interface {
 	Rulesets() []*ruleset.Ruleset
-	Hosts() []string
+	HostCount() int
+	Lookup(host string) []rulebook.Match
+}
+
+// Subscriptions reports how each subscribed ruleset URL was last checked, and checks them all on demand.
+type Subscriptions interface {
+	Status() []subscription.Status
+	Update(ctx context.Context) bool // False when a check was already running.
 }
 
 // Config holds what the web UI shows; an empty AdminPassword turns the admin endpoints off.
@@ -67,7 +70,7 @@ type Config struct {
 	Activity      Stream
 	Metrics       Metrics
 	Clients       Roster
-	Pinned        PinnedHosts
+	Subscriptions Subscriptions
 	Log           *slog.Logger
 }
 
@@ -91,12 +94,14 @@ func New(cfg Config) *Server {
 	s.routes.HandleFunc("GET /api/status", s.serveStatus)
 	s.routes.HandleFunc("GET /api/metrics", s.serveMetrics)
 	s.routes.HandleFunc("GET /api/rulesets", s.serveRulesets)
+	s.routes.HandleFunc("GET /api/check", s.serveCheck)
 	s.routes.HandleFunc("POST /api/session", s.signIn)
 	s.routes.HandleFunc("DELETE /api/session", s.signOut)
 	s.routes.HandleFunc("GET /api/events", s.requireAdmin(s.serveEvents))
 	s.routes.HandleFunc("GET /api/clients", s.requireAdmin(s.serveClients))
 	s.routes.HandleFunc("PUT /api/clients/{ip}", s.requireAdmin(s.renameClient))
-	s.routes.HandleFunc("DELETE /api/pinned", s.requireAdmin(s.forgetPinned))
+	s.routes.HandleFunc("GET /api/subscriptions", s.requireAdmin(s.serveSubscriptions))
+	s.routes.HandleFunc("POST /api/subscriptions/update", s.requireAdmin(s.updateSubscriptions))
 
 	return s
 }
@@ -186,24 +191,4 @@ func (s *Server) serveStatus(w http.ResponseWriter, req *http.Request) {
 		Certificate: certificate{SHA256: strings.ReplaceAll(fmt.Sprintf("% X", fingerprint[:]), " ", ":"), Expires: s.cfg.Root.NotAfter.UTC()},
 		Admin:       admin{Configured: s.sessions.enabled, SignedIn: s.sessions.signedIn(req)},
 	})
-}
-
-// forgetPinned makes silencio intercept a learned host for a client again; cross-site pages can't call it because DELETE needs a CORS preflight this server never allows.
-func (s *Server) forgetPinned(w http.ResponseWriter, req *http.Request) {
-	client, err := netip.ParseAddr(req.URL.Query().Get("client"))
-	host := req.URL.Query().Get("host")
-	if err != nil || host == "" {
-		http.Error(w, "client (an IP address) and host are required", http.StatusBadRequest)
-
-		return
-	}
-
-	if err := s.cfg.Pinned.Forget(client, host); err != nil {
-		s.cfg.Log.Warn("could not forget pinned host", "client", client, "host", host, "err", err)
-		http.Error(w, "could not save the change", http.StatusInternalServerError)
-
-		return
-	}
-
-	w.WriteHeader(http.StatusNoContent)
 }

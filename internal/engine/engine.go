@@ -58,11 +58,24 @@ func (e *Engine) WillRewrite(req *http.Request) bool {
 	return ok
 }
 
+// Applied is a rewrite rule that removed something, and how much.
+type Applied struct {
+	Rule    rule.Rule
+	Removed int
+}
+
+// Rewrite is what rewriting one response did; its zero value means the response was left alone.
+type Rewrite struct {
+	Applied    []Applied
+	Removed    int // Items removed by all the applied rules together.
+	SizeBefore int // Decoded body size before and after, in bytes.
+	SizeAfter  int
+}
+
 // RewriteResponse applies every matching rewrite rule in order and leaves the original response untouched if any step fails.
-// It returns the rules that removed something and how many items they removed.
-func (e *Engine) RewriteResponse(ctx context.Context, req *http.Request, resp *http.Response) ([]rule.Rule, int) {
+func (e *Engine) RewriteResponse(ctx context.Context, req *http.Request, resp *http.Response) Rewrite {
 	if resp.StatusCode != http.StatusOK || req.Method == http.MethodHead {
-		return nil, 0
+		return Rewrite{}
 	}
 
 	url := rule.RequestURL(req)
@@ -74,46 +87,46 @@ func (e *Engine) RewriteResponse(ctx context.Context, req *http.Request, resp *h
 	}
 
 	if len(matching) == 0 {
-		return nil, 0
+		return Rewrite{}
 	}
 
 	body, err := readDecodedBody(resp)
 	if err != nil {
 		e.log.WarnContext(ctx, "could not read response body", "path", req.URL.Path, "err", err)
 
-		return nil, 0
+		return Rewrite{}
 	}
 
-	removed := 0
-	var applied []rule.Rule
+	result := Rewrite{SizeBefore: len(body)}
 	for _, r := range matching {
-		result, err := r.Transform.Apply(ctx, req, body)
+		applied, err := r.Transform.Apply(ctx, req, body)
 		if err != nil {
 			e.log.WarnContext(ctx, "transform failed, forwarding original body", "ruleset", r.Ruleset, "rule", r.Text, "err", err)
 
-			return nil, 0
+			return Rewrite{}
 		}
 
-		if result.Removed > 0 {
-			body = result.Body
-			removed += result.Removed
-			applied = append(applied, r)
+		if applied.Removed > 0 {
+			body = applied.Body
+			result.Removed += applied.Removed
+			result.Applied = append(result.Applied, Applied{Rule: r, Removed: applied.Removed})
 		}
 	}
 
-	if removed == 0 {
-		return nil, 0
+	if result.Removed == 0 {
+		return Rewrite{}
 	}
 
-	texts := make([]string, len(applied))
-	for i, r := range applied {
-		texts[i] = r.Text
+	texts := make([]string, len(result.Applied))
+	for i, a := range result.Applied {
+		texts[i] = a.Rule.Text
 	}
 
-	e.log.InfoContext(ctx, "response rewritten", "path", req.URL.Path, "rules", texts, "removed", removed)
+	e.log.InfoContext(ctx, "response rewritten", "path", req.URL.Path, "rules", texts, "removed", result.Removed)
 	setBody(resp, body)
+	result.SizeAfter = len(body)
 
-	return applied, removed
+	return result
 }
 
 func firstMatch(rules []rule.Rule, method, url string) (rule.Rule, bool) {

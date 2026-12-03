@@ -31,7 +31,7 @@ func TestOpenCreatesTheSchemaOnceAndKeepsData(t *testing.T) {
 	}
 
 	var version int
-	if err := db.QueryRowContext(t.Context(), "PRAGMA user_version").Scan(&version); err != nil || version != 1 {
-		t.Errorf("user_version = %d, %v, want 1", version, err)
+	if err := db.QueryRowContext(t.Context(), "PRAGMA user_version").Scan(&version); err != nil || version != 2 {
+		t.Errorf("user_version = %d, %v, want 2, one per migration", version, err)
 	}
 }

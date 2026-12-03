@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/technoamaniac/silencio/internal/activity"
+	"github.com/technoamaniac/silencio/internal/engine"
 	"github.com/technoamaniac/silencio/internal/rule"
 )
 
@@ -29,7 +30,7 @@ const (
 type Engine interface {
 	ActionFor(ctx context.Context, req *http.Request) (rule.Action, *rule.Rule)
 	WillRewrite(req *http.Request) bool
-	RewriteResponse(ctx context.Context, req *http.Request, resp *http.Response) ([]rule.Rule, int)
+	RewriteResponse(ctx context.Context, req *http.Request, resp *http.Response) engine.Rewrite
 }
 
 // Recorder is told what the proxy did for each request; it must not block.
@@ -47,13 +48,6 @@ type Domains interface {
 	Contains(host string) bool
 }
 
-// Passthrough learns which clients reject silencio's certificate for which hosts, so they can be passed through.
-type Passthrough interface {
-	ShouldPassThrough(client netip.Addr, host string) bool
-	HandshakeSucceeded(client netip.Addr, host string)
-	HandshakeFailed(client netip.Addr, host string)
-}
-
 // Dialer connects to a host's real address, which must not come from the resolver that forwards to silencio.
 type Dialer interface {
 	DialContext(ctx context.Context, network, address string) (net.Conn, error)
@@ -64,13 +58,12 @@ type Capturer interface {
 	Capture(resp *http.Response)
 }
 
-// Config holds what a Proxy needs; Passthrough, Recorder, Capturer and CheckHost may be empty, and Transport defaults to HTTPS through Dialer.
+// Config holds what a Proxy needs; Recorder, Capturer and CheckHost may be empty, and Transport defaults to HTTPS through Dialer.
 type Config struct {
 	CheckHost    string // A host the proxy always intercepts and answers itself with 204, so the setup page can test whether a device trusts the root.
 	Engine       Engine
 	Certificates CertificateAuthority
 	Domains      Domains
-	Passthrough  Passthrough
 	Recorder     Recorder
 	Capturer     Capturer
 	Dialer       Dialer
@@ -125,10 +118,14 @@ func New(cfg Config) *Proxy {
 				cfg.Capturer.Capture(resp)
 			}
 
+			result, _ := resp.Request.Context().Value(resultKey{}).(*reply)
+			if result != nil {
+				result.status, result.contentType, result.headersAt = resp.StatusCode, resp.Header.Get("Content-Type"), time.Now()
+			}
+
 			if cfg.Engine.WillRewrite(resp.Request) {
-				rules, removed := cfg.Engine.RewriteResponse(resp.Request.Context(), resp.Request, resp)
-				if result, ok := resp.Request.Context().Value(resultKey{}).(*rewriteResult); ok {
-					result.rules, result.removed = rules, removed
+				if rewrite := cfg.Engine.RewriteResponse(resp.Request.Context(), resp.Request, resp); result != nil {
+					result.rewrite = rewrite
 				}
 			}
 
@@ -200,12 +197,7 @@ func (p *Proxy) handleConn(ctx context.Context, conn net.Conn, intercepted *conn
 	host := strings.TrimSuffix(strings.ToLower(serverName), ".")
 	client, _ := netip.ParseAddrPort(conn.RemoteAddr().String())
 	if host != p.cfg.CheckHost {
-		owned := p.cfg.Domains.Contains(host)
-		if !owned || p.cfg.Passthrough != nil && p.cfg.Passthrough.ShouldPassThrough(client.Addr(), host) {
-			if owned {
-				p.record(activity.Event{Kind: activity.KindHTTP, Client: activity.Client{IP: client.Addr()}, Host: host, Action: activity.Passthrough})
-			}
-
+		if !p.cfg.Domains.Contains(host) {
 			_ = conn.SetReadDeadline(time.Time{})
 			p.splice(ctx, replay, host)
 
@@ -220,17 +212,9 @@ func (p *Proxy) handleConn(ctx context.Context, conn net.Conn, intercepted *conn
 
 	if err != nil {
 		p.cfg.Log.DebugContext(ctx, "client rejected the handshake", "client", client.Addr(), "host", host, "err", err)
-		if p.cfg.Passthrough != nil {
-			p.cfg.Passthrough.HandshakeFailed(client.Addr(), host)
-		}
-
 		conn.Close()
 
 		return
-	}
-
-	if p.cfg.Passthrough != nil {
-		p.cfg.Passthrough.HandshakeSucceeded(client.Addr(), host)
 	}
 
 	_ = conn.SetReadDeadline(time.Time{})
@@ -247,7 +231,7 @@ func (p *Proxy) serveHTTP(w http.ResponseWriter, req *http.Request) {
 	}
 
 	start := time.Now()
-	event := activity.Event{Time: start, Kind: activity.KindHTTP, Host: hostWithoutPort(req.Host), Method: req.Method, Path: req.URL.Path}
+	event := activity.Event{Time: start, Kind: activity.KindHTTP, Host: hostWithoutPort(req.Host), Method: req.Method, Path: req.URL.Path, Proto: req.Proto, UserAgent: req.UserAgent()}
 	if addr, err := netip.ParseAddrPort(req.RemoteAddr); err == nil {
 		event.Client.IP = addr.Addr()
 	}
@@ -264,33 +248,45 @@ func (p *Proxy) serveHTTP(w http.ResponseWriter, req *http.Request) {
 		panic(http.ErrAbortHandler) // Drops the HTTP/1 connection or resets the HTTP/2 stream, which clients treat as a network error.
 	case rule.Block:
 		w.WriteHeader(http.StatusNoContent)
-		event.Action = activity.Blocked
+		event.Action, event.Status = activity.Blocked, http.StatusNoContent
 		event.DurationMs = time.Since(start).Milliseconds()
 		p.record(event)
 
 		return
 	}
 
-	rewritten := &rewriteResult{}
-	p.upstream.ServeHTTP(w, req.WithContext(context.WithValue(req.Context(), resultKey{}, rewritten)))
+	answer := &reply{}
+	p.upstream.ServeHTTP(w, req.WithContext(context.WithValue(req.Context(), resultKey{}, answer)))
 
 	event.Action = activity.Allowed
-	if rewritten.removed > 0 {
-		event.Action, event.Removed = activity.Rewritten, rewritten.removed
-		event.Rule, event.Ruleset = rewritten.rules[0].Text, rewritten.rules[0].Ruleset
+	event.Status, event.ContentType = answer.status, answer.contentType
+	if !answer.headersAt.IsZero() {
+		event.UpstreamMs = answer.headersAt.Sub(start).Milliseconds()
+	}
+
+	if answer.rewrite.Removed > 0 {
+		first := answer.rewrite.Applied[0].Rule
+		event.Action, event.Removed = activity.Rewritten, answer.rewrite.Removed
+		event.Rule, event.Ruleset = first.Text, first.Ruleset
+		event.SizeBefore, event.SizeAfter = answer.rewrite.SizeBefore, answer.rewrite.SizeAfter
+		for _, applied := range answer.rewrite.Applied {
+			event.Applied = append(event.Applied, activity.AppliedRule{Rule: applied.Rule.Text, Ruleset: applied.Rule.Ruleset, Removed: applied.Removed})
+		}
 	}
 
 	event.DurationMs = time.Since(start).Milliseconds()
 	p.record(event)
 }
 
-// resultKey carries a rewriteResult from serveHTTP to the response hook that fills it.
+// resultKey carries a reply from serveHTTP to the response hook that fills it.
 type resultKey struct{}
 
-// rewriteResult is what the engine's rewrite of one response did.
-type rewriteResult struct {
-	rules   []rule.Rule
-	removed int
+// reply is what the upstream answered and what rewriting it did.
+type reply struct {
+	status      int
+	contentType string
+	headersAt   time.Time
+	rewrite     engine.Rewrite
 }
 
 func (p *Proxy) record(event activity.Event) {

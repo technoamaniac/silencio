@@ -3,16 +3,11 @@ import { ago, boot, getJSON, h, icon, number, send } from "/shared.js";
 
 const { ok } = await boot("devices", { admin: true });
 const list = document.getElementById("devices");
-let open = new URLSearchParams(location.search).get("open");
 
-const setups = {
-  ok: ["state-badge ok", "ok", "Set up"],
-  trust: ["state-badge warn", "warn", "Certificate not trusted"],
-  dns: ["state-badge", "info", "DNS only so far"],
-};
+let clients = [];
+let editing = null;
 
 async function load() {
-  let clients;
   try {
     clients = await getJSON("/api/clients");
   } catch {
@@ -22,70 +17,48 @@ async function load() {
   }
 
   document.getElementById("none").hidden = clients.length > 0;
-  list.replaceChildren(...clients.map(card));
+  render();
 }
 
-function card(client) {
-  const named = client.name && client.nameSource !== "none";
-  const sources = { user: "named by you", "reverse-dns": "hostname", none: "no name found" };
-  const setup = setups[client.setup];
-  const details = h("details", { class: "accordion", open: open === client.ip });
-  details.addEventListener("toggle", () => {
-    if (details.open) open = client.ip;
-    else if (open === client.ip) open = null;
+function render() {
+  list.replaceChildren(...clients.map(row));
+}
+
+// row shows one device; while it is being edited, its name is a field and Edit becomes Save and Cancel.
+function row(client) {
+  const input =
+    editing === client.ip
+      ? h("input", { class: "input", id: `name-${client.ip}`, "aria-label": `Name for ${client.ip}`, title: "Leave empty to use the device's own hostname", value: client.nameSource === "user" ? client.name : "", placeholder: client.name || client.ip, maxlength: 64 })
+      : null;
+  const stop = () => {
+    editing = null;
+    render();
+  };
+  const save = async () => {
+    await send("PUT", `/api/clients/${encodeURIComponent(client.ip)}`, { name: input.value.trim() });
+    editing = null;
+    await load();
+  };
+  input?.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") save();
+    if (event.key === "Escape") stop();
   });
 
-  const input = h("input", { class: "input", id: `name-${client.ip}`, value: client.nameSource === "user" ? client.name : "", placeholder: named ? client.name : client.ip });
-  const form = h(
-    "form",
-    { onsubmit: async (event) => {
-      event.preventDefault();
-      await send("PUT", `/api/clients/${encodeURIComponent(client.ip)}`, { name: input.value.trim() });
-      await load();
-    } },
-    h("label", { class: "label", for: input.id }, "Name"),
-    h("div", { class: "form-row" }, input, h("button", { class: "button", type: "submit" }, "Save"), h("button", { class: "button plain", type: "button", onclick: () => (details.open = false) }, "Cancel")),
-    h("span", { class: "muted small" }, client.nameSource === "user" ? "Clear the field to go back to the hostname." : "Leave it empty to keep the hostname."),
+  return h(
+    "li",
+    { class: "device" },
+    h("span", { class: "cell main" }, input ?? h("strong", {}, client.name || client.ip), h("span", { class: "mono" }, client.ip)),
+    h("span", { class: "cell" }, "Last seen", h("strong", {}, ago(client.lastSeen))),
+    h("span", { class: "cell" }, "Today", h("strong", {}, `${number(client.today.blocked)} blocked · ${number(client.today.rewritten)} rewritten`)),
+    clients.some((c) => c.notDecrypting) ? h("span", { class: "cell alert" }, client.notDecrypting ? h("span", { class: "state-badge warn", title: "This device looked up hosts silencio intercepts, but none of its HTTPS has been decrypted. It may not trust silencio's certificate yet, or its apps ignore it." }, icon("warn"), "No decrypted traffic") : null) : null,
+    input
+      ? h("span", { class: "actions" }, h("button", { class: "button compact", type: "button", onclick: save }, "Save"), h("button", { class: "button plain compact", type: "button", onclick: stop }, "Cancel"))
+      : h("span", { class: "actions" }, h("button", { class: "button plain compact", type: "button", "aria-label": `Edit ${client.name || client.ip}`, onclick: () => {
+          editing = client.ip;
+          render();
+          document.getElementById(`name-${client.ip}`)?.select();
+        } }, icon("edit"), "Edit")),
   );
-
-  const pins = h(
-    "div",
-    {},
-    h("h3", {}, "Passed through for this device"),
-    h("p", { class: "muted small" }, "This device rejected silencio's certificate for these hosts, so silencio stopped decrypting them. Forget one to try again."),
-    client.pinned?.length
-      ? h(
-          "ul",
-          { class: "pins" },
-          ...client.pinned.map((host) =>
-            h(
-              "li",
-              {},
-              h("span", { class: "host" }, icon("passthrough"), host),
-              h("button", { class: "linkish", type: "button", "aria-label": `Forget ${host}`, onclick: async () => {
-                await send("DELETE", `/api/pinned?client=${encodeURIComponent(client.ip)}&host=${encodeURIComponent(host)}`);
-                await load();
-              } }, icon("reload"), "Forget"),
-            ),
-          ),
-        )
-      : h("p", { class: "muted small" }, "None."),
-  );
-
-  details.append(
-    h(
-      "summary",
-      {},
-      h("span", { class: "cell main" }, h("strong", {}, client.name || client.ip), h("span", {}, h("span", { class: "mono" }, client.ip), ` · ${sources[client.nameSource] ?? ""}`)),
-      h("span", { class: "cell" }, "Last seen", h("strong", {}, ago(client.lastSeen))),
-      h("span", { class: "cell" }, "Today", h("strong", {}, `${number(client.today.blocked)} blocked · ${number(client.today.rewritten)} rewritten`)),
-      setup ? h("span", { class: "cell" }, h("span", { class: setup[0] }, icon(setup[1]), setup[2])) : null,
-      h("span", { class: "chev" }, icon("chevron")),
-    ),
-    h("div", { class: "detail" }, form, pins),
-  );
-
-  return h("li", {}, details);
 }
 
 if (ok) await load();

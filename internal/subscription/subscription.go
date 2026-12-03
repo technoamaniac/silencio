@@ -17,6 +17,8 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/technoamaniac/silencio/internal/atomicfile"
@@ -38,9 +40,23 @@ type Config struct {
 	Log      *slog.Logger
 }
 
-// Subscriber downloads each URL into Dir; only Run and Update change files, and they must not run at the same time.
+// Subscriber downloads each URL into Dir and remembers how each check went; it is safe for concurrent use.
 type Subscriber struct {
-	cfg Config
+	cfg      Config
+	updating atomic.Bool // Set while a pass runs, so two passes never write the same files.
+
+	mu     sync.RWMutex
+	status map[string]Status // By URL.
+}
+
+// Status is how the last check of one URL went; it lives in memory and starts from the saved copy, if any.
+type Status struct {
+	URL         string
+	Key         string    // The saved copy's file name without its extension, to match it with the ruleset loaded from it.
+	LastChecked time.Time // Zero until the first check since silencio started.
+	LastChanged time.Time // When the saved copy last changed; zero if there is none.
+	Bytes       int64     // Size of the saved copy.
+	Error       string    // Why the last check failed; empty after one that succeeded.
 }
 
 // validators remember the server's answer so the next request can ask "has it changed?".
@@ -79,7 +95,26 @@ func New(cfg Config) (*Subscriber, error) {
 		return nil, err
 	}
 
-	return &Subscriber{cfg: cfg}, nil
+	s := &Subscriber{cfg: cfg, status: make(map[string]Status, len(cfg.URLs))}
+	for _, raw := range cfg.URLs {
+		changed, size := s.savedCopy(raw)
+		s.status[raw] = Status{URL: raw, Key: filepath.Base(s.filePath(raw)), LastChanged: changed, Bytes: size}
+	}
+
+	return s, nil
+}
+
+// Status returns how the last check of each URL went, in the order the URLs were configured.
+func (s *Subscriber) Status() []Status {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	list := make([]Status, 0, len(s.cfg.URLs))
+	for _, raw := range s.cfg.URLs {
+		list = append(list, s.status[raw])
+	}
+
+	return list
 }
 
 // Run updates every URL now and then every Interval, until ctx is cancelled.
@@ -99,10 +134,23 @@ func (s *Subscriber) Run(ctx context.Context) {
 }
 
 // Update checks every URL once and calls OnChange if any file changed; a URL that fails keeps its previous copy.
-func (s *Subscriber) Update(ctx context.Context) {
+// It returns false, checking nothing, while another Update is still running.
+func (s *Subscriber) Update(ctx context.Context) bool {
+	if !s.updating.CompareAndSwap(false, true) {
+		return false
+	}
+
+	defer s.updating.Store(false)
+
 	changed := false
 	for _, raw := range s.cfg.URLs {
 		updated, err := s.fetch(ctx, raw)
+		// A pass cut short by shutdown or a closed request says nothing about the URL, so it isn't recorded.
+		if ctx.Err() != nil {
+			break
+		}
+
+		s.record(raw, err)
 		if err != nil {
 			s.cfg.Log.Warn("could not update ruleset subscription", "url", raw, "err", err)
 
@@ -115,6 +163,31 @@ func (s *Subscriber) Update(ctx context.Context) {
 	if changed && s.cfg.OnChange != nil {
 		s.cfg.OnChange()
 	}
+
+	return true
+}
+
+// record notes that raw was just checked, with err if the check failed, and reads the saved copy's size and age.
+func (s *Subscriber) record(raw string, err error) {
+	changed, size := s.savedCopy(raw)
+	st := Status{URL: raw, Key: filepath.Base(s.filePath(raw)), LastChecked: time.Now(), LastChanged: changed, Bytes: size}
+	if err != nil {
+		st.Error = err.Error()
+	}
+
+	s.mu.Lock()
+	s.status[raw] = st
+	s.mu.Unlock()
+}
+
+// savedCopy returns when raw's saved copy was last written and its size, or zeros if there is none.
+func (s *Subscriber) savedCopy(raw string) (time.Time, int64) {
+	info, err := os.Stat(s.filePath(raw) + ".txt")
+	if err != nil {
+		return time.Time{}, 0
+	}
+
+	return info.ModTime(), info.Size()
 }
 
 // fetch downloads one URL if it changed and saves it, reporting whether the saved file changed.

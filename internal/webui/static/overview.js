@@ -3,7 +3,7 @@ import { boot, getJSON, h, icon, number } from "/shared.js";
 
 const { status, signedIn } = await boot("overview");
 const days = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-const series = ["blocked", "rewritten", "passthrough", "allowed"];
+const series = ["blocked", "rewritten", "allowed"];
 let range = new URLSearchParams(location.search).get("range") ?? "7d";
 if (!["24h", "7d", "30d"].includes(range)) range = "7d";
 
@@ -12,11 +12,11 @@ const uptime = (since) => {
   const d = Math.floor(minutes / 1440);
   const hours = Math.floor((minutes % 1440) / 60);
 
-  return d > 0 ? `${d} d ${hours} h` : hours > 0 ? `${hours} h ${minutes % 60} min` : `${minutes} min`;
+  return d > 0 ? `${d}d ${hours}h` : hours > 0 ? `${hours}h ${minutes % 60}m` : `${minutes}m`;
 };
 
 if (status) {
-  const fact = (text, good) => h("span", {}, good ? icon("ok") : null, text);
+  const fact = (text, good) => h("span", {}, good ? icon("ok") : h("span", { class: "dot", "aria-hidden": "true" }), text);
   const facts = [];
   if (status.upstreamOk != null) facts.push(fact(status.upstreamOk ? "Upstream DNS OK" : "Upstream DNS not answering", status.upstreamOk));
   facts.push(fact(`Certificate valid until ${new Date(status.certificate.expires).toLocaleDateString(undefined, { dateStyle: "medium" })}`, true));
@@ -52,18 +52,17 @@ async function load() {
 
 function draw(data) {
   const { totals, buckets, loaded } = data;
-  const per = { "24h": "last 24 hours", "7d": "last 7 days", "30d": "last 30 days" }[range];
-  const tile = (name, iconName, value, sub) =>
-    h("div", { class: "tile" }, h("span", { class: "label" }, icon(iconName), name), h("span", { class: "number" }, number(value)), h("span", { class: "sub" }, sub));
+  const tile = (name, iconName, value) =>
+    h("div", { class: "tile" }, h("span", { class: "label" }, icon(iconName), name), h("span", { class: "number" }, number(value)));
   document.getElementById("tiles").replaceChildren(
-    tile("Blocked", "blocked", totals.blocked + totals.aborted, per),
-    tile("Rewritten", "rewritten", totals.rewritten, `${number(totals.removed)} items removed`),
-    tile("Allowed", "allowed", totals.allowed, "no rule matched"),
-    tile("DNS queries", "dns", totals.dnsQueries, per),
-    tile("Rules loaded", "rules", loaded.rules, `${loaded.hosts} hosts in ${loaded.rulesets} rulesets`),
+    tile("Blocked", "blocked", totals.blocked + totals.aborted),
+    tile("Rewritten", "rewritten", totals.rewritten),
+    tile("Allowed", "allowed", totals.allowed),
+    tile("DNS queries", "dns", totals.dnsQueries),
+    tile("Hosts watched", "rules", loaded.hosts),
   );
 
-  const stack = (bucket) => ({ blocked: bucket.blocked + bucket.aborted, rewritten: bucket.rewritten, passthrough: bucket.passthrough, allowed: bucket.allowed });
+  const stack = (bucket) => ({ blocked: bucket.blocked + bucket.aborted, rewritten: bucket.rewritten, allowed: bucket.allowed });
   const max = Math.max(1, ...buckets.map((bucket) => Object.values(stack(bucket)).reduce((a, b) => a + b, 0)));
   const top = Math.ceil(max / 10 ** (String(max).length - 1)) * 10 ** (String(max).length - 1);
   document.getElementById("axis").replaceChildren(...[top, top / 2, 0].map((value) => h("span", {}, number(value))));
@@ -83,7 +82,7 @@ function draw(data) {
   const describe = (bucket) => {
     const s = stack(bucket);
 
-    return `${label(bucket)}: ${number(s.blocked)} blocked, ${number(bucket.rewritten)} rewritten, ${number(bucket.allowed)} allowed, ${number(bucket.passthrough)} passthrough`;
+    return `${label(bucket)} · ${number(s.blocked)} blocked · ${number(bucket.rewritten)} rewritten · ${number(bucket.allowed)} allowed`;
   };
   const focus = document.getElementById("focus");
   const svg = document.getElementById("bars");
@@ -133,7 +132,7 @@ function draw(data) {
       return h(
         "section",
         { class: "card" },
-        h("h2", { class: "card-title" }, title, h("span", { class: "tag" }, "Admin")),
+        h("h2", { class: "card-title" }, title),
         h(
           "ol",
           { class: "bars" },

@@ -1,22 +1,28 @@
 package webui
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"strings"
 	"time"
 
 	"github.com/technoamaniac/silencio/internal/activity"
 	"github.com/technoamaniac/silencio/internal/clients"
 	"github.com/technoamaniac/silencio/internal/metrics"
+	"github.com/technoamaniac/silencio/internal/ruleset"
+	"github.com/technoamaniac/silencio/internal/subscription"
 )
 
 const (
 	heartbeat     = 20 * time.Second
 	maxNameLength = 64
+
+	maxHostLength = 253
 )
 
 // writeJSON sends v as JSON that browsers must not cache.
@@ -112,7 +118,7 @@ func (s *Server) serveMetrics(w http.ResponseWriter, req *http.Request) {
 		TopClients *[]metrics.TopClient `json:"topClients,omitempty"`
 	}{
 		Range: snap.Range, Buckets: snap.Buckets, Totals: snap.Totals,
-		Loaded: loaded{Rules: rules, Hosts: len(s.cfg.Rules.Hosts()), Rulesets: len(rulesets)},
+		Loaded: loaded{Rules: rules, Hosts: s.cfg.Rules.HostCount(), Rulesets: len(rulesets)},
 	}
 	if s.sessions.signedIn(req) {
 		hosts, clients := append([]metrics.TopHost{}, snap.TopHosts...), append([]metrics.TopClient{}, snap.TopClients...)
@@ -122,7 +128,7 @@ func (s *Server) serveMetrics(w http.ResponseWriter, req *http.Request) {
 	writeJSON(w, response)
 }
 
-// serveClients lists the devices seen, with the hosts silencio stopped decrypting for each.
+// serveClients lists the devices seen.
 func (s *Server) serveClients(w http.ResponseWriter, _ *http.Request) {
 	type today struct {
 		Blocked   int64 `json:"blocked"`
@@ -134,18 +140,13 @@ func (s *Server) serveClients(w http.ResponseWriter, _ *http.Request) {
 		NameSource string    `json:"nameSource"`
 		LastSeen   time.Time `json:"lastSeen"`
 		Today      today     `json:"today"`
-		Pinned     []string  `json:"pinned"`
+
+		NotDecrypting bool `json:"notDecrypting"`
 	}
 
-	pinned := s.cfg.Pinned.Pinned()
 	list := []client{}
 	for _, c := range s.cfg.Clients.List() {
-		hosts := pinned[c.IP]
-		if hosts == nil {
-			hosts = []string{}
-		}
-
-		list = append(list, client{IP: c.IP.String(), Name: c.Name, NameSource: c.NameSource, LastSeen: c.LastSeen.UTC(), Today: today{c.Blocked, c.Rewritten}, Pinned: hosts})
+		list = append(list, client{IP: c.IP.String(), Name: c.Name, NameSource: c.NameSource, LastSeen: c.LastSeen.UTC(), Today: today{c.Blocked, c.Rewritten}, NotDecrypting: c.NotDecrypting})
 	}
 
 	writeJSON(w, list)
@@ -173,7 +174,7 @@ func (s *Server) renameClient(w http.ResponseWriter, req *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// serveRulesets lists what is loaded; it is open to everyone because it says nothing about any device.
+// serveRulesets lists what is loaded; it is open to everyone because it says nothing about any device, and it never names a subscription's URL.
 func (s *Server) serveRulesets(w http.ResponseWriter, _ *http.Request) {
 	type skippedLine struct {
 		Line   int    `json:"line"`
@@ -182,14 +183,16 @@ func (s *Server) serveRulesets(w http.ResponseWriter, _ *http.Request) {
 	}
 	type rulesetInfo struct {
 		Name    string        `json:"name"`
+		Key     string        `json:"key"`
+		Source  string        `json:"source"`
 		Rules   int           `json:"rules"`
-		Hosts   []string      `json:"hosts"`
+		Hosts   int           `json:"hosts"`
 		Skipped []skippedLine `json:"skipped"`
 	}
 
 	list := []rulesetInfo{}
 	for _, rs := range s.cfg.Rules.Rulesets() {
-		info := rulesetInfo{Name: rs.Name, Rules: len(rs.Rules), Hosts: rs.Domains.List(), Skipped: []skippedLine{}}
+		info := rulesetInfo{Name: rs.Name, Key: rs.Key, Source: cmp.Or(rs.Source, ruleset.SourceFile), Rules: len(rs.Rules), Hosts: rs.Domains.Len(), Skipped: []skippedLine{}}
 		for _, skipped := range rs.Skipped {
 			info.Skipped = append(info.Skipped, skippedLine{Line: skipped.Line, Text: skipped.Text, Reason: skipped.Reason})
 		}
@@ -200,8 +203,73 @@ func (s *Server) serveRulesets(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, list)
 }
 
+// serveCheck says whether silencio intercepts a domain and which rulesets make it do so; a pasted address is reduced to its host name.
+func (s *Server) serveCheck(w http.ResponseWriter, req *http.Request) {
+	host := strings.ToLower(strings.TrimSpace(req.URL.Query().Get("host")))
+	if strings.Contains(host, "/") {
+		if u, err := url.Parse(host); err == nil && u.Host != "" {
+			host = u.Hostname()
+		} else if u, err := url.Parse("https://" + host); err == nil {
+			host = u.Hostname()
+		}
+	}
+
+	host = strings.TrimSuffix(host, ".")
+	if _, ipErr := netip.ParseAddr(host); !strings.Contains(host, ".") || strings.Contains(host, "..") || strings.HasPrefix(host, ".") || strings.ContainsAny(host, " \t") || ipErr == nil || len(host) > maxHostLength {
+		http.Error(w, "a domain such as example.com is required", http.StatusBadRequest)
+
+		return
+	}
+
+	type match struct {
+		List  string `json:"list"`
+		Entry string `json:"entry"`
+	}
+	matches := []match{}
+	for _, m := range s.cfg.Rules.Lookup(host) {
+		matches = append(matches, match{List: m.List, Entry: m.Entry})
+	}
+
+	writeJSON(w, struct {
+		Host        string  `json:"host"`
+		Intercepted bool    `json:"intercepted"`
+		Matches     []match `json:"matches"`
+	}{host, len(matches) > 0, matches})
+}
+
+// serveSubscriptions reports how each subscribed URL was last checked; admin only, because a URL can hold an access token.
+func (s *Server) serveSubscriptions(w http.ResponseWriter, _ *http.Request) {
+	type subscriptionInfo struct {
+		URL         string    `json:"url"`
+		Key         string    `json:"key"`
+		LastChecked time.Time `json:"lastChecked,omitzero"`
+		LastChanged time.Time `json:"lastChanged,omitzero"`
+		Bytes       int64     `json:"bytes"`
+		Error       string    `json:"error,omitempty"`
+	}
+
+	list := []subscriptionInfo{}
+	for _, st := range s.cfg.Subscriptions.Status() {
+		list = append(list, subscriptionInfo{URL: st.URL, Key: st.Key, LastChecked: st.LastChecked.UTC(), LastChanged: st.LastChanged.UTC(), Bytes: st.Bytes, Error: st.Error})
+	}
+
+	writeJSON(w, list)
+}
+
+// updateSubscriptions checks every subscription now and answers once done, or 202 if a check was already running; the SameSite=Strict session cookie keeps other sites from calling it.
+func (s *Server) updateSubscriptions(w http.ResponseWriter, req *http.Request) {
+	if !s.cfg.Subscriptions.Update(req.Context()) {
+		w.WriteHeader(http.StatusAccepted)
+
+		return
+	}
+
+	w.WriteHeader(http.StatusNoContent)
+}
+
 var (
-	_ Stream  = (*activity.Log)(nil)
-	_ Roster  = (*clients.Registry)(nil)
-	_ Metrics = (*metrics.Recorder)(nil)
+	_ Stream        = (*activity.Log)(nil)
+	_ Roster        = (*clients.Registry)(nil)
+	_ Metrics       = (*metrics.Recorder)(nil)
+	_ Subscriptions = (*subscription.Subscriber)(nil)
 )

@@ -27,33 +27,30 @@
         <main id="main">
           <noscript><p class="note warn">The live feed needs JavaScript.</p></noscript>
           <header class="page-head">
-            <h1>Live</h1>
+            <div>
+              <h1>Live</h1>
+              <p id="since"></p>
+            </div>
             <div class="toolbar">
-              <span class="muted small" id="since"></span>
               <span class="status-pill" id="stream" role="status" data-state="reconnecting"></span>
+              <button class="button plain compact" type="button" id="pause" aria-pressed="false"></button>
             </div>
           </header>
-          <div class="note" id="about">
-            <p>
-              silencio only acts on the hosts in your <a href="/rulesets/">rulesets</a>. Every other lookup goes straight to your usual DNS; that
-              traffic never passes through silencio and is never decrypted. On an intercepted host, a request that matches no rule is forwarded unchanged.
-            </p>
-            <button class="close" type="button" id="about-close" aria-label="Hide this note"></button>
-          </div>
-          <section class="tiles" id="tiles" aria-label="Totals"></section>
-          <section class="toolbar" aria-label="Filters">
-            <button class="button plain" type="button" id="pause" aria-pressed="false"></button>
+          <section class="strip" id="tiles" aria-label="Totals"></section>
+          <section class="toolbar filters" aria-label="Filters">
             <label class="search">
-              <span class="sr-only">Search host or path</span>
+              <span class="sr-only">Search host, path, device or rule</span>
               <span id="search-icon"></span>
-              <input type="search" id="search" placeholder="Search host or path" autocomplete="off" spellcheck="false" />
+              <input type="search" id="search" placeholder="Search" autocomplete="off" spellcheck="false" />
             </label>
             <label class="pickbox">Device
               <select id="device"><option value="">All devices</option></select>
             </label>
-            <label class="pickbox check"><input type="checkbox" id="dns" /> Show DNS queries</label>
+            <details class="menu" id="show">
+              <summary class="pickbox">Show <strong id="show-summary"></strong><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></summary>
+              <div class="menu-panel" role="group" aria-label="Show" id="chips"></div>
+            </details>
           </section>
-          <div class="chips" role="group" aria-label="Actions" id="chips"></div>
           <section class="feed" aria-label="Events">
             <button class="new-pill" type="button" id="new" hidden></button>
             <div class="feed-head" aria-hidden="true"><span>Time</span><span>Device</span><span>Action</span><span>Host and path</span><span>Detail</span></div>

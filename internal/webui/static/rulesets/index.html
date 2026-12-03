@@ -31,19 +31,13 @@
               <h1>Rulesets</h1>
               <p id="summary"></p>
             </div>
-            <div class="toolbar">
-              <button class="button later" type="button" disabled>Add subscription <small>coming soon</small></button>
-              <button class="button later" type="button" disabled>Reload rulesets <small>coming soon</small></button>
-            </div>
+            <div class="toolbar" id="toolbar"></div>
           </header>
-          <section class="card tint" aria-labelledby="hosts-title">
-            <div>
-              <h2 id="hosts-title">The only hosts silencio acts on</h2>
-              <p id="hosts-lede">silencio answers DNS for these hosts and inspects their HTTPS. Every other host goes straight to your usual DNS and is never decrypted.</p>
-            </div>
-            <ul class="hostlist" id="hosts"></ul>
+          <section class="lookup" aria-label="Check a domain">
+            <div id="hosts"></div>
+            <p class="small muted">silencio answers DNS and decrypts HTTPS only for hosts a ruleset names. Every other host goes straight to your usual DNS.</p>
           </section>
-          <ul class="rows" id="sets"></ul>
+          <ul class="ruleset-list" id="sets"></ul>
         </main>
       </div>
     </div>

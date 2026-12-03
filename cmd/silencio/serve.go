@@ -25,7 +25,6 @@ import (
 	"github.com/technoamaniac/silencio/internal/db"
 	"github.com/technoamaniac/silencio/internal/dnsserver"
 	"github.com/technoamaniac/silencio/internal/metrics"
-	"github.com/technoamaniac/silencio/internal/pinning"
 	"github.com/technoamaniac/silencio/internal/proxy"
 	"github.com/technoamaniac/silencio/internal/resolver"
 	"github.com/technoamaniac/silencio/internal/rulebook"
@@ -42,7 +41,7 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	startedAt := time.Now()
 	loader := ruleset.NewLoader(builtinTransforms())
 	subscriptionDir := filepath.Join(cfg.DataDir, "subscriptions")
-	book, err := rulebook.New(loader, log, cfg.RulesetDir, subscriptionDir)
+	book, err := rulebook.New(loader, log, rulebook.Dir{Path: cfg.RulesetDir, Source: ruleset.SourceFile}, rulebook.Dir{Path: subscriptionDir, Source: ruleset.SourceSubscription})
 	if err != nil {
 		return err
 	}
@@ -77,11 +76,6 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	}
 
 	defer conn.Close()
-
-	learner, err := pinning.New(ctx, pinning.Config{DB: conn, LegacyFile: filepath.Join(cfg.DataDir, "pinned.json"), Log: log})
-	if err != nil {
-		return fmt.Errorf("loading learned hosts: %w", err)
-	}
 
 	devices, err := clients.New(ctx, clients.Config{DB: conn})
 	if err != nil {
@@ -195,7 +189,6 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 				Engine:       book,
 				Certificates: ca,
 				Domains:      book,
-				Passthrough:  learner,
 				Recorder:     events,
 				Capturer:     capturer,
 				Dialer:       realAddresses,
@@ -219,7 +212,7 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 				Activity:      events,
 				Metrics:       counts,
 				Clients:       devices,
-				Pinned:        learner,
+				Subscriptions: subscriptions,
 				Log:           log,
 			}).Serve(ctx, webListener)
 		},

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -20,7 +21,9 @@ import (
 	"github.com/technoamaniac/silencio/internal/certauthority"
 	"github.com/technoamaniac/silencio/internal/clients"
 	"github.com/technoamaniac/silencio/internal/metrics"
+	"github.com/technoamaniac/silencio/internal/rulebook"
 	"github.com/technoamaniac/silencio/internal/ruleset"
+	"github.com/technoamaniac/silencio/internal/subscription"
 )
 
 const password = "correct horse"
@@ -47,7 +50,7 @@ func (fakeMetrics) Snapshot(_ context.Context, rangeName string, _ time.Time) (m
 type fakeRoster struct{ renamed []string }
 
 func (*fakeRoster) List() []clients.Client {
-	return []clients.Client{{IP: phone, Name: "phone.lan", NameSource: clients.SourceReverseDNS, LastSeen: time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC), Blocked: 3}}
+	return []clients.Client{{IP: phone, Name: "phone.lan", NameSource: clients.SourceReverseDNS, LastSeen: time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC), Blocked: 3, NotDecrypting: true}}
 }
 
 func (f *fakeRoster) Rename(_ context.Context, ip netip.Addr, name string) error {
@@ -56,25 +59,37 @@ func (f *fakeRoster) Rename(_ context.Context, ip netip.Addr, name string) error
 	return nil
 }
 
-// fakePinned holds learned hosts in memory and records what was forgotten.
-type fakePinned struct{ forgotten []string }
-
-func (*fakePinned) Pinned() map[netip.Addr][]string {
-	return map[netip.Addr][]string{phone: {"pinned.example.com"}}
+// fakeSubscriptions reports one good and one failing URL and counts the checks asked for; busy makes Update find one already running.
+type fakeSubscriptions struct {
+	updates int
+	busy    bool
 }
 
-func (f *fakePinned) Forget(client netip.Addr, host string) error {
-	f.forgotten = append(f.forgotten, client.String()+" "+host)
+func (*fakeSubscriptions) Status() []subscription.Status {
+	checked := time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC)
 
-	return nil
+	return []subscription.Status{
+		{URL: "https://lists.example.com/ads.txt?token=secret", LastChecked: checked, LastChanged: checked.Add(-time.Hour), Bytes: 2048},
+		{URL: "https://example.org/broken.txt", LastChecked: checked, Error: "server answered 404 Not Found"},
+	}
+}
+
+func (f *fakeSubscriptions) Update(context.Context) bool {
+	if f.busy {
+		return false
+	}
+
+	f.updates++
+
+	return true
 }
 
 type fixture struct {
 	*Server
-	pinned *fakePinned
-	roster *fakeRoster
-	events *activity.Log
-	root   *x509.Certificate
+	roster        *fakeRoster
+	subscriptions *fakeSubscriptions
+	events        *activity.Log
+	root          *x509.Certificate
 }
 
 func newFixture(t *testing.T, adminPassword string) *fixture {
@@ -89,7 +104,8 @@ func newFixture(t *testing.T, adminPassword string) *fixture {
 		t.Fatal(err)
 	}
 
-	f := &fixture{pinned: &fakePinned{}, roster: &fakeRoster{}, events: activity.New(nil), root: ca.Root()}
+	rs.Source = ruleset.SourceSubscription
+	f := &fixture{roster: &fakeRoster{}, subscriptions: &fakeSubscriptions{}, events: activity.New(nil), root: ca.Root()}
 	f.Server = New(Config{
 		Version:       "1.2.3",
 		StartedAt:     time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC),
@@ -101,7 +117,7 @@ func newFixture(t *testing.T, adminPassword string) *fixture {
 		Activity:      f.events,
 		Metrics:       fakeMetrics{},
 		Clients:       f.roster,
-		Pinned:        f.pinned,
+		Subscriptions: f.subscriptions,
 		Log:           slog.New(slog.DiscardHandler),
 	})
 
@@ -173,7 +189,7 @@ func TestStatus(t *testing.T) {
 
 func TestAdminSignIn(t *testing.T) {
 	f := newFixture(t, password)
-	admin := []string{"/api/events", "/api/clients"}
+	admin := []string{"/api/events", "/api/clients", "/api/subscriptions"}
 	for _, path := range admin {
 		if resp := f.request("GET", path, "", nil); resp.StatusCode != http.StatusUnauthorized {
 			t.Errorf("GET %s without signing in = %d, want 401", path, resp.StatusCode)
@@ -264,16 +280,53 @@ func TestRulesets(t *testing.T) {
 	f := newFixture(t, "")
 	list := decode[[]struct {
 		Name    string
+		Source  string
 		Rules   int
-		Hosts   []string
+		Hosts   int
 		Skipped []struct {
 			Line   int
 			Reason string
 		}
 	}](t, f.request("GET", "/api/rulesets", "", nil))
 
-	if len(list) != 1 || list[0].Name != "Example" || list[0].Rules != 1 || !slices.Equal(list[0].Hosts, []string{"example.com"}) || len(list[0].Skipped) != 1 || list[0].Skipped[0].Line != 2 {
-		t.Errorf("rulesets = %+v, want Example with one rule on example.com and line 2 skipped", list)
+	if len(list) != 1 || list[0].Name != "Example" || list[0].Source != "subscription" || list[0].Rules != 1 || list[0].Hosts != 1 || len(list[0].Skipped) != 1 || list[0].Skipped[0].Line != 2 {
+		t.Errorf("rulesets = %+v, want Example from a subscription with one rule on example.com and line 2 skipped", list)
+	}
+}
+
+func TestSubscriptionsAreAdminOnly(t *testing.T) {
+	f := newFixture(t, password)
+	for _, path := range []string{"/api/rulesets", "/api/metrics", "/api/status"} {
+		body, _ := io.ReadAll(f.request("GET", path, "", nil).Body)
+		if strings.Contains(string(body), "example.org") || strings.Contains(string(body), "token") {
+			t.Errorf("GET %s for a visitor = %s, want no subscription URL", path, body)
+		}
+	}
+
+	if resp := f.request("POST", "/api/subscriptions/update", "", nil); resp.StatusCode != http.StatusUnauthorized || f.subscriptions.updates != 0 {
+		t.Errorf("POST /api/subscriptions/update without signing in = %d after %d checks, want 401 and none", resp.StatusCode, f.subscriptions.updates)
+	}
+
+	cookie := f.signIn(t)
+	list := decode[[]struct {
+		URL         string
+		LastChecked *time.Time
+		LastChanged *time.Time
+		Bytes       int64
+		Error       string
+	}](t, f.request("GET", "/api/subscriptions", "", cookie))
+
+	if len(list) != 2 || list[0].Bytes != 2048 || list[0].LastChanged == nil || list[0].Error != "" || list[1].Error == "" || list[1].LastChanged != nil {
+		t.Errorf("subscriptions = %+v, want a good one with its size and a failing one with its error and no copy", list)
+	}
+
+	if resp := f.request("POST", "/api/subscriptions/update", "", cookie); resp.StatusCode != http.StatusNoContent || f.subscriptions.updates != 1 {
+		t.Errorf("POST /api/subscriptions/update = %d after %d checks, want 204 and one check", resp.StatusCode, f.subscriptions.updates)
+	}
+
+	f.subscriptions.busy = true
+	if resp := f.request("POST", "/api/subscriptions/update", "", cookie); resp.StatusCode != http.StatusAccepted {
+		t.Errorf("POST /api/subscriptions/update while a check runs = %d, want 202", resp.StatusCode)
 	}
 }
 
@@ -283,10 +336,10 @@ func TestClients(t *testing.T) {
 	list := decode[[]struct {
 		IP, Name, NameSource string
 		Today                struct{ Blocked, Rewritten int64 }
-		Pinned               []string
+		NotDecrypting        bool
 	}](t, f.request("GET", "/api/clients", "", cookie))
 
-	if len(list) != 1 || list[0].IP != "192.168.1.20" || list[0].NameSource != "reverse-dns" || list[0].Today.Blocked != 3 || !slices.Equal(list[0].Pinned, []string{"pinned.example.com"}) {
+	if len(list) != 1 || list[0].IP != "192.168.1.20" || list[0].NameSource != "reverse-dns" || list[0].Today.Blocked != 3 || !list[0].NotDecrypting {
 		t.Errorf("clients = %+v", list)
 	}
 
@@ -397,30 +450,6 @@ func TestPagesLoadTheirFiles(t *testing.T) {
 	}
 }
 
-func TestForgetPinned(t *testing.T) {
-	f := newFixture(t, password)
-	cookie := f.signIn(t)
-	if resp := f.request("DELETE", "/api/pinned?client=192.168.1.20&host=pinned.example.com", "", cookie); resp.StatusCode != http.StatusNoContent {
-		t.Errorf("DELETE /api/pinned = %d, want 204", resp.StatusCode)
-	}
-
-	if !slices.Equal(f.pinned.forgotten, []string{"192.168.1.20 pinned.example.com"}) {
-		t.Errorf("forgotten = %v", f.pinned.forgotten)
-	}
-
-	if resp := f.request("DELETE", "/api/pinned?client=phone&host=pinned.example.com", "", cookie); resp.StatusCode != http.StatusBadRequest {
-		t.Errorf("DELETE with a bad client = %d, want 400", resp.StatusCode)
-	}
-
-	if resp := f.request("DELETE", "/api/pinned?client=192.168.1.20&host=other.example.com", "", nil); resp.StatusCode != http.StatusUnauthorized {
-		t.Errorf("DELETE without signing in = %d, want 401", resp.StatusCode)
-	}
-
-	if resp := f.request("GET", "/api/pinned", "", cookie); resp.StatusCode == http.StatusNoContent {
-		t.Error("GET /api/pinned changed state, want DELETE only")
-	}
-}
-
 func TestRejectsRequestsAddressedByName(t *testing.T) {
 	f := newFixture(t, "")
 	for host, want := range map[string]int{
@@ -485,4 +514,46 @@ type fakeRules struct{ *ruleset.Ruleset }
 
 func (f fakeRules) Rulesets() []*ruleset.Ruleset { return []*ruleset.Ruleset{f.Ruleset} }
 
-func (f fakeRules) Hosts() []string { return []string{"api.example.com", "example.com"} }
+func (f fakeRules) HostCount() int { return 2 }
+
+func (f fakeRules) Lookup(host string) []rulebook.Match {
+	if host == "example.com" || strings.HasSuffix(host, ".example.com") {
+		return []rulebook.Match{{List: "Example", Entry: "example.com"}}
+	}
+
+	return nil
+}
+
+func TestCheckSaysWhichListInterceptsAHost(t *testing.T) {
+	f := newFixture(t, "")
+	type result struct {
+		Host        string
+		Intercepted bool
+		Matches     []struct{ List, Entry string }
+	}
+
+	for _, tt := range []struct {
+		query     string
+		host      string
+		listed    bool
+		wantEntry string
+	}{
+		{"api.example.com", "api.example.com", true, "example.com"},
+		{"https://Sub.Example.com/path?q=1", "sub.example.com", true, "example.com"},
+		{"example.com.", "example.com", true, "example.com"},
+		{"example.net", "example.net", false, ""},
+	} {
+		t.Run(tt.query, func(t *testing.T) {
+			got := decode[result](t, f.request("GET", "/api/check?host="+url.QueryEscape(tt.query), "", nil))
+			if got.Host != tt.host || got.Intercepted != tt.listed || got.Matches == nil && tt.listed || tt.listed && (got.Matches[0].List != "Example" || got.Matches[0].Entry != tt.wantEntry) {
+				t.Errorf("GET /api/check?host=%s = %+v, want host %s intercepted %v via %q", tt.query, got, tt.host, tt.listed, tt.wantEntry)
+			}
+		})
+	}
+
+	for _, bad := range []string{"", "localhost", "example", ".com", "a..com", "exa mple.com", "10.0.0.1", "https://example"} {
+		if resp := f.request("GET", "/api/check?host="+url.QueryEscape(bad), "", nil); resp.StatusCode != http.StatusBadRequest {
+			t.Errorf("GET /api/check?host=%q = %d, want 400, since it isn't a domain like example.com", bad, resp.StatusCode)
+		}
+	}
+}

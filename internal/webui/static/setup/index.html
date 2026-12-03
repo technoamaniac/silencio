@@ -61,58 +61,70 @@
 
               <div class="platforms">
                 <h3>Then install it on this device</h3>
-            <details class="platform">
+            <details class="platform" open>
               <summary>
-                <span>Phone or tablet<small>Settings shows “Profile Downloaded”</small></span>
+                <span>iPhone or iPad<small>Install the profile, then turn on full trust</small></span>
                 <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
               </summary>
               <div class="platform-body">
                 <ol>
-                  <li>Open this page in the device's built-in browser, download the certificate and choose Allow.</li>
-                  <li>Open Settings and tap <strong>Profile Downloaded</strong> at the top. Tap Install and enter your passcode.</li>
-                  <li>Go to Settings, General, About, <strong>Certificate Trust Settings</strong>, and switch on full trust for silencio. Installing alone isn't enough.</li>
+                  <li>Open this page in Safari, tap Download certificate and choose Allow.</li>
+                  <li>Open Settings and tap Profile Downloaded near the top. Tap Install and enter your passcode.</li>
+                  <li>Go to Settings, General, About, Certificate Trust Settings, and switch on full trust for silencio. Installing alone isn't enough.</li>
                 </ol>
               </div>
             </details>
             <details class="platform">
               <summary>
-                <span>Phone or tablet<small>Install from Security settings</small></span>
+                <span>Android<small>Install as a CA certificate</small></span>
                 <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
               </summary>
               <div class="platform-body">
                 <ol>
-                  <li>Download the certificate.</li>
-                  <li>Open Settings, Security (sometimes Security &amp; privacy, then More security settings), then <strong>Encryption &amp; credentials</strong>.</li>
-                  <li>Tap <strong>Install a certificate</strong>, then <strong>CA certificate</strong>, confirm the warning and pick the file you downloaded.</li>
+                  <li>Tap Download certificate.</li>
+                  <li>Open Settings, Security (sometimes Security &amp; privacy, then More security settings), then Encryption &amp; credentials.</li>
+                  <li>Tap Install a certificate, then CA certificate, confirm the warning and pick the file you downloaded.</li>
                 </ol>
                 <p class="small muted">Menu names vary by maker. Many apps ignore certificates you add yourself; those apps stay unfiltered.</p>
               </div>
             </details>
             <details class="platform">
               <summary>
-                <span>Laptop or desktop<small>With a keychain app</small></span>
+                <span>Mac<small>Keychain Access, Always Trust</small></span>
                 <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
               </summary>
               <div class="platform-body">
                 <ol>
-                  <li>Double-click the downloaded file to add it to your keychain.</li>
-                  <li>Open the keychain app and find <strong>silencio</strong> under certificates. Double-click it.</li>
-                  <li>Expand <strong>Trust</strong> and set “When using this certificate” to <strong>Always Trust</strong>. Close the window and enter your password.</li>
+                  <li>Double-click the downloaded file. Keychain Access opens and adds it to your login keychain.</li>
+                  <li>Find silencio under Certificates and double-click it.</li>
+                  <li>Expand Trust and set “When using this certificate” to Always Trust. Close the window and enter your password.</li>
                 </ol>
               </div>
             </details>
             <details class="platform">
               <summary>
-                <span>Laptop or desktop<small>With a certificate manager</small></span>
+                <span>Windows<small>Trusted Root Certification Authorities</small></span>
                 <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
               </summary>
               <div class="platform-body">
                 <ol>
-                  <li>Open the downloaded file and choose <strong>Install Certificate</strong>.</li>
-                  <li>Pick <strong>Local Machine</strong>, then place the certificate in the <strong>Trusted Root Certification Authorities</strong> store.</li>
-                  <li>Finish and restart your browser.</li>
+                  <li>Open the downloaded file and choose Install Certificate.</li>
+                  <li>Pick Local Machine, then Place all certificates in the following store, and choose Trusted Root Certification Authorities.</li>
+                  <li>Finish, then restart your browser.</li>
                 </ol>
-                <p class="small muted">Some browsers keep their own list. If this one doesn't trust it, import the file in the browser's certificate settings under Authorities.</p>
+              </div>
+            </details>
+            <details class="platform">
+              <summary>
+                <span>Linux<small>System trust store, then the browser</small></span>
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+              </summary>
+              <div class="platform-body">
+                <ol>
+                  <li>Debian or Ubuntu: copy the file to <code>/usr/local/share/ca-certificates/silencio.crt</code> and run <code>sudo update-ca-certificates</code>.</li>
+                  <li>Fedora or Arch: copy it to <code>/etc/pki/ca-trust/source/anchors/</code> and run <code>sudo update-ca-trust</code>.</li>
+                  <li>Browsers often keep their own list: import the file in the browser's certificate settings under Authorities and trust it for websites.</li>
+                </ol>
               </div>
             </details>
               </div>
@@ -125,7 +137,6 @@
                   <span aria-live="polite">Copy</span>
                 </button>
               </div>
-              <p class="small muted" id="expires"></p>
             </li>
 
             <li class="card" id="step-2">
@@ -148,49 +159,75 @@
                 <h3>Where to set it</h3>
             <details class="platform">
               <summary>
-                <span>Phone or tablet<small>Wi-Fi network details, Configure DNS</small></span>
+                <span>iPhone or iPad<small>Wi-Fi, Configure DNS</small></span>
                 <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
               </summary>
               <div class="platform-body">
                 <ol>
                   <li>Open Settings, then Wi-Fi, and tap the info button next to the connected network.</li>
-                  <li>Tap <strong>Configure DNS</strong>, choose <strong>Manual</strong>, delete the servers listed and add silencio's address.</li>
+                  <li>Tap Configure DNS, choose Manual, delete every server listed, IPv6 ones included, and add silencio's address.</li>
                   <li>Tap Save. Repeat on every Wi-Fi network where you want filtering.</li>
                 </ol>
+                <p class="small muted">If silencio stops, this device can't look up any names until you undo this step.</p>
               </div>
             </details>
             <details class="platform">
               <summary>
-                <span>Phone or tablet<small>Wi-Fi network settings, IP settings</small></span>
+                <span>Android<small>Wi-Fi IP settings, Private DNS off</small></span>
                 <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
               </summary>
               <div class="platform-body">
                 <ol>
                   <li>Open Settings, then Wi-Fi, and open the connected network's settings (sometimes under Advanced or Modify).</li>
-                  <li>Set <strong>IP settings</strong> to <strong>Static</strong>, keep the address it fills in and enter silencio's address as <strong>DNS 1</strong>. Clear DNS 2.</li>
-                  <li>Turn off <strong>Private DNS</strong> under Network settings, or it skips silencio.</li>
+                  <li>Set IP settings to Static, keep the address it fills in and enter silencio's address as DNS 1. Clear DNS 2.</li>
+                  <li>Turn off Private DNS under Network settings, or it skips silencio.</li>
                 </ol>
-                <p class="small muted">Menu names vary by maker.</p>
+                <p class="small muted">If silencio stops, this device can't look up any names until you undo this step.</p>
               </div>
             </details>
             <details class="platform">
               <summary>
-                <span>Laptop or desktop<small>Network settings, DNS</small></span>
+                <span>Mac<small>Wi-Fi details, DNS</small></span>
                 <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
               </summary>
               <div class="platform-body">
                 <ol>
-                  <li>Open the network settings for the Wi-Fi or Ethernet connection you use, then its details or properties.</li>
-                  <li>Find <strong>DNS</strong> (sometimes “Edit DNS server assignment”), switch it to manual and replace every server with silencio's address.</li>
-                  <li>Turn off any secure or encrypted DNS in the browser's privacy settings, or the browser skips silencio.</li>
+                  <li>Open System Settings, then Wi-Fi (or Network for Ethernet), and click Details next to the connected network.</li>
+                  <li>Choose DNS, remove every server listed, IPv6 ones included, with the minus button and add silencio's address.</li>
+                  <li>Click OK. Turn off Limit IP address tracking for this network if it's on.</li>
                 </ol>
+                <p class="small muted">If silencio stops, this device can't look up any names until you undo this step.</p>
+              </div>
+            </details>
+            <details class="platform">
+              <summary>
+                <span>Windows<small>Network settings, DNS server assignment</small></span>
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+              </summary>
+              <div class="platform-body">
+                <ol>
+                  <li>Open Settings, Network &amp; internet, then Wi-Fi or Ethernet, and choose the connection's hardware properties.</li>
+                  <li>Next to DNS server assignment choose Edit, switch to Manual, turn on IPv4 and enter silencio's address as Preferred DNS. Leave DNS over HTTPS off.</li>
+                  <li>Turn IPv6 DNS off too, or clear its servers, so Windows can't skip silencio.</li>
+                </ol>
+                <p class="small muted">If silencio stops, this device can't look up any names until you undo this step.</p>
+              </div>
+            </details>
+            <details class="platform">
+              <summary>
+                <span>Linux<small>Network settings, IPv4 and IPv6</small></span>
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+              </summary>
+              <div class="platform-body">
+                <ol>
+                  <li>Open the network settings for your connection, then its IPv4 tab.</li>
+                  <li>Turn off automatic DNS and enter silencio's address. Do the same on the IPv6 tab, or leave its DNS empty.</li>
+                  <li>Reconnect. With NetworkManager on the command line: <code>nmcli connection modify &lt;name&gt; ipv4.dns &lt;address&gt; ipv4.ignore-auto-dns yes</code>.</li>
+                </ol>
+                <p class="small muted">If silencio stops, this device can't look up any names until you undo this step.</p>
               </div>
             </details>
               </div>
-
-              <p class="small muted">
-                Remove every other DNS server, IPv6 ones included, or the device may use them and skip silencio. If silencio stops, this device can't look up any names until you undo this step.
-              </p>
             </li>
 
             <li class="card check" id="check" data-state="checking">
@@ -238,9 +275,6 @@
             </li>
           </ol>
         </main>
-        <footer>
-          <p>silencio <span id="version"></span>. This page is only reachable on your local network.</p>
-        </footer>
       </div>
     </div>
   </body>

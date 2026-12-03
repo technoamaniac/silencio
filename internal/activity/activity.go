@@ -17,13 +17,12 @@ const (
 	KindDNS  = "dns"
 )
 
-// Actions: the first five are for HTTP requests, the last three for DNS lookups.
+// Actions: the first four are for HTTP requests, the last three for DNS lookups.
 const (
 	Blocked     = "blocked"
 	Aborted     = "aborted"
 	Rewritten   = "rewritten"
 	Allowed     = "allowed"
-	Passthrough = "passthrough"
 	Intercepted = "intercepted"
 	Forwarded   = "forwarded"
 	Failed      = "failed"
@@ -50,6 +49,22 @@ type Event struct {
 	Ruleset    string    `json:"ruleset,omitempty"`
 	Removed    int       `json:"removed,omitempty"`
 	DurationMs int64     `json:"durationMs"`
+
+	Proto       string        `json:"proto,omitempty"` // The client's HTTP version.
+	UserAgent   string        `json:"userAgent,omitempty"`
+	Status      int           `json:"status,omitempty"`      // What the client received: the upstream's status, or silencio's own for a blocked request.
+	ContentType string        `json:"contentType,omitempty"` // Of the upstream's reply.
+	UpstreamMs  int64         `json:"upstreamMs,omitempty"`  // Until the upstream's reply headers arrived.
+	SizeBefore  int           `json:"sizeBefore,omitempty"`  // A rewritten response's decoded body size before and after.
+	SizeAfter   int           `json:"sizeAfter,omitempty"`
+	Applied     []AppliedRule `json:"applied,omitempty"` // The rewrite rules that changed the response.
+}
+
+// AppliedRule is a rewrite rule that removed items from a response.
+type AppliedRule struct {
+	Rule    string `json:"rule"`
+	Ruleset string `json:"ruleset"`
+	Removed int    `json:"removed"`
 }
 
 // Sink receives every event after it has been numbered; implementations must not block.

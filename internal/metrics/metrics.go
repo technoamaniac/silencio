@@ -30,13 +30,12 @@ type Config struct {
 
 // Counts is how often each thing happened.
 type Counts struct {
-	Blocked     int64 `json:"blocked"`
-	Aborted     int64 `json:"aborted"`
-	Rewritten   int64 `json:"rewritten"`
-	Allowed     int64 `json:"allowed"`
-	Passthrough int64 `json:"passthrough"`
-	Removed     int64 `json:"removed"`
-	DNSQueries  int64 `json:"dnsQueries"`
+	Blocked    int64 `json:"blocked"`
+	Aborted    int64 `json:"aborted"`
+	Rewritten  int64 `json:"rewritten"`
+	Allowed    int64 `json:"allowed"`
+	Removed    int64 `json:"removed"`
+	DNSQueries int64 `json:"dnsQueries"`
 }
 
 func (c *Counts) add(o Counts) {
@@ -44,7 +43,6 @@ func (c *Counts) add(o Counts) {
 	c.Aborted += o.Aborted
 	c.Rewritten += o.Rewritten
 	c.Allowed += o.Allowed
-	c.Passthrough += o.Passthrough
 	c.Removed += o.Removed
 	c.DNSQueries += o.DNSQueries
 }
@@ -142,8 +140,6 @@ func (r *Recorder) Record(event activity.Event) {
 		h.Rewritten++
 	case activity.Allowed:
 		h.Allowed++
-	case activity.Passthrough:
-		h.Passthrough++
 	}
 }
 
@@ -192,10 +188,10 @@ func (r *Recorder) flush(ctx context.Context) error {
 	defer tx.Rollback()
 
 	for key, h := range r.pending {
-		_, err := tx.ExecContext(ctx, `INSERT INTO hours (hour, blocked, aborted, rewritten, allowed, passthrough, removed, dns_queries) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		_, err := tx.ExecContext(ctx, `INSERT INTO hours (hour, blocked, aborted, rewritten, allowed, removed, dns_queries) VALUES (?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT (hour) DO UPDATE SET blocked = blocked + excluded.blocked, aborted = aborted + excluded.aborted, rewritten = rewritten + excluded.rewritten,
-				allowed = allowed + excluded.allowed, passthrough = passthrough + excluded.passthrough, removed = removed + excluded.removed, dns_queries = dns_queries + excluded.dns_queries`,
-			key, h.Blocked, h.Aborted, h.Rewritten, h.Allowed, h.Passthrough, h.Removed, h.DNSQueries)
+				allowed = allowed + excluded.allowed, removed = removed + excluded.removed, dns_queries = dns_queries + excluded.dns_queries`,
+			key, h.Blocked, h.Aborted, h.Rewritten, h.Allowed, h.Removed, h.DNSQueries)
 		if err != nil {
 			return err
 		}
@@ -271,7 +267,7 @@ func (r *Recorder) Snapshot(ctx context.Context, rangeName string, now time.Time
 	}
 
 	snap := Snapshot{Range: rangeName, Buckets: buckets}
-	rows, err := r.cfg.DB.QueryContext(ctx, `SELECT hour, blocked, aborted, rewritten, allowed, passthrough, removed, dns_queries FROM hours WHERE hour BETWEEN ? AND ? ORDER BY hour`, first, last)
+	rows, err := r.cfg.DB.QueryContext(ctx, `SELECT hour, blocked, aborted, rewritten, allowed, removed, dns_queries FROM hours WHERE hour BETWEEN ? AND ? ORDER BY hour`, first, last)
 	if err != nil {
 		return Snapshot{}, err
 	}
@@ -281,7 +277,7 @@ func (r *Recorder) Snapshot(ctx context.Context, rangeName string, now time.Time
 	for rows.Next() {
 		var key int64
 		var c Counts
-		if err := rows.Scan(&key, &c.Blocked, &c.Aborted, &c.Rewritten, &c.Allowed, &c.Passthrough, &c.Removed, &c.DNSQueries); err != nil {
+		if err := rows.Scan(&key, &c.Blocked, &c.Aborted, &c.Rewritten, &c.Allowed, &c.Removed, &c.DNSQueries); err != nil {
 			return Snapshot{}, err
 		}
 

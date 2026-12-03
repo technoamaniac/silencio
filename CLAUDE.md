@@ -16,7 +16,7 @@ References: [Organizing a Go module](https://go.dev/doc/modules/layout), [Go Cod
 
 ## Hard rules
 
-- **No names of sites, apps or brands anywhere** (code, comments, docs, tests, examples). Use `example.com`-style placeholders. Dependency names and import paths are fine.
+- **No names of sites, apps or brands anywhere** (code, comments, docs, tests, examples). Use `example.com`-style placeholders. Dependency names and import paths are fine, and so are operating-system and device names (iPhone, Android, Mac, Windows, Linux) in the setup page's instructions, where they say which device the steps are for.
 - **No router or firewall product names.** Say "router", "network resolver".
 - **Never commit captured traffic.** It contains account data; fixtures are synthetic.
 - Do not push. Commit only when asked.
@@ -35,9 +35,9 @@ Layers; packages import downward only, and only `cmd/silencio` knows concrete ty
 ```
   cmd/silencio  config                          wiring: config → components → listeners
   dnsserver  proxy  webui                       edges: talk to clients
-  metrics  clients  pinning                     state kept about what happened and who for, in SQLite
+  metrics  clients                              state kept about what happened and who for, in SQLite
   db                                            opens the database and runs its migrations
-  certauthority  resolver  pinning  subscription  rulebook   infrastructure: implement interfaces the edges and engine declare
+  certauthority  resolver  subscription  rulebook   infrastructure: implement interfaces the edges and engine declare
   ruleset  transform/*                          turn ruleset files into rules
   activity  capture                             events: what silencio did, in memory and streamed; debug dumps of responses
   engine                                        decisions: what to do with each request and response
@@ -47,7 +47,7 @@ Layers; packages import downward only, and only `cmd/silencio` knows concrete ty
 
 | Package              | One job                                                                                                                                               |
 | -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `domains`            | `IsSameOrSubdomain` and `Set`, the hosts silencio intercepts                                                                                          |
+| `domains`            | `IsSameOrSubdomain` and `Set`, the hosts silencio intercepts (hashed, so lookups cost one probe per label however many there are)                     |
 | `rule`               | The model: `Rule`, `Match` (URL pattern + methods), `Action`, `Transform`                                                                             |
 | `engine`             | Decides each request's action and rewrites matching responses                                                                                         |
 | `ruleset`            | Parses Adblock Plus–style filter lists into rules                                                                                                     |
@@ -59,8 +59,7 @@ Layers; packages import downward only, and only `cmd/silencio` knows concrete ty
 | `resolver`           | Real addresses from the upstream DNS servers over TCP, cached a minute                                                                                |
 | `dnsserver`          | Answers intercepted hosts with silencio's address, empty HTTPS/SVCB answers (defeats ECH), forwards the rest upstream                                 |
 | `rulebook`           | The loaded rulesets, their engine and intercepted hosts; `Reload` swaps them atomically and keeps the old ones if the new are invalid                 |
-| `subscription`       | Downloads ruleset URLs (HTTPS only) on a schedule into the data directory, validated, and tells the rulebook to reload                                |
-| `pinning`            | Learns per client which hosts reject silencio's certificate and saves them                                                                            |
+| `subscription`       | Downloads ruleset URLs (HTTPS only) on a schedule into the data directory, validated, tells the rulebook to reload, and remembers how each check went |
 | `config`             | `SILENCIO_*` settings from the environment and a `.env` file                                                                                          |
 | `webui`              | Web UI (overview, live feed, devices, rulesets, setup) and its JSON API; static files embedded from `internal/webui/static/`                          |
 | `activity`           | `Event` and a `Log` that numbers events, keeps the latest 500 and streams them (nothing outlives a restart)                                           |
@@ -84,7 +83,6 @@ Proxy lessons from the prototype:
 - Connect upstream lazily, after the request decision; blocked hosts often resolve to sinkholes, so an eager connect fails before silencio can answer.
 - Abort must look like a network failure (drop the connection); some apps fall back to a readable endpoint only then, not on a 204 or 403.
 - Close connections without SNI: with DNS steering there is no original destination to pass them to (the prototype could, because it saw destination IPs).
-- Learn a pinned host for a client only after that client has completed intercepted handshakes with 3 other hosts and failed twice on this one, and never for a host it once accepted; persist what was learned. The web UI is HTTPS on its own port, so the root download never passes through the proxy.
 - Stream bodies that won't be rewritten, so media passes through without buffering.
 - Never dial silencio's own addresses, loopback or `0.0.0.0`. An upstream that still forwards intercepted hosts to silencio, or a blocklist sinkhole, would otherwise make the proxy connect to itself in a loop; config also rejects an upstream DNS server that is silencio itself.
 - Scope rewrite rules to exact paths: the same field numbers mean different things on different endpoints of one API.
@@ -99,11 +97,11 @@ Proxy lessons from the prototype:
 - **Third-party modules**, each confined to one package: `github.com/miekg/dns` v1 in `dnsserver` (what CoreDNS uses; its v2 is still pre-1.0), and `modernc.org/sqlite` in `db` (pure Go, so the binary still builds without a C toolchain; the packages that keep state use `database/sql` and run their own queries). Config is `SILENCIO_*` variables from the environment or a `.env` file (as docker compose's `env_file`), parsed with the standard library; the environment wins, and unknown `SILENCIO_*` keys stop startup.
 - **Upstream DNS is the host's own, from `/etc/resolv.conf`, unless `SILENCIO_UPSTREAM_DNS` names servers:** it works on any network, including ones that block public DNS. `dnsserver` forwards over the client's transport and relays truncation, as CoreDNS's `forward` plugin does; `resolver` asks over TCP through `net.Resolver`, so an unreachable server fails at dial time and the next is tried.
 - **The CA follows common local-CA practice:** ECDSA P-256 keys (as Caddy's local CA), one shared leaf key and a day of backdating (as mitmproxy), 30-day leaves within Apple's server-certificate rules, and a wildcard leaf per parent domain so CDN hosts with many unique names share one. The root key is saved `0600`; anyone holding it can intercept every client that trusts it.
-- **The proxy is `crypto/tls` + `net/http` only:** it reads SNI by letting `crypto/tls` parse the ClientHello and replaying the bytes, does the handshake itself so pinning learns from the result, and hands decrypted connections to one `http.Server`, which serves HTTP/1.1 and HTTP/2. Upstream goes through `httputil.ReverseProxy`, streaming unless a rewrite rule matches.
+- **The proxy is `crypto/tls` + `net/http` only:** it reads SNI by letting `crypto/tls` parse the ClientHello and replaying the bytes, and hands decrypted connections to one `http.Server`, which serves HTTP/1.1 and HTTP/2. Upstream goes through `httputil.ReverseProxy`, streaming unless a rewrite rule matches.
 - **The web UI is HTTPS on its own port (8443), opened by IP, with a self-signed certificate (or `SILENCIO_WEB_CERT`/`SILENCIO_WEB_KEY`):** devices download the root before they trust it, so they accept the browser warning once; port 80 is not used, and requests addressed by any name are refused with 421, which defeats DNS rebinding. The check uses `check.silencio.internal` (the private-use `.internal` domain), which only silencio's DNS answers: HTTPS to it, answered by the proxy, succeeds only if DNS reaches silencio and the root is trusted. A host under a real intercepted domain failed on devices whose tracking protection treats ad domains specially. The UI is static HTML/CSS/JS (ES modules) with no build step and no external requests, and the setup page and certificate download work without JavaScript; `make ui` previews it with fake data and no Go server.
 - **Every request and lookup becomes one `activity.Event`:** the proxy and DNS server record it, the `Log` numbers it and passes it to `metrics` and `clients`, and the web UI streams it as server-sent events to the admin only. Only counts and settings are stored, in SQLite; no request history is ever written to disk, and the live feed stays in memory. The admin signs in with `SILENCIO_ADMIN_PASSWORD` (in-memory sessions, `HttpOnly` `SameSite=Strict` cookie); with no password the admin endpoints answer 401.
-- **State lives in one SQLite file, `silencio.db`, behind `database/sql`:** counts per hour (so ranges and tops are `GROUP BY` queries), device names the admin chose, and learned pinned hosts. Schema changes are new numbered files in `internal/db/migrations/`, tracked with `PRAGMA user_version`. The pool has one connection, so writers never collide, and metrics are batched in memory and written every few seconds. The CA files stay plain files. `pinned.json` from earlier versions is imported once and renamed.
-- **Rulesets come from two places:** files in `SILENCIO_RULESETS` and subscriptions (`SILENCIO_SUBSCRIPTIONS`, HTTPS URLs) cached in `data/subscriptions/`, checked with `If-None-Match`/`If-Modified-Since`, size-capped and parsed before they replace a working copy. A subscribed list is trusted like a local one, since it can make silencio decrypt more hosts; startup never waits on the network.
+- **State lives in one SQLite file, `silencio.db`, behind `database/sql`:** counts per hour (so ranges and tops are `GROUP BY` queries), and device names the admin chose. Schema changes are new numbered files in `internal/db/migrations/`, tracked with `PRAGMA user_version`. The pool has one connection, so writers never collide, and metrics are batched in memory and written every few seconds. The CA files stay plain files.
+- **Rulesets come from two places:** files in `SILENCIO_RULESETS` and subscriptions (`SILENCIO_SUBSCRIPTIONS`, HTTPS URLs) cached in `data/subscriptions/`, checked with `If-None-Match`/`If-Modified-Since`, size-capped and parsed before they replace a working copy. A subscribed list is trusted like a local one, since it can make silencio decrypt more hosts; startup never waits on the network. Subscription URLs can hold access tokens, so only the admin sees them (`/api/subscriptions`, with each URL's last check kept in memory); everyone else sees only that a ruleset came from a subscription, and a subscribed file without a `! Title:` line is named by its hash, not its URL. A check the admin starts and the scheduled one never overlap: a second `Update` returns at once.
 - **Layout follows go.dev's server layout:** `cmd/` + `internal/`, no `pkg/`, since silencio is an application, not a library.
 
 ## Layout
@@ -174,7 +172,7 @@ make lint    # go vet, gofmt, go mod tidy and prettier checks
 make fmt     # gofmt + prettier on every .md file
 make build   # bin/silencio
 make run     # build and serve
-make ui      # preview the web UI with fake data (needs node)
+make ui      # preview the web UI with fake data (needs node); /mock?as=admin&data=empty|crowded|failing seeds other situations
 make docker  # build the container image; deploy/compose.yaml runs it
 ```
 

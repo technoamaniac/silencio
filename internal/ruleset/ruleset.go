@@ -18,9 +18,17 @@ import (
 // errUnsupported marks valid filter syntax silencio doesn't implement; such lines are skipped and reported, as ad blockers do.
 var errUnsupported = errors.New("unsupported")
 
+// Where a ruleset came from, which the web UI shows to everyone; set by whoever loads the file, since the parser can't tell.
+const (
+	SourceFile         = "file"
+	SourceSubscription = "subscription"
+)
+
 // Ruleset is one filter list: its rules, the hosts they anchor to, and the lines it skipped.
 type Ruleset struct {
 	Name    string
+	Source  string // SourceFile or SourceSubscription; empty when parsed directly.
+	Key     string // The file name without its extension, which ties a subscribed ruleset to its subscription.
 	Rules   []rule.Rule
 	Domains *domains.Set // Hosts anchored by blocking and rewrite rules, which the network resolver must forward to silencio.
 	Skipped []Skipped

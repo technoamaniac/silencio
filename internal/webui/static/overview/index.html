@@ -40,14 +40,16 @@
           <section class="tiles" id="tiles" aria-label="Totals"></section>
           <section class="card" aria-labelledby="chart-title">
             <h2 id="chart-title">Requests on intercepted hosts</h2>
-            <div class="legend" id="legend"></div>
             <p class="chart-focus" id="focus" aria-live="polite"></p>
             <div class="chart">
               <div class="chart-y" id="axis" aria-hidden="true"></div>
               <svg id="bars" role="group" aria-labelledby="chart-title" preserveAspectRatio="none"></svg>
               <div class="chart-x" id="ticks" aria-hidden="true"></div>
             </div>
-            <p class="muted small">Only hosts in your <a href="/rulesets/">rulesets</a> are counted here. Everything else went straight to your usual DNS.</p>
+            <div class="chart-foot">
+              <p class="muted small">Only hosts in your <a href="/rulesets/">rulesets</a> are counted here. Everything else went straight to your usual DNS.</p>
+              <div class="legend" id="legend"></div>
+            </div>
           </section>
           <div class="cards" id="tops" hidden></div>
           <p class="muted small" id="privacy">These totals cover the whole network. Nothing here shows which device visited which host.</p>

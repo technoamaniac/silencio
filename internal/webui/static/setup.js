@@ -8,6 +8,16 @@ const setState = (state) => {
   document.getElementById("check").dataset.state = state;
 };
 
+// Open the instructions for this device in both steps, and close the others; an unknown device keeps the defaults.
+const ua = navigator.userAgent;
+const touchMac = navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1;
+const device = /iPhone|iPad|iPod/.test(ua) || touchMac ? "iPhone or iPad" : /Android/.test(ua) ? "Android" : /Windows/.test(ua) ? "Windows" : /Macintosh|Mac OS X/.test(ua) ? "Mac" : /Linux|X11|CrOS/.test(ua) ? "Linux" : "";
+if (device) {
+  for (const platform of document.querySelectorAll("details.platform")) {
+    platform.open = platform.querySelector("summary span").firstChild.textContent === device;
+  }
+}
+
 if (!status) {
   setState("error");
 } else {
@@ -22,9 +32,7 @@ if (!status) {
       }, [])
       .map((group) => Object.assign(document.createElement("span"), { textContent: group.join(":") })),
   );
-  document.getElementById("expires").textContent = `Valid until ${new Date(status.certificate.expires).toLocaleDateString(undefined, { dateStyle: "long" })}.`;
   document.getElementById("ip").textContent = status.ip;
-  document.getElementById("version").textContent = status.version;
 
   const texts = { fingerprint: status.certificate.sha256, ip: status.ip };
   for (const button of document.querySelectorAll("[data-copy]")) {

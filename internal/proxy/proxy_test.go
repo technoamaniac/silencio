@@ -11,9 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"net/netip"
 	"regexp"
-	"slices"
 	"sync"
 	"testing"
 
@@ -45,35 +43,10 @@ func (d *upstreamDialer) DialContext(ctx context.Context, network, address strin
 	return (&net.Dialer{}).DialContext(ctx, network, d.upstream)
 }
 
-// recordingPassthrough passes through the listed hosts and records handshake outcomes.
-type recordingPassthrough struct {
-	passHosts []string
-	mu        sync.Mutex
-	succeeded []string
-	failed    []string
-}
-
-func (r *recordingPassthrough) ShouldPassThrough(_ netip.Addr, host string) bool {
-	return slices.Contains(r.passHosts, host)
-}
-
-func (r *recordingPassthrough) HandshakeSucceeded(_ netip.Addr, host string) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.succeeded = append(r.succeeded, host)
-}
-
-func (r *recordingPassthrough) HandshakeFailed(_ netip.Addr, host string) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.failed = append(r.failed, host)
-}
-
 type testSetup struct {
 	proxyAddr   string
 	roots       *x509.CertPool // Trusts silencio's root.
 	upstream    *httptest.Server
-	passthrough *recordingPassthrough
 	upstreamGot chan *http.Request
 	events      chan activity.Event
 }
@@ -82,16 +55,16 @@ type testSetup struct {
 func (s *testSetup) Record(event activity.Event) { s.events <- event }
 
 // startProxy runs a proxy in front of an HTTPS upstream, with rules for example.com paths.
-func startProxy(t *testing.T, passHosts ...string) *testSetup {
+func startProxy(t *testing.T) *testSetup {
 	t.Helper()
 
-	return startCapturingProxy(t, nil, passHosts...)
+	return startCapturingProxy(t, nil)
 }
 
 // startCapturingProxy is startProxy with a Capturer, which may be nil.
-func startCapturingProxy(t *testing.T, capturer Capturer, passHosts ...string) *testSetup {
+func startCapturingProxy(t *testing.T, capturer Capturer) *testSetup {
 	t.Helper()
-	setup := &testSetup{passthrough: &recordingPassthrough{passHosts: passHosts}, upstreamGot: make(chan *http.Request, 10), events: make(chan activity.Event, 20)}
+	setup := &testSetup{upstreamGot: make(chan *http.Request, 10), events: make(chan activity.Event, 20)}
 
 	setup.upstream = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		setup.upstreamGot <- req
@@ -135,7 +108,6 @@ func startCapturingProxy(t *testing.T, capturer Capturer, passHosts ...string) *
 		}, log),
 		Certificates: ca,
 		Domains:      domains.NewSet([]string{"example.com"}),
-		Passthrough:  setup.passthrough,
 		Recorder:     setup,
 		Capturer:     capturer,
 		Dialer:       dialer,
@@ -252,9 +224,9 @@ func TestInterceptedRequests(t *testing.T) {
 }
 
 func TestSplicedConnectionsReachTheRealServer(t *testing.T) {
-	s := startProxy(t, "pinned.example.com")
+	s := startProxy(t)
 
-	for _, host := range []string{"pinned.example.com", "www.example.com.other.test"} {
+	for _, host := range []string{"www.example.com.other.test"} {
 		t.Run(host, func(t *testing.T) {
 			// The test upstream's certificate doesn't name these hosts, so the issuer is checked by hand below.
 			client := s.client(nil, true)
@@ -272,26 +244,6 @@ func TestSplicedConnectionsReachTheRealServer(t *testing.T) {
 	}
 }
 
-func TestHandshakeOutcomesAreReported(t *testing.T) {
-	s := startProxy(t)
-	if _, _, err := get(t, s.client(x509.NewCertPool(), true), "https://api.example.com/hello", nil); err == nil {
-		t.Fatal("client without silencio's root connected, want a certificate error")
-	}
-
-	if _, _, err := get(t, s.client(s.roots, true), "https://api.example.com/hello", nil); err != nil {
-		t.Fatal(err)
-	}
-
-	<-s.upstreamGot
-
-	s.passthrough.mu.Lock()
-	defer s.passthrough.mu.Unlock()
-
-	if !slices.Equal(s.passthrough.failed, []string{"api.example.com"}) || !slices.Equal(s.passthrough.succeeded, []string{"api.example.com"}) {
-		t.Errorf("reported failed %v and succeeded %v, want one of each for api.example.com", s.passthrough.failed, s.passthrough.succeeded)
-	}
-}
-
 func TestConnectionWithoutServerNameIsClosed(t *testing.T) {
 	s := startProxy(t)
 	client := s.client(s.roots, true)
@@ -301,7 +253,7 @@ func TestConnectionWithoutServerNameIsClosed(t *testing.T) {
 }
 
 func TestRequestsAreRecorded(t *testing.T) {
-	s := startProxy(t, "pinned.example.com")
+	s := startProxy(t)
 	client := s.client(s.roots, false)
 	// The query string must not reach the recorded path.
 	for _, path := range []string{"hello?token=secret", "empty", "abort", "rewrite"} {
@@ -332,20 +284,17 @@ func TestRequestsAreRecorded(t *testing.T) {
 		t.Errorf("rewritten event removed %d items, want 1", got["/rewrite"].Removed)
 	}
 
-	spliced := s.client(nil, false)
-	spliced.Transport.(*http.Transport).TLSClientConfig.InsecureSkipVerify = true
-	if _, _, err := get(t, spliced, "https://pinned.example.com/hello", nil); err != nil {
-		t.Fatal(err)
+	rewritten := got["/rewrite"]
+	if len(rewritten.Applied) != 1 || rewritten.Applied[0].Removed != 1 || rewritten.Applied[0].Rule != `/rewrite$` || rewritten.SizeBefore == 0 || rewritten.SizeAfter == 0 || rewritten.Status != http.StatusOK || rewritten.Proto == "" {
+		t.Errorf("rewritten event = %+v, want the applied rule with 1 removed, both body sizes, the upstream's status and the client's protocol", rewritten)
 	}
 
-	for event := <-s.events; ; event = <-s.events {
-		if event.Action == activity.Passthrough {
-			if event.Host != "pinned.example.com" {
-				t.Errorf("passthrough event for %q, want pinned.example.com", event.Host)
-			}
+	if blocked := got["/empty"]; blocked.Status != http.StatusNoContent {
+		t.Errorf("blocked event status = %d, want 204, silencio's own answer", blocked.Status)
+	}
 
-			break
-		}
+	if allowed := got["/hello"]; allowed.Status != http.StatusOK || allowed.UserAgent == "" {
+		t.Errorf("allowed event = %+v, want the upstream's 200 and the client's user agent", allowed)
 	}
 }
 

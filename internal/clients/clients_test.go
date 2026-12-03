@@ -84,3 +84,31 @@ func TestRenameWinsAndSurvivesARestart(t *testing.T) {
 		t.Errorf("Name = %q after clearing, want empty", got)
 	}
 }
+
+func TestNotDecryptingNeedsLookupsAndNoRequests(t *testing.T) {
+	lookup := func() activity.Event {
+		return activity.Event{Time: time.Now(), Kind: activity.KindDNS, Action: activity.Intercepted, Host: "example.com", Client: activity.Client{IP: phone}}
+	}
+	r, err := New(t.Context(), Config{DB: openDB(t, filepath.Join(t.TempDir(), "silencio.db")), Lookup: func(context.Context, netip.Addr) string { return "" }})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for range minLookups - 1 {
+		r.Record(lookup())
+	}
+
+	if r.List()[0].NotDecrypting {
+		t.Error("NotDecrypting after too few lookups, want false")
+	}
+
+	r.Record(lookup())
+	if !r.List()[0].NotDecrypting {
+		t.Errorf("NotDecrypting after %d lookups and no requests, want true", minLookups)
+	}
+
+	r.Record(event(activity.Allowed))
+	if r.List()[0].NotDecrypting {
+		t.Error("NotDecrypting after a decrypted request, want false")
+	}
+}
