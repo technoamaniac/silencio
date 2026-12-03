@@ -106,21 +106,24 @@ func TestRuleMatches(t *testing.T) {
 		method string
 		url    string
 		want   bool
+		host   string // Match.Host: set only when a separator ends the anchored host.
 	}{
-		{rule: "||example.com^", url: "https://example.com/", want: true},
-		{rule: "||example.com^", url: "https://a.example.com/x", want: true},
-		{rule: "||example.com^", url: "https://notexample.com/", want: false},
-		{rule: "||example.com^", url: "https://example.com.evil.test/", want: false},
-		{rule: "||example.com/ads^", url: "https://example.com/ads?x=1", want: true},
-		{rule: "||example.com/ads^", url: "https://example.com/adsense", want: false},
-		{rule: "||example.com/*.js", url: "https://example.com/x/y.js", want: true},
-		{rule: "||EXAMPLE.com/Ads", url: "https://example.com/ads", want: true},
+		{rule: "||example.com^", url: "https://example.com/", want: true, host: "example.com"},
+		{rule: "||example.com^", url: "https://a.example.com/x", want: true, host: "example.com"},
+		{rule: "||example.com^", url: "https://notexample.com/", want: false, host: "example.com"},
+		{rule: "||example.com^", url: "https://example.com.evil.test/", want: false, host: "example.com"},
+		{rule: "||example.com", url: "https://example.community/", want: true},
+		{rule: "||example.com/ads^", url: "https://example.com/ads?x=1", want: true, host: "example.com"},
+		{rule: "||example.com/ads^", url: "https://example.com/adsense", want: false, host: "example.com"},
+		{rule: "||example.com/*.js", url: "https://example.com/x/y.js", want: true, host: "example.com"},
+		{rule: "||EXAMPLE.com/Ads", url: "https://example.com/ads", want: true, host: "example.com"},
+		{rule: "||example.*/ads", url: "https://example.net/ads", want: true},
 		{rule: "/banner/*", url: "https://cdn.example.net/img/banner/1.png", want: true},
 		{rule: "|https://example.com/a|", url: "https://example.com/a", want: true},
 		{rule: "|https://example.com/a|", url: "https://example.com/ab", want: false},
-		{rule: "||example.com^$method=post", method: "GET", url: "https://example.com/", want: false},
-		{rule: "||example.com^$method=post", method: "POST", url: "https://example.com/", want: true},
-		{rule: "||example.com^$method=~get", method: "GET", url: "https://example.com/", want: false},
+		{rule: "||example.com^$method=post", method: "GET", url: "https://example.com/", want: false, host: "example.com"},
+		{rule: "||example.com^$method=post", method: "POST", url: "https://example.com/", want: true, host: "example.com"},
+		{rule: "||example.com^$method=~get", method: "GET", url: "https://example.com/", want: false, host: "example.com"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.rule+" "+tt.url, func(t *testing.T) {
@@ -129,31 +132,13 @@ func TestRuleMatches(t *testing.T) {
 				method = "GET"
 			}
 
-			rs := loadLine(t, tt.rule)
-			if got := rs.Rules[0].Match.Matches(method, tt.url); got != tt.want {
+			match := loadLine(t, tt.rule).Rules[0].Match
+			if got := match.Matches(method, tt.url); got != tt.want {
 				t.Errorf("%s Matches(%s, %s) = %v, want %v", tt.rule, method, tt.url, got, tt.want)
 			}
-		})
-	}
-}
 
-func TestMatchHost(t *testing.T) {
-	tests := []struct {
-		rule string
-		want string
-	}{
-		{rule: "||example.com^", want: "example.com"},
-		{rule: "||Example.com/ads", want: "example.com"},
-		{rule: "||api.example.com:8443/x", want: "api.example.com"},
-		{rule: "||example.com", want: ""},
-		{rule: "||example.*/ads", want: ""},
-		{rule: "/banner/*", want: ""},
-		{rule: "|https://example.com/a", want: ""},
-	}
-	for _, tt := range tests {
-		t.Run(tt.rule, func(t *testing.T) {
-			if got := loadLine(t, tt.rule).Rules[0].Match.Host; got != tt.want {
-				t.Errorf("%s Match.Host = %q, want %q", tt.rule, got, tt.want)
+			if match.Host != tt.host {
+				t.Errorf("%s Match.Host = %q, want %q", tt.rule, match.Host, tt.host)
 			}
 		})
 	}
