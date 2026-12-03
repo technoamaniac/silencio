@@ -20,6 +20,7 @@ import (
 	"github.com/technoamaniac/silencio/internal/certauthority"
 	"github.com/technoamaniac/silencio/internal/domains"
 	"github.com/technoamaniac/silencio/internal/engine"
+	"github.com/technoamaniac/silencio/internal/iprange"
 	"github.com/technoamaniac/silencio/internal/rule"
 )
 
@@ -356,8 +357,38 @@ func TestRequestsForHostsNotInterceptedAreMisdirected(t *testing.T) {
 }
 
 func TestClientsOutsideTheAllowedRangesAreHungUpOn(t *testing.T) {
-	s := startProxyWith(t, func(cfg *Config) { cfg.AllowedClients = []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")} })
+	s := startProxyWith(t, func(cfg *Config) { cfg.AllowedClients = iprange.Set{netip.MustParsePrefix("10.0.0.0/8")} })
 	if _, _, err := get(t, s.client(s.roots, false), "https://api.example.com/hello", nil); err == nil {
 		t.Error("GET from 127.0.0.1 with only 10.0.0.0/8 allowed succeeded, want the connection closed")
+	}
+}
+
+func TestTrustedProxiesNameTheClient(t *testing.T) {
+	s := startProxyWith(t, func(cfg *Config) {
+		cfg.Proxies = iprange.Set{netip.MustParsePrefix("127.0.0.0/8")}
+		cfg.AllowedClients = iprange.Set{netip.MustParsePrefix("10.0.0.0/8")}
+	})
+	client := s.client(s.roots, false)
+	client.Transport.(*http.Transport).DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		conn, err := (&net.Dialer{}).DialContext(ctx, network, s.proxyAddr)
+		if err != nil {
+			return nil, err
+		}
+
+		_, err = conn.Write([]byte("PROXY TCP4 10.1.2.3 192.0.2.10 5555 443\r\n"))
+
+		return conn, err
+	}
+
+	if resp, body, err := get(t, client, "https://api.example.com/hello", nil); err != nil || body != "hello" {
+		t.Fatalf("GET through a trusted proxy = (%v, %q, %v), want 200 hello", resp, body, err)
+	}
+
+	if event := <-s.events; event.Client.IP != netip.MustParseAddr("10.1.2.3") {
+		t.Errorf("recorded client = %s, want 10.1.2.3 from the PROXY header", event.Client.IP)
+	}
+
+	if _, _, err := get(t, s.client(s.roots, false), "https://api.example.com/hello", nil); err == nil {
+		t.Error("GET from a trusted proxy without a PROXY header succeeded, want the connection closed")
 	}
 }

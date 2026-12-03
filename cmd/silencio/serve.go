@@ -156,6 +156,7 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 				Capturer:       capturer,
 				Dialer:         realAddresses,
 				AllowedClients: cfg.AllowedClients,
+				Proxies:        cfg.HTTPSProxies,
 				Log:            log,
 			}).Serve(ctx, sock.proxy)
 		},

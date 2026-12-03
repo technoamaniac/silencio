@@ -67,7 +67,7 @@ type Config struct {
 	Rules          Rules
 	Names          []string    // When set, the only host names the web UI answers to; otherwise it answers to IP addresses and localhost.
 	Proxies        iprange.Set // Reverse proxies whose X-Forwarded-For is believed when telling devices apart.
-	AllowedClients iprange.Set // The only source addresses served, before X-Forwarded-For; empty serves everyone.
+	AllowedClients iprange.Set // The only client addresses served, read through trusted Proxies; empty serves everyone.
 	AdminPassword  string
 	Activity       Stream
 	Metrics        Metrics
@@ -133,8 +133,7 @@ func (s *Server) Serve(ctx context.Context, listener net.Listener) error {
 
 // ServeHTTP answers only requests addressed to a configured name or, when none is configured, to an IP or localhost, which defeats DNS rebinding from other websites.
 func (s *Server) ServeHTTP(w http.ResponseWriter, req *http.Request) {
-	client, _ := netip.ParseAddrPort(req.RemoteAddr)
-	if len(s.cfg.AllowedClients) > 0 && !s.cfg.AllowedClients.Contains(client.Addr()) {
+	if len(s.cfg.AllowedClients) > 0 && !s.cfg.AllowedClients.Contains(s.clientAddr(req)) {
 		http.Error(w, "silencio serves only devices on its own network", http.StatusForbidden)
 
 		return

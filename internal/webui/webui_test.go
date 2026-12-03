@@ -22,6 +22,7 @@ import (
 	"github.com/technoamaniac/silencio/internal/activity"
 	"github.com/technoamaniac/silencio/internal/certauthority"
 	"github.com/technoamaniac/silencio/internal/clients"
+	"github.com/technoamaniac/silencio/internal/iprange"
 	"github.com/technoamaniac/silencio/internal/metrics"
 	"github.com/technoamaniac/silencio/internal/rulebook"
 	"github.com/technoamaniac/silencio/internal/ruleset"
@@ -580,8 +581,23 @@ func TestConcurrentGuessesShareTheLimit(t *testing.T) {
 
 func TestClientsOutsideTheAllowedRangesAreForbidden(t *testing.T) {
 	f := newFixture(t, password)
-	f.cfg.AllowedClients = []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}
+	f.cfg.AllowedClients = iprange.Set{netip.MustParsePrefix("10.0.0.0/8")}
 	if resp := f.request("GET", "/api/status", "", nil); resp.StatusCode != http.StatusForbidden {
 		t.Errorf("GET /api/status from 192.0.2.1 with only 10.0.0.0/8 allowed = %d, want 403", resp.StatusCode)
+	}
+}
+
+func TestAllowedClientsAreCheckedThroughTrustedProxies(t *testing.T) {
+	f := newFixture(t, password)
+	f.cfg.AllowedClients = iprange.Set{netip.MustParsePrefix("10.0.0.0/8")}
+	f.cfg.Proxies = iprange.Set{netip.MustParsePrefix("192.0.2.0/24")}
+	for forwarded, want := range map[string]int{"10.0.0.9": http.StatusOK, "203.0.113.7": http.StatusForbidden} {
+		req := httptest.NewRequest("GET", "http://192.168.1.2/api/status", nil)
+		req.Header.Set("X-Forwarded-For", forwarded)
+		w := httptest.NewRecorder()
+		f.ServeHTTP(w, req)
+		if w.Code != want {
+			t.Errorf("GET /api/status via a trusted proxy for %s = %d, want %d", forwarded, w.Code, want)
+		}
 	}
 }

@@ -29,6 +29,7 @@ type Config struct {
 	UpstreamDNS          []netip.AddrPort // Where lookups for hosts silencio doesn't intercept go.
 	WebHosts             []string
 	WebProxies           iprange.Set
+	HTTPSProxies         iprange.Set // Proxies in front of the HTTPS listener, which send the PROXY protocol.
 	AllowedClients       iprange.Set // The only source addresses DNS, the proxy and the web UI serve.
 	WebCert, WebKey      string      // Optional files replacing the web UI's self-signed certificate.
 	Subscriptions        []string
@@ -51,6 +52,7 @@ var settings = []setting{
 	{"SILENCIO_SUBSCRIPTION_INTERVAL", "24h", "how often subscriptions are checked for changes, at least 1h"},
 	{"SILENCIO_ALLOWED_CLIENTS", "", "the only client addresses served, comma-separated IPs or CIDRs (empty: private, link-local and loopback ranges and the /64 of SILENCIO_IPV6); 0.0.0.0/0,::/0 serves everyone"},
 	{"SILENCIO_LISTEN_HTTPS", ":443", "address for intercepted HTTPS"},
+	{"SILENCIO_HTTPS_PROXIES", "", "proxies in front of the HTTPS listener, comma-separated IPs or CIDRs; they must pass TLS through unopened, routed by server name, and start each connection with a PROXY protocol header (version 1 or 2) naming the device"},
 	{"SILENCIO_LISTEN_DNS", ":53", "address for DNS (UDP and TCP)"},
 	{"SILENCIO_LISTEN_WEB", ":8443", "address for the web UI (HTTPS)"},
 	{"SILENCIO_WEB_PROXIES", "", "reverse proxies in front of the web UI, comma-separated IPs or CIDRs, whose X-Forwarded-For is trusted so sign-in limits apply per visitor, not per proxy"},
@@ -134,6 +136,10 @@ func Load(environ []string) (Config, error) {
 
 	if cfg.WebProxies, err = iprange.Parse(values["SILENCIO_WEB_PROXIES"]); err != nil {
 		return Config{}, fmt.Errorf("SILENCIO_WEB_PROXIES %w", err)
+	}
+
+	if cfg.HTTPSProxies, err = iprange.Parse(values["SILENCIO_HTTPS_PROXIES"]); err != nil {
+		return Config{}, fmt.Errorf("SILENCIO_HTTPS_PROXIES %w", err)
 	}
 
 	if cfg.AllowedClients, err = iprange.Parse(values["SILENCIO_ALLOWED_CLIENTS"]); err != nil {

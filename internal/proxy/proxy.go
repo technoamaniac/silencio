@@ -59,7 +59,7 @@ type Capturer interface {
 	Capture(resp *http.Response)
 }
 
-// Config holds what a Proxy needs; Recorder, Capturer, CheckHost and AllowedClients may be empty, and Transport defaults to HTTPS through Dialer.
+// Config holds what a Proxy needs; Recorder, Capturer, CheckHost, AllowedClients and Proxies may be empty, and Transport defaults to HTTPS through Dialer.
 type Config struct {
 	CheckHost      string // A host the proxy always intercepts and answers itself with 204, so the setup page can test whether a device trusts the root.
 	Engine         Engine
@@ -70,6 +70,7 @@ type Config struct {
 	Dialer         Dialer
 	Transport      http.RoundTripper
 	AllowedClients iprange.Set // The only source addresses served; empty serves everyone.
+	Proxies        iprange.Set // Proxies whose connections must start with a PROXY protocol header naming the real client.
 	Log            *slog.Logger
 }
 
@@ -191,14 +192,27 @@ func (p *Proxy) Serve(ctx context.Context, ln net.Listener) error {
 
 // handleConn reads the client's server name and either hands the decrypted connection to the HTTP server or splices it to the real server.
 func (p *Proxy) handleConn(ctx context.Context, conn net.Conn, intercepted *connListener) {
+	_ = conn.SetReadDeadline(time.Now().Add(handshakeTimeout))
 	client, _ := netip.ParseAddrPort(conn.RemoteAddr().String())
+	if p.cfg.Proxies.Contains(client.Addr()) {
+		proxied, err := readProxyHeader(conn)
+		if err != nil {
+			p.cfg.Log.WarnContext(ctx, "closing connection from a trusted proxy", "proxy", client.Addr(), "err", err)
+			conn.Close()
+
+			return
+		}
+
+		conn = proxied
+		client, _ = netip.ParseAddrPort(conn.RemoteAddr().String())
+	}
+
 	if len(p.cfg.AllowedClients) > 0 && !p.cfg.AllowedClients.Contains(client.Addr()) {
 		conn.Close()
 
 		return
 	}
 
-	_ = conn.SetReadDeadline(time.Now().Add(handshakeTimeout))
 	serverName, replay, err := readServerName(conn)
 	if err != nil || serverName == "" {
 		// Without a server name silencio can't tell where the client meant to go, so it can only hang up.

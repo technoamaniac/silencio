@@ -31,6 +31,16 @@ silencio serve
 
 `make docker` builds the image, and [deploy/compose.yaml](deploy/compose.yaml) runs it: `docker compose -f deploy/compose.yaml up -d --build` reads `.env`, mounts `rulesets/` read-only and keeps the data directory in a volume. It uses host networking so silencio sees each device's real address and answers DNS with the host's own; that works on Linux hosts, not Docker Desktop.
 
+### Behind a proxy
+
+silencio needs port 443 on the address its DNS answers with. The simplest setup is a host where nothing else uses 443. If a proxy must own 443 there, it has to pass TLS through unopened, because silencio presents its own certificates:
+
+- Route connections by server name (SNI) without terminating TLS: the server names your proxy serves stay with it, and everything else goes to silencio's `SILENCIO_LISTEN_HTTPS` port.
+- Send the PROXY protocol (version 1 or 2) on those connections, and list the proxy's address in `SILENCIO_HTTPS_PROXIES`, so silencio sees each device's address. Connections from a listed address must start with the header; others must not.
+- DNS (port 53) can't go through such a proxy without losing device addresses, so point devices at silencio's own address for DNS.
+
+The web UI can sit behind an ordinary HTTPS reverse proxy: list its names in `SILENCIO_WEB_HOSTS` and its address in `SILENCIO_WEB_PROXIES`. `SILENCIO_ALLOWED_CLIENTS` is then checked against the visitor's address from `X-Forwarded-For`. `SILENCIO_WEB_CERT` and `SILENCIO_WEB_KEY` replace the self-signed certificate; they are read at startup.
+
 ## Limits
 
 - **Pinned apps:** apps that pin their certificates reject silencio's, so they break for any host a ruleset names; leave those hosts out of your rulesets.
