@@ -321,3 +321,29 @@ func TestLookup(t *testing.T) {
 		})
 	}
 }
+
+// lookups records the hosts a Resolver was asked about.
+type lookups chan string
+
+func (l lookups) LookupHost(_ context.Context, host string) ([]netip.Addr, error) {
+	l <- host
+
+	return nil, nil
+}
+
+func TestInterceptedHostsAreLookedUpAhead(t *testing.T) {
+	asked := make(lookups, 2)
+	addr := serveConfig(t, Config{Resolver: asked})
+	for _, q := range []struct {
+		name  string
+		qtype uint16
+	}{{"www.example.com.", dns.TypeHTTPS}, {"API.example.com.", dns.TypeA}} {
+		if _, _, err := new(dns.Client).ExchangeContext(t.Context(), new(dns.Msg).SetQuestion(q.name, q.qtype), addr); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if got := <-asked; got != "api.example.com" {
+		t.Errorf("looked up %q ahead, want api.example.com: only A and AAAA queries, in lower case", got)
+	}
+}

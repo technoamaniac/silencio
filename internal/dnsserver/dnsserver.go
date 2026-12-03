@@ -24,6 +24,9 @@ const (
 	forwardTimeout = 2 * time.Second
 	// hedgeDelay is how long an upstream has to answer before the next is asked too, as RFC 8305 waits before racing another address.
 	hedgeDelay = 250 * time.Millisecond
+
+	maxLookupsAhead  = 16
+	lookupAheadLimit = 5 * time.Second
 )
 
 // Domains reports whether silencio intercepts a host.
@@ -36,6 +39,11 @@ type Recorder interface {
 	Record(activity.Event)
 }
 
+// Resolver finds the real addresses of intercepted hosts and caches them, for the proxy to use.
+type Resolver interface {
+	LookupHost(ctx context.Context, host string) ([]netip.Addr, error)
+}
+
 // Config holds the addresses silencio answers with, where IPv6 may be invalid to leave AAAA answers empty, and the servers other queries go to, where none means refusing them; Recorder may be nil.
 type Config struct {
 	Domains        Domains
@@ -43,6 +51,7 @@ type Config struct {
 	IPv6           netip.Addr
 	Upstream       []netip.AddrPort
 	Recorder       Recorder
+	Resolver       Resolver    // When set, asked for an intercepted host's real addresses as the client is told silencio's, so the proxy finds them cached.
 	AllowedClients iprange.Set // The only source addresses answered; empty answers everyone.
 	Log            *slog.Logger
 }
@@ -51,13 +60,14 @@ type Config struct {
 type Server struct {
 	cfg       Config
 	cache     cache
-	refreshes sync.WaitGroup // Background refreshes of cached answers, waited for when Serve returns.
+	refreshes sync.WaitGroup // Background refreshes and lookups ahead, waited for when Serve returns.
+	ahead     chan struct{}  // Limits how many lookups ahead run at once.
 	preferred atomic.Int64   // The upstream that answered last, in cfg.Upstream, which is asked first.
 }
 
 // New returns a Server for cfg.
 func New(cfg Config) *Server {
-	return &Server{cfg: cfg}
+	return &Server{cfg: cfg, ahead: make(chan struct{}, maxLookupsAhead)}
 }
 
 // Serve answers queries on packetConn (UDP) and listener (TCP) until ctx is cancelled.
@@ -124,6 +134,22 @@ func (s *Server) answer(ctx context.Context, w dns.ResponseWriter, query *dns.Ms
 		action = activity.Intercepted
 		reply.Authoritative = true
 		header := dns.RR_Header{Name: question.Name, Rrtype: question.Qtype, Class: dns.ClassINET, Ttl: answerTTL}
+		// The client connects next, so finding the real server now takes that lookup off the first request's path; when too many are running, the proxy looks up itself.
+		if s.cfg.Resolver != nil && (question.Qtype == dns.TypeA || question.Qtype == dns.TypeAAAA) {
+			select {
+			case s.ahead <- struct{}{}:
+				s.refreshes.Go(func() {
+					defer func() { <-s.ahead }()
+
+					lookupCtx, cancel := context.WithTimeout(ctx, lookupAheadLimit)
+					defer cancel()
+
+					_, _ = s.cfg.Resolver.LookupHost(lookupCtx, name)
+				})
+			default:
+			}
+		}
+
 		switch {
 		case question.Qtype == dns.TypeA && s.cfg.IPv4.IsValid():
 			reply.Answer = append(reply.Answer, &dns.A{Hdr: header, A: net.IP(s.cfg.IPv4.AsSlice())})

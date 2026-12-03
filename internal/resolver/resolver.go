@@ -16,9 +16,10 @@ import (
 )
 
 const (
-	cacheTTL      = time.Minute
-	maxCacheHosts = 10_000
-	dialTimeout   = 5 * time.Second
+	cacheTTL          = time.Minute
+	maxCacheHosts     = 10_000
+	dialTimeout       = 5 * time.Second
+	dialFallbackDelay = 300 * time.Millisecond // As net.Dialer waits before racing the other address family.
 )
 
 // Config lists the upstream DNS servers to ask.
@@ -85,6 +86,7 @@ func (r *Resolver) DialContext(ctx context.Context, network, address string) (ne
 	}
 
 	var errs []error
+	var candidates []netip.Addr
 	for _, addr := range addrs {
 		if r.cfg.NeverDial.Contains(addr) {
 			errs = append(errs, fmt.Errorf("%s resolved to %s, which is silencio itself, a local address or a sinkhole: the upstream DNS must return public addresses, so don't forward this host to silencio", host, addr))
@@ -92,12 +94,67 @@ func (r *Resolver) DialContext(ctx context.Context, network, address string) (ne
 			continue
 		}
 
-		conn, err := r.dialer.DialContext(ctx, network, net.JoinHostPort(addr.String(), port))
-		if err == nil {
-			return conn, nil
-		}
+		candidates = append(candidates, addr)
+	}
 
-		errs = append(errs, err)
+	type dialed struct {
+		conn net.Conn
+		err  error
+	}
+
+	results := make(chan dialed, len(candidates))
+	var attempts sync.WaitGroup
+	// Connections that lose the race are closed once every attempt has finished.
+	defer func() {
+		attempts.Wait()
+		close(results)
+		for d := range results {
+			if d.conn != nil {
+				d.conn.Close()
+			}
+		}
+	}()
+
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	// Each address gets a head start before the next is tried too, as Happy Eyeballs (RFC 8305) and net.Dialer do, so one unreachable address doesn't cost the whole dial timeout.
+	fallback := time.NewTimer(dialFallbackDelay)
+	defer fallback.Stop()
+
+	next, pending := 0, 0
+	dial := func() {
+		addr := candidates[next]
+		next++
+		pending++
+		fallback.Reset(dialFallbackDelay)
+		attempts.Go(func() {
+			conn, err := r.dialer.DialContext(ctx, network, net.JoinHostPort(addr.String(), port))
+			results <- dialed{conn: conn, err: err}
+		})
+	}
+
+	if len(candidates) > 0 {
+		dial()
+	}
+
+	for pending > 0 {
+		select {
+		case d := <-results:
+			pending--
+			if d.err == nil {
+				return d.conn, nil
+			}
+
+			errs = append(errs, d.err)
+			if next < len(candidates) {
+				dial()
+			}
+		case <-fallback.C:
+			if next < len(candidates) {
+				dial()
+			}
+		}
 	}
 
 	return nil, fmt.Errorf("dialing %s: %w", address, errors.Join(errs...))

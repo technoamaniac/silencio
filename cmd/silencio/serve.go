@@ -161,7 +161,7 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 			}).Serve(ctx, sock.proxy)
 		},
 		func() error {
-			return dnsserver.New(dnsserver.Config{Domains: withHost{book, checkHost}, IPv4: cfg.IPv4, IPv6: cfg.IPv6, Upstream: cfg.UpstreamDNS, Recorder: events, AllowedClients: cfg.AllowedClients, Log: log}).Serve(ctx, sock.dnsUDP, sock.dnsTCP)
+			return dnsserver.New(dnsserver.Config{Domains: withHost{book, checkHost}, IPv4: cfg.IPv4, IPv6: cfg.IPv6, Upstream: cfg.UpstreamDNS, Recorder: events, Resolver: realAddresses, AllowedClients: cfg.AllowedClients, Log: log}).Serve(ctx, sock.dnsUDP, sock.dnsTCP)
 		},
 		func() error {
 			return webui.New(webui.Config{

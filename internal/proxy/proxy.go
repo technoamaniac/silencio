@@ -120,6 +120,7 @@ func New(cfg Config) *Proxy {
 			}
 		},
 		Transport:     cfg.Transport,
+		BufferPool:    &bufferPool{},
 		FlushInterval: -1, // Stream bodies as they arrive, so media isn't held back.
 		ModifyResponse: func(resp *http.Response) error {
 			if cfg.Capturer != nil {
@@ -408,6 +409,19 @@ func (l *connListener) Close() error {
 func (l *connListener) Addr() net.Addr {
 	return l.addr
 }
+
+// bufferPool reuses the buffers ReverseProxy copies bodies through, as httputil.BufferPool is meant for; its zero value is ready to use.
+type bufferPool struct{ pool sync.Pool }
+
+func (b *bufferPool) Get() []byte {
+	if buf, ok := b.pool.Get().(*[]byte); ok {
+		return *buf
+	}
+
+	return make([]byte, 32<<10)
+}
+
+func (b *bufferPool) Put(buf []byte) { b.pool.Put(&buf) }
 
 // errServerNameRead stops the handshake once the ClientHello has been read.
 var errServerNameRead = errors.New("server name read")

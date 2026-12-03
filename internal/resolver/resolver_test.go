@@ -6,7 +6,9 @@ import (
 	"net"
 	"net/netip"
 	"slices"
+	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -90,48 +92,60 @@ func TestLookupHostCachesForAMinute(t *testing.T) {
 	}
 }
 
-func TestDialContextUsesResolvedAddress(t *testing.T) {
-	server, _ := startUpstream(t)
-	r, err := New(Config{Servers: []netip.AddrPort{server}})
-	if err != nil {
-		t.Fatal(err)
+func TestDialContext(t *testing.T) {
+	stuck := netip.MustParseAddr("127.0.0.2") // Its connects never finish, as with an address that drops packets.
+	local := netip.MustParseAddr("127.0.0.1")
+	tests := []struct {
+		name      string
+		addrs     []netip.Addr
+		neverDial string
+		wantErr   bool
+	}{
+		{name: "resolved address", addrs: []netip.Addr{local}},
+		{name: "never-dial address refused", addrs: []netip.Addr{local}, neverDial: "127.0.0.0/8", wantErr: true},
+		{name: "stuck address raced by the next", addrs: []netip.Addr{stuck, local}},
 	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server, _ := startUpstream(t)
+			cfg := Config{Servers: []netip.AddrPort{server}}
+			if tt.neverDial != "" {
+				cfg.NeverDial = []netip.Prefix{netip.MustParsePrefix(tt.neverDial)}
+			}
 
-	target, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
+			r, err := New(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
 
-	defer target.Close()
+			r.dialer.ControlContext = func(ctx context.Context, _, address string, _ syscall.RawConn) error {
+				if strings.HasPrefix(address, stuck.String()+":") {
+					<-ctx.Done()
 
-	r.cache["local.example.com"] = cachedAddrs{addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, expires: time.Now().Add(time.Minute)}
-	_, port, _ := net.SplitHostPort(target.Addr().String())
-	conn, err := r.DialContext(t.Context(), "tcp", net.JoinHostPort("local.example.com", port))
-	if err != nil {
-		t.Fatal(err)
-	}
+					return ctx.Err()
+				}
 
-	conn.Close()
-}
+				return nil
+			}
 
-func TestDialContextRefusesNeverDialAddresses(t *testing.T) {
-	server, _ := startUpstream(t)
-	r, err := New(Config{Servers: []netip.AddrPort{server}, NeverDial: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}})
-	if err != nil {
-		t.Fatal(err)
-	}
+			target, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
 
-	target, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
+			defer target.Close()
 
-	defer target.Close()
+			r.cache["host.example.com"] = cachedAddrs{addrs: tt.addrs, expires: time.Now().Add(time.Minute)}
+			_, port, _ := net.SplitHostPort(target.Addr().String())
+			start := time.Now()
+			conn, err := r.DialContext(t.Context(), "tcp", net.JoinHostPort("host.example.com", port))
+			if err == nil {
+				conn.Close()
+			}
 
-	r.cache["looped.example.com"] = cachedAddrs{addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, expires: time.Now().Add(time.Minute)}
-	_, port, _ := net.SplitHostPort(target.Addr().String())
-	if conn, err := r.DialContext(t.Context(), "tcp", net.JoinHostPort("looped.example.com", port)); err == nil {
-		conn.Close()
-		t.Error("DialContext connected to a never-dial address, want an error")
+			if (err != nil) != tt.wantErr || time.Since(start) > dialTimeout/2 {
+				t.Errorf("DialContext(%v) = %v after %s, want error %t well within the %s dial timeout", tt.addrs, err, time.Since(start), tt.wantErr, dialTimeout)
+			}
+		})
 	}
 }

@@ -98,11 +98,13 @@ func (a *Authority) GetCertificate(hello *tls.ClientHelloInfo) (*tls.Certificate
 		cacheKey, names = "*."+parent, []string{"*." + parent, parent}
 	}
 
-	a.mu.Lock()
-	defer a.mu.Unlock()
-
+	// Signing happens outside the lock, so first connections to different hosts don't wait for each other; two at once for the same host both sign and one result is kept.
 	now := a.now()
-	if leaf, ok := a.leaves[cacheKey]; ok && now.Add(leafRenewal).Before(leaf.Leaf.NotAfter) {
+	a.mu.Lock()
+	leaf, ok := a.leaves[cacheKey]
+	a.mu.Unlock()
+
+	if ok && now.Add(leafRenewal).Before(leaf.Leaf.NotAfter) {
 		return leaf, nil
 	}
 
@@ -130,14 +132,17 @@ func (a *Authority) GetCertificate(hello *tls.ClientHelloInfo) (*tls.Certificate
 		return nil, fmt.Errorf("issuing certificate for %s: %w", host, err)
 	}
 
-	leaf, err := x509.ParseCertificate(der)
+	parsed, err := x509.ParseCertificate(der)
 	if err != nil {
 		return nil, err
 	}
 
-	a.leaves[cacheKey] = &tls.Certificate{Certificate: [][]byte{der}, PrivateKey: a.leafKey, Leaf: leaf}
+	leaf = &tls.Certificate{Certificate: [][]byte{der}, PrivateKey: a.leafKey, Leaf: parsed}
+	a.mu.Lock()
+	a.leaves[cacheKey] = leaf
+	a.mu.Unlock()
 
-	return a.leaves[cacheKey], nil
+	return leaf, nil
 }
 
 // createRoot generates a new root key and self-signed certificate and saves them, the key readable only by its owner.
