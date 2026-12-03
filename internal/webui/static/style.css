@@ -1297,34 +1297,6 @@ main {
   font-weight: 650;
 }
 
-.state-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.4rem;
-  height: 1.75rem;
-  padding: 0 0.65rem;
-  border-radius: 14px;
-  background: var(--sunk);
-  color: var(--muted);
-  font-size: 0.8rem;
-  font-weight: 600;
-}
-
-.state-badge.ok {
-  background: var(--accent-soft);
-  color: var(--accent);
-}
-
-.state-badge.warn {
-  background: var(--amber-soft);
-  color: var(--amber);
-}
-
-.state-badge .icon {
-  width: 0.9rem;
-  height: 0.9rem;
-}
-
 /* Subscriptions, shown to the admin on the Rulesets page */
 
 .card-head {
@@ -1857,11 +1829,6 @@ body [data-state="error"] > [data-when~="error"] {
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: 14px;
-}
-
-
-.device .cell.alert {
-  flex: 0 0 12.5rem;
 }
 
 .device .cell strong {

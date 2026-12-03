@@ -1,4 +1,4 @@
-// Command silencio runs the TLS content filter and is the only place where components are wired together.
+// Command silencio runs the TLS content filter: it reads the settings and starts apiserver.
 package main
 
 import (
@@ -9,7 +9,8 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/technoamaniac/silencio/internal/config"
+	"github.com/technoamaniac/silencio/internal/apiserver"
+	"github.com/technoamaniac/silencio/internal/apiserver/config"
 )
 
 // version is set at build time with -ldflags "-X main.version=...".
@@ -37,7 +38,12 @@ func main() {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
 
-		if err := serve(ctx, cfg, log); err != nil {
+		srv, err := apiserver.New(ctx, cfg, log, version)
+		if err == nil {
+			err = srv.Run(ctx)
+		}
+
+		if err != nil {
 			log.Error("silencio stopped", "err", err)
 			stop()
 			os.Exit(1)

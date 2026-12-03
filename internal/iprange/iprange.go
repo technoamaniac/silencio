@@ -44,6 +44,18 @@ func Parse(value string) (Set, error) {
 	return set, nil
 }
 
+// UnmarshalText reads the comma-separated form Parse accepts, so a Set can be a setting.
+func (s *Set) UnmarshalText(text []byte) error {
+	parsed, err := Parse(string(text))
+	if err != nil {
+		return err
+	}
+
+	*s = parsed
+
+	return nil
+}
+
 // Contains reports whether addr, with any IPv4-in-IPv6 mapping removed, is in one of the ranges.
 func (s Set) Contains(addr netip.Addr) bool {
 	addr = addr.Unmap()

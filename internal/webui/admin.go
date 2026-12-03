@@ -12,6 +12,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/technoamaniac/silencio/internal/auth"
+	"github.com/technoamaniac/silencio/internal/models"
 )
 
 const (
@@ -62,7 +65,7 @@ func (s *sessions) signedIn(req *http.Request) bool {
 	return ok
 }
 
-// requireAdmin answers 401 unless the request is from a signed-in admin.
+// requireAdmin answers 401 unless the request is from a signed-in admin, who is the user the one shared password signs in as.
 func (s *Server) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, req *http.Request) {
 		if !s.sessions.signedIn(req) {
@@ -71,7 +74,7 @@ func (s *Server) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 
-		next(w, req)
+		next(w, req.WithContext(auth.WithCaller(req.Context(), auth.NewUserCaller(models.User{Username: "admin", Admin: true}))))
 	}
 }
 

@@ -17,11 +17,11 @@ import (
 	"time"
 
 	"github.com/technoamaniac/silencio/internal/activity"
-	"github.com/technoamaniac/silencio/internal/clients"
 	"github.com/technoamaniac/silencio/internal/iprange"
-	"github.com/technoamaniac/silencio/internal/metrics"
+	"github.com/technoamaniac/silencio/internal/models"
 	"github.com/technoamaniac/silencio/internal/rulebook"
 	"github.com/technoamaniac/silencio/internal/ruleset"
+	"github.com/technoamaniac/silencio/internal/services/metrics"
 	"github.com/technoamaniac/silencio/internal/subscription"
 )
 
@@ -33,15 +33,21 @@ type Stream interface {
 	Subscribe(ctx context.Context, after int64) <-chan activity.Event
 }
 
-// Metrics adds up what silencio did over a range such as "24h", "7d" or "30d".
+// Metrics adds up what silencio did over a range such as "24h", "7d" or "30d", and lists the devices seen.
 type Metrics interface {
-	Snapshot(ctx context.Context, rangeName string, now time.Time) (metrics.Snapshot, error)
+	Snapshot(ctx context.Context, input *metrics.SnapshotInput) (*metrics.Snapshot, error)
+	GetDeviceActivity(ctx context.Context) ([]*metrics.DeviceActivity, error)
 }
 
-// Roster lists the devices seen and lets the admin name them.
-type Roster interface {
-	List() []clients.Client
-	Rename(ctx context.Context, ip netip.Addr, name string) error
+// Devices lists the devices seen and lets the admin forget them.
+type Devices interface {
+	GetDevices(ctx context.Context) ([]*models.Device, error)
+	Delete(ctx context.Context, ip netip.Addr) error
+}
+
+// Hostnames says what a device's network calls it, or "" when it has no hostname.
+type Hostnames interface {
+	Name(ip netip.Addr) string
 }
 
 // Rules lists the loaded rulesets and says which of them intercept a host; both may change while silencio runs.
@@ -71,7 +77,8 @@ type Config struct {
 	AdminPassword  string
 	Activity       Stream
 	Metrics        Metrics
-	Clients        Roster
+	Devices        Devices
+	Hostnames      Hostnames
 	Subscriptions  Subscriptions
 	Log            *slog.Logger
 }
@@ -100,8 +107,8 @@ func New(cfg Config) *Server {
 	s.routes.HandleFunc("POST /api/session", s.signIn)
 	s.routes.HandleFunc("DELETE /api/session", s.signOut)
 	s.routes.HandleFunc("GET /api/events", s.requireAdmin(s.serveEvents))
-	s.routes.HandleFunc("GET /api/clients", s.requireAdmin(s.serveClients))
-	s.routes.HandleFunc("PUT /api/clients/{ip}", s.requireAdmin(s.renameClient))
+	s.routes.HandleFunc("GET /api/devices", s.requireAdmin(s.serveDevices))
+	s.routes.HandleFunc("DELETE /api/devices/{ip}", s.requireAdmin(s.deleteDevice))
 	s.routes.HandleFunc("GET /api/subscriptions", s.requireAdmin(s.serveSubscriptions))
 	s.routes.HandleFunc("POST /api/subscriptions/update", s.requireAdmin(s.updateSubscriptions))
 

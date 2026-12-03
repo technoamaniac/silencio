@@ -148,7 +148,7 @@ function draw(data) {
       );
     };
     const hosts = data.topBlockedHosts.map((row) => ({ name: row.host, count: row.count, mono: true }));
-    const clients = data.topClients.map((row) => ({ name: row.name || row.ip, count: row.blocked }));
+    const clients = data.topDevices.map((row) => ({ name: row.name || row.ip, count: row.blocked }));
     tops.replaceChildren(card("Top blocked hosts", hosts, "blocked"), card("Top devices by blocked requests", clients, "rewritten"));
     // Bar widths are set through the CSSOM, which the CSP allows.
     for (const [index, list] of tops.querySelectorAll("ol").entries()) {

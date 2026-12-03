@@ -21,11 +21,11 @@ import (
 
 	"github.com/technoamaniac/silencio/internal/activity"
 	"github.com/technoamaniac/silencio/internal/certauthority"
-	"github.com/technoamaniac/silencio/internal/clients"
 	"github.com/technoamaniac/silencio/internal/iprange"
-	"github.com/technoamaniac/silencio/internal/metrics"
+	"github.com/technoamaniac/silencio/internal/models"
 	"github.com/technoamaniac/silencio/internal/rulebook"
 	"github.com/technoamaniac/silencio/internal/ruleset"
+	"github.com/technoamaniac/silencio/internal/services/metrics"
 	"github.com/technoamaniac/silencio/internal/subscription"
 )
 
@@ -35,31 +35,49 @@ var phone = netip.MustParseAddr("192.168.1.20")
 
 type fakeMetrics struct{}
 
-func (fakeMetrics) Snapshot(_ context.Context, rangeName string, _ time.Time) (metrics.Snapshot, error) {
-	if rangeName != "24h" && rangeName != "7d" && rangeName != "30d" {
-		return metrics.Snapshot{}, metrics.ErrRange
+func (fakeMetrics) GetDeviceActivity(context.Context) ([]*metrics.DeviceActivity, error) {
+	return []*metrics.DeviceActivity{{IP: phone, Blocked: 3}}, nil
+}
+
+func (fakeMetrics) Snapshot(_ context.Context, input *metrics.SnapshotInput) (*metrics.Snapshot, error) {
+	if input.Range != metrics.Range24h && input.Range != metrics.Range7d && input.Range != metrics.Range30d {
+		return nil, metrics.ErrRange
 	}
 
-	return metrics.Snapshot{
-		Range:      rangeName,
-		Buckets:    []metrics.Bucket{{Start: time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC), Counts: metrics.Counts{Blocked: 3, Removed: 7}}},
+	return &metrics.Snapshot{
+		Range:      input.Range,
+		Buckets:    []*metrics.Bucket{{Start: time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC), Counts: metrics.Counts{Blocked: 3, Removed: 7}}},
 		Totals:     metrics.Counts{Blocked: 3, Removed: 7},
-		TopHosts:   []metrics.TopHost{{Host: "ads.example.com", Count: 3}},
-		TopClients: []metrics.TopClient{{IP: phone.String(), Name: "Phone", Blocked: 3}},
+		TopHosts:   []*metrics.TopHost{{Host: "ads.example.com", Count: 3}},
+		TopDevices: []*metrics.TopDevice{{IP: phone.String(), Name: "Phone", Blocked: 3}},
 	}, nil
 }
 
-// fakeRoster holds one device in memory and records renames.
-type fakeRoster struct{ renamed []string }
+// fakeDevices holds two devices in memory and records the ones forgotten.
+type fakeDevices struct{ forgotten []string }
 
-func (*fakeRoster) List() []clients.Client {
-	return []clients.Client{{IP: phone, Name: "phone.lan", NameSource: clients.SourceReverseDNS, LastSeen: time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC), Blocked: 3, NotDecrypting: true}}
+func (*fakeDevices) GetDevices(context.Context) ([]*models.Device, error) {
+	seen := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
+	earlier := seen.Add(-time.Hour)
+
+	return []*models.Device{{IP: phone, LastSeen: &seen}, {IP: netip.MustParseAddr("192.168.1.21"), LastSeen: &earlier}}, nil
 }
 
-func (f *fakeRoster) Rename(_ context.Context, ip netip.Addr, name string) error {
-	f.renamed = append(f.renamed, ip.String()+" "+name)
+func (f *fakeDevices) Delete(_ context.Context, ip netip.Addr) error {
+	f.forgotten = append(f.forgotten, ip.String())
 
 	return nil
+}
+
+// fakeHostnames gives the phone a hostname and every other device none.
+type fakeHostnames struct{}
+
+func (fakeHostnames) Name(ip netip.Addr) string {
+	if ip == phone {
+		return "phone.lan"
+	}
+
+	return ""
 }
 
 // fakeSubscriptions reports one good and one failing URL and counts the checks asked for; busy makes Update find one already running.
@@ -89,7 +107,7 @@ func (f *fakeSubscriptions) Update(context.Context) bool {
 
 type fixture struct {
 	*Server
-	roster        *fakeRoster
+	devices       *fakeDevices
 	subscriptions *fakeSubscriptions
 	events        *activity.Log
 	root          *x509.Certificate
@@ -108,7 +126,7 @@ func newFixture(t *testing.T, adminPassword string) *fixture {
 	}
 
 	rs.Source = ruleset.SourceSubscription
-	f := &fixture{roster: &fakeRoster{}, subscriptions: &fakeSubscriptions{}, events: activity.New(nil), root: ca.Root()}
+	f := &fixture{devices: &fakeDevices{}, subscriptions: &fakeSubscriptions{}, events: activity.New(nil), root: ca.Root()}
 	f.Server = New(Config{
 		Version:       "1.2.3",
 		StartedAt:     time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC),
@@ -119,7 +137,8 @@ func newFixture(t *testing.T, adminPassword string) *fixture {
 		AdminPassword: adminPassword,
 		Activity:      f.events,
 		Metrics:       fakeMetrics{},
-		Clients:       f.roster,
+		Devices:       f.devices,
+		Hostnames:     fakeHostnames{},
 		Subscriptions: f.subscriptions,
 		Log:           slog.New(slog.DiscardHandler),
 	})
@@ -192,7 +211,7 @@ func TestStatus(t *testing.T) {
 
 func TestAdminSignIn(t *testing.T) {
 	f := newFixture(t, password)
-	admin := []string{"/api/events", "/api/clients", "/api/subscriptions"}
+	admin := []string{"/api/events", "/api/devices", "/api/subscriptions"}
 	for _, path := range admin {
 		if resp := f.request("GET", path, "", nil); resp.StatusCode != http.StatusUnauthorized {
 			t.Errorf("GET %s without signing in = %d, want 401", path, resp.StatusCode)
@@ -208,13 +227,13 @@ func TestAdminSignIn(t *testing.T) {
 		t.Errorf("session cookie = %+v, want HttpOnly and SameSite=Strict", cookie)
 	}
 
-	if resp := f.request("GET", "/api/clients", "", cookie); resp.StatusCode != http.StatusOK {
-		t.Errorf("GET /api/clients signed in = %d, want 200", resp.StatusCode)
+	if resp := f.request("GET", "/api/devices", "", cookie); resp.StatusCode != http.StatusOK {
+		t.Errorf("GET /api/devices signed in = %d, want 200", resp.StatusCode)
 	}
 
 	f.request("DELETE", "/api/session", "", cookie)
-	if resp := f.request("GET", "/api/clients", "", cookie); resp.StatusCode != http.StatusUnauthorized {
-		t.Errorf("GET /api/clients after signing out = %d, want 401", resp.StatusCode)
+	if resp := f.request("GET", "/api/devices", "", cookie); resp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("GET /api/devices after signing out = %d, want 401", resp.StatusCode)
 	}
 }
 
@@ -253,7 +272,7 @@ func TestMetricsHideTopsFromVisitors(t *testing.T) {
 		Totals          struct{ Blocked, Removed int64 }
 		Loaded          struct{ Rules, Hosts, Rulesets int }
 		TopBlockedHosts []struct{ Host string }
-		TopClients      []struct{ IP string }
+		TopDevices      []struct{ IP string }
 	}
 
 	visitor := decode[response](t, f.request("GET", "/api/metrics?range=24h", "", nil))
@@ -261,12 +280,12 @@ func TestMetricsHideTopsFromVisitors(t *testing.T) {
 		t.Errorf("visitor metrics = %+v", visitor)
 	}
 
-	if len(visitor.TopBlockedHosts) != 0 || len(visitor.TopClients) != 0 {
-		t.Errorf("visitor saw top hosts %v and clients %v, want neither", visitor.TopBlockedHosts, visitor.TopClients)
+	if len(visitor.TopBlockedHosts) != 0 || len(visitor.TopDevices) != 0 {
+		t.Errorf("visitor saw top hosts %v and clients %v, want neither", visitor.TopBlockedHosts, visitor.TopDevices)
 	}
 
 	admin := decode[response](t, f.request("GET", "/api/metrics", "", f.signIn(t)))
-	if admin.Range != "7d" || len(admin.TopBlockedHosts) != 1 || len(admin.TopClients) != 1 {
+	if admin.Range != "7d" || len(admin.TopBlockedHosts) != 1 || len(admin.TopDevices) != 1 {
 		t.Errorf("admin metrics = %+v, want the 7d default with tops", admin)
 	}
 
@@ -333,31 +352,32 @@ func TestSubscriptionsAreAdminOnly(t *testing.T) {
 	}
 }
 
-func TestClients(t *testing.T) {
+func TestDevices(t *testing.T) {
 	f := newFixture(t, password)
 	cookie := f.signIn(t)
 	list := decode[[]struct {
-		IP, Name, NameSource string
-		Today                struct{ Blocked, Rewritten int64 }
-		NotDecrypting        bool
-	}](t, f.request("GET", "/api/clients", "", cookie))
+		IP, Hostname string
+		Today        struct{ Blocked, Rewritten int64 }
+	}](t, f.request("GET", "/api/devices", "", cookie))
 
-	if len(list) != 1 || list[0].IP != "192.168.1.20" || list[0].NameSource != "reverse-dns" || list[0].Today.Blocked != 3 || !list[0].NotDecrypting {
-		t.Errorf("clients = %+v", list)
+	if len(list) != 2 || list[0].IP != "192.168.1.20" || list[0].Hostname != "phone.lan" || list[0].Today.Blocked != 3 {
+		t.Errorf("devices = %+v, want them in the order the service gave, the phone with its hostname", list)
 	}
 
-	if resp := f.request("PUT", "/api/clients/192.168.1.20", `{"name":"Phone"}`, cookie); resp.StatusCode != http.StatusNoContent || !slices.Equal(f.roster.renamed, []string{"192.168.1.20 Phone"}) {
-		t.Errorf("rename = %d, renamed %v, want 204 and Phone", resp.StatusCode, f.roster.renamed)
+	if list[1].IP != "192.168.1.21" || list[1].Hostname != "" {
+		t.Errorf("devices[1] = %+v, want a device with no hostname listed too", list[1])
 	}
 
-	for _, bad := range []struct{ path, body string }{{"/api/clients/phone", `{"name":"x"}`}, {"/api/clients/192.168.1.20", `{"name":"` + strings.Repeat("x", 65) + `"}`}, {"/api/clients/192.168.1.20", `nope`}} {
-		if resp := f.request("PUT", bad.path, bad.body, cookie); resp.StatusCode != http.StatusBadRequest {
-			t.Errorf("PUT %s %s = %d, want 400", bad.path, bad.body, resp.StatusCode)
-		}
+	if resp := f.request("DELETE", "/api/devices/192.168.1.20", "", cookie); resp.StatusCode != http.StatusNoContent || !slices.Equal(f.devices.forgotten, []string{"192.168.1.20"}) {
+		t.Errorf("DELETE /api/devices/192.168.1.20 = %d, forgotten %v, want 204 and the phone forgotten", resp.StatusCode, f.devices.forgotten)
 	}
 
-	if resp := f.request("PUT", "/api/clients/192.168.1.20", `{"name":"Phone"}`, nil); resp.StatusCode != http.StatusUnauthorized {
-		t.Errorf("rename without signing in = %d, want 401", resp.StatusCode)
+	if resp := f.request("DELETE", "/api/devices/phone", "", cookie); resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("DELETE /api/devices/phone = %d, want 400", resp.StatusCode)
+	}
+
+	if resp := f.request("DELETE", "/api/devices/192.168.1.20", "", nil); resp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("DELETE /api/devices/192.168.1.20 without signing in = %d, want 401", resp.StatusCode)
 	}
 }
 

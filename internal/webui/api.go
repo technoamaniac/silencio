@@ -12,15 +12,15 @@ import (
 	"time"
 
 	"github.com/technoamaniac/silencio/internal/activity"
-	"github.com/technoamaniac/silencio/internal/clients"
-	"github.com/technoamaniac/silencio/internal/metrics"
+	"github.com/technoamaniac/silencio/internal/fault"
 	"github.com/technoamaniac/silencio/internal/ruleset"
+	"github.com/technoamaniac/silencio/internal/services/devices"
+	"github.com/technoamaniac/silencio/internal/services/metrics"
 	"github.com/technoamaniac/silencio/internal/subscription"
 )
 
 const (
-	heartbeat     = 20 * time.Second
-	maxNameLength = 64
+	heartbeat = 20 * time.Second
 
 	maxHostLength = 253
 )
@@ -81,10 +81,10 @@ func (s *Server) serveEvents(w http.ResponseWriter, req *http.Request) {
 func (s *Server) serveMetrics(w http.ResponseWriter, req *http.Request) {
 	rangeName := req.URL.Query().Get("range")
 	if rangeName == "" {
-		rangeName = "7d"
+		rangeName = string(metrics.Range7d)
 	}
 
-	snap, err := s.cfg.Metrics.Snapshot(req.Context(), rangeName, time.Now())
+	snap, err := s.cfg.Metrics.Snapshot(req.Context(), &metrics.SnapshotInput{Range: metrics.Range(rangeName), Now: time.Now()})
 	if errors.Is(err, metrics.ErrRange) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 
@@ -110,63 +110,80 @@ func (s *Server) serveMetrics(w http.ResponseWriter, req *http.Request) {
 		Rulesets int `json:"rulesets"`
 	}
 	response := struct {
-		Range      string               `json:"range"`
-		Buckets    []metrics.Bucket     `json:"buckets"`
-		Totals     metrics.Counts       `json:"totals"`
-		Loaded     loaded               `json:"loaded"`
-		TopHosts   *[]metrics.TopHost   `json:"topBlockedHosts,omitempty"`
-		TopClients *[]metrics.TopClient `json:"topClients,omitempty"`
+		Range      string                `json:"range"`
+		Buckets    []*metrics.Bucket     `json:"buckets"`
+		Totals     metrics.Counts        `json:"totals"`
+		Loaded     loaded                `json:"loaded"`
+		TopHosts   *[]*metrics.TopHost   `json:"topBlockedHosts,omitempty"`
+		TopDevices *[]*metrics.TopDevice `json:"topDevices,omitempty"`
 	}{
-		Range: snap.Range, Buckets: snap.Buckets, Totals: snap.Totals,
+		Range: string(snap.Range), Buckets: snap.Buckets, Totals: snap.Totals,
 		Loaded: loaded{Rules: rules, Hosts: s.cfg.Rules.HostCount(), Rulesets: len(rulesets)},
 	}
 	if s.sessions.signedIn(req) {
-		hosts, clients := append([]metrics.TopHost{}, snap.TopHosts...), append([]metrics.TopClient{}, snap.TopClients...)
-		response.TopHosts, response.TopClients = &hosts, &clients
+		hosts, clients := append([]*metrics.TopHost{}, snap.TopHosts...), append([]*metrics.TopDevice{}, snap.TopDevices...)
+		response.TopHosts, response.TopDevices = &hosts, &clients
 	}
 
 	writeJSON(w, response)
 }
 
-// serveClients lists the devices seen.
-func (s *Server) serveClients(w http.ResponseWriter, _ *http.Request) {
+// serveDevices lists the devices seen.
+func (s *Server) serveDevices(w http.ResponseWriter, req *http.Request) {
 	type today struct {
 		Blocked   int64 `json:"blocked"`
 		Rewritten int64 `json:"rewritten"`
 	}
-	type client struct {
-		IP         string    `json:"ip"`
-		Name       string    `json:"name"`
-		NameSource string    `json:"nameSource"`
-		LastSeen   time.Time `json:"lastSeen"`
-		Today      today     `json:"today"`
-
-		NotDecrypting bool `json:"notDecrypting"`
+	type device struct {
+		IP       string     `json:"ip"`
+		Hostname string     `json:"hostname"`
+		LastSeen *time.Time `json:"lastSeen"`
+		Today    today      `json:"today"`
 	}
 
-	list := []client{}
-	for _, c := range s.cfg.Clients.List() {
-		list = append(list, client{IP: c.IP.String(), Name: c.Name, NameSource: c.NameSource, LastSeen: c.LastSeen.UTC(), Today: today{c.Blocked, c.Rewritten}, NotDecrypting: c.NotDecrypting})
+	devices, err := s.cfg.Devices.GetDevices(req.Context())
+	if err != nil {
+		s.fail(w, req, err, "could not list the devices")
+
+		return
+	}
+
+	done, err := s.cfg.Metrics.GetDeviceActivity(req.Context())
+	if err != nil {
+		s.fail(w, req, err, "could not list the devices")
+
+		return
+	}
+
+	todays := map[netip.Addr]*metrics.DeviceActivity{}
+	for _, a := range done {
+		todays[a.IP] = a
+	}
+
+	list := []device{}
+	for _, d := range devices {
+		a := todays[d.IP]
+		if a == nil {
+			a = &metrics.DeviceActivity{}
+		}
+
+		list = append(list, device{IP: d.IP.String(), Hostname: s.cfg.Hostnames.Name(d.IP), LastSeen: d.LastSeen, Today: today{a.Blocked, a.Rewritten}})
 	}
 
 	writeJSON(w, list)
 }
 
-// renameClient gives a device the name in the body; an empty name goes back to the guessed one.
-func (s *Server) renameClient(w http.ResponseWriter, req *http.Request) {
+// deleteDevice forgets a device until it is seen again.
+func (s *Server) deleteDevice(w http.ResponseWriter, req *http.Request) {
 	ip, err := netip.ParseAddr(req.PathValue("ip"))
-	var body struct {
-		Name string `json:"name"`
-	}
-	if err != nil || json.NewDecoder(http.MaxBytesReader(w, req.Body, maxBodyBytes)).Decode(&body) != nil || len(strings.TrimSpace(body.Name)) > maxNameLength {
-		http.Error(w, "an IP address in the path and a name of at most 64 characters in the body are required", http.StatusBadRequest)
+	if err != nil {
+		http.Error(w, "an IP address in the path is required", http.StatusBadRequest)
 
 		return
 	}
 
-	if err := s.cfg.Clients.Rename(req.Context(), ip, body.Name); err != nil {
-		s.cfg.Log.Warn("could not rename device", "client", ip, "err", err)
-		http.Error(w, "could not save the name", http.StatusInternalServerError)
+	if err := s.cfg.Devices.Delete(req.Context(), ip); err != nil {
+		s.fail(w, req, err, "could not forget the device")
 
 		return
 	}
@@ -267,9 +284,26 @@ func (s *Server) updateSubscriptions(w http.ResponseWriter, req *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// fail answers with the status for err's kind; an error that is silencio's own fault is logged and what names the failure to the client.
+func (s *Server) fail(w http.ResponseWriter, req *http.Request, err error, what string) {
+	switch fault.KindOf(err) {
+	case fault.Unauthorized:
+		http.Error(w, err.Error(), http.StatusUnauthorized)
+	case fault.Invalid:
+		http.Error(w, err.Error(), http.StatusBadRequest)
+	case fault.NotFound:
+		http.Error(w, err.Error(), http.StatusNotFound)
+	case fault.Conflict:
+		http.Error(w, err.Error(), http.StatusConflict)
+	default:
+		s.cfg.Log.Warn(what, "path", req.URL.Path, "err", err)
+		http.Error(w, what, http.StatusInternalServerError)
+	}
+}
+
 var (
 	_ Stream        = (*activity.Log)(nil)
-	_ Roster        = (*clients.Registry)(nil)
-	_ Metrics       = (*metrics.Recorder)(nil)
+	_ Devices       = devices.Service(nil)
+	_ Metrics       = metrics.Service(nil)
 	_ Subscriptions = (*subscription.Subscriber)(nil)
 )

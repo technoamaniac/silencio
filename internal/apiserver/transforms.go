@@ -1,4 +1,4 @@
-package main
+package apiserver
 
 import (
 	"github.com/technoamaniac/silencio/internal/transform"

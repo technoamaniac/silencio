@@ -105,7 +105,7 @@ Settings are `SILENCIO_*` variables, read from the environment or a `.env` file.
 
 - **Local devices only:** by default silencio serves only private, link-local and loopback addresses, plus the IPv6 /64 of `SILENCIO_IPV6`. A port opened to the internet by mistake serves no one there. `SILENCIO_ALLOWED_CLIENTS` replaces this list.
 - **No reaching into your network:** silencio never connects to local addresses on a device's behalf.
-- **No history:** only counts and device names are stored, in `silencio.db`. The live feed stays in memory.
+- **No history:** only counts and when each device was last seen are stored, in `silencio.db`. The live feed stays in memory.
 - **Root key:** `data/ca-key.pem` can decrypt traffic for every device that trusts it. Keep it private.
 
 ## Docker

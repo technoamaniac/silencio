@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/netip"
 	"slices"
@@ -45,20 +46,32 @@ type cachedAddrs struct {
 	expires time.Time
 }
 
+// NeverDial returns the addresses silencio must not connect to: local and private ranges, unspecified addresses and its own, which may include invalid ones to skip.
+func NeverDial(own ...netip.Addr) iprange.Set {
+	set := append(iprange.Local(), netip.MustParsePrefix("0.0.0.0/8"), netip.MustParsePrefix("::/128"))
+	for _, addr := range own {
+		if addr.IsValid() {
+			set = append(set, netip.PrefixFrom(addr, addr.BitLen()))
+		}
+	}
+
+	return set
+}
+
 // New returns a Resolver that asks cfg.Servers.
 func New(cfg Config) (*Resolver, error) {
 	if len(cfg.Servers) == 0 {
 		return nil, errors.New("at least one upstream DNS server is required")
 	}
 
-	r := &Resolver{cfg: cfg, dialer: &net.Dialer{Timeout: dialTimeout}, now: time.Now, cache: map[string]cachedAddrs{}}
-	r.lookup = &net.Resolver{
+	dialer := &net.Dialer{Timeout: dialTimeout}
+	lookup := &net.Resolver{
 		PreferGo: true,
 		// TCP lets a refused or unreachable server fail at dial time, so the next one is tried; Go frames queries for streams on any non-packet connection.
 		Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			var errs []error
 			for _, server := range cfg.Servers {
-				conn, err := r.dialer.DialContext(ctx, "tcp", server.String())
+				conn, err := dialer.DialContext(ctx, "tcp", server.String())
 				if err == nil {
 					return conn, nil
 				}
@@ -70,7 +83,24 @@ func New(cfg Config) (*Resolver, error) {
 		},
 	}
 
-	return r, nil
+	return &Resolver{cfg: cfg, lookup: lookup, dialer: dialer, now: time.Now, cache: map[string]cachedAddrs{}}, nil
+}
+
+// Check looks up host, an intercepted one, and warns if the upstream isn't answering or sends the host back to silencio.
+func (r *Resolver) Check(ctx context.Context, host string, log *slog.Logger) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	addrs, err := r.LookupHost(ctx, host)
+	var notFound *net.DNSError
+	switch {
+	case errors.As(err, &notFound) && notFound.IsNotFound:
+	case err != nil:
+		log.Warn("upstream DNS isn't answering; set SILENCIO_UPSTREAM_DNS to your network's DNS server", "upstream", r.cfg.Servers, "err", err)
+	case slices.ContainsFunc(addrs, r.cfg.NeverDial.Contains):
+		log.Warn("upstream DNS answers an intercepted host with silencio's own address, a local address or a sinkhole; stop forwarding these hosts to silencio on your network resolver",
+			"upstream", r.cfg.Servers, "host", host, "answer", addrs)
+	}
 }
 
 // DialContext resolves address's host and connects to its addresses in turn, IPv4 first.

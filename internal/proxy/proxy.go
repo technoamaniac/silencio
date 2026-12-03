@@ -95,15 +95,7 @@ func New(cfg Config) *Proxy {
 		}
 	}
 
-	p := &Proxy{
-		cfg: cfg,
-		tlsConfig: &tls.Config{
-			GetCertificate: cfg.Certificates.GetCertificate,
-			NextProtos:     []string{"h2", "http/1.1"},
-			MinVersion:     tls.VersionTLS12,
-		},
-	}
-	p.upstream = &httputil.ReverseProxy{
+	upstream := &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			// Real servers are always reached on 443, whatever port the client used to reach silencio.
 			host := hostWithoutPort(pr.In.Host)
@@ -147,7 +139,15 @@ func New(cfg Config) *Proxy {
 		ErrorLog: slog.NewLogLogger(cfg.Log.Handler(), slog.LevelDebug),
 	}
 
-	return p
+	return &Proxy{
+		cfg: cfg,
+		tlsConfig: &tls.Config{
+			GetCertificate: cfg.Certificates.GetCertificate,
+			NextProtos:     []string{"h2", "http/1.1"},
+			MinVersion:     tls.VersionTLS12,
+		},
+		upstream: upstream,
+	}
 }
 
 // Serve accepts connections from ln until ctx is cancelled, then stops accepting and waits for open connections to finish.

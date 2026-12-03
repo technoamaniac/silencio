@@ -1,4 +1,5 @@
-package main
+// Package apiserver builds every component from the settings and runs them together, and is the only place that knows their concrete types.
+package apiserver
 
 import (
 	"bytes"
@@ -9,27 +10,26 @@ import (
 	"io"
 	"log/slog"
 	"net"
-	"net/netip"
 	"os"
 	"os/signal"
 	"path/filepath"
-	"slices"
 	"syscall"
 	"time"
 
 	"github.com/technoamaniac/silencio/internal/activity"
+	"github.com/technoamaniac/silencio/internal/apiserver/config"
 	"github.com/technoamaniac/silencio/internal/capture"
 	"github.com/technoamaniac/silencio/internal/certauthority"
-	"github.com/technoamaniac/silencio/internal/clients"
-	"github.com/technoamaniac/silencio/internal/config"
+	"github.com/technoamaniac/silencio/internal/core/recorder"
+	"github.com/technoamaniac/silencio/internal/core/roster"
 	"github.com/technoamaniac/silencio/internal/db"
 	"github.com/technoamaniac/silencio/internal/dnsserver"
-	"github.com/technoamaniac/silencio/internal/iprange"
-	"github.com/technoamaniac/silencio/internal/metrics"
 	"github.com/technoamaniac/silencio/internal/proxy"
 	"github.com/technoamaniac/silencio/internal/resolver"
 	"github.com/technoamaniac/silencio/internal/rulebook"
 	"github.com/technoamaniac/silencio/internal/ruleset"
+	"github.com/technoamaniac/silencio/internal/services/devices"
+	"github.com/technoamaniac/silencio/internal/services/metrics"
 	"github.com/technoamaniac/silencio/internal/subscription"
 	"github.com/technoamaniac/silencio/internal/webui"
 )
@@ -37,13 +37,38 @@ import (
 // checkHost is a name under the private-use .internal domain that only silencio's DNS answers, so the setup page can test a device without touching any real or ad-like host.
 const checkHost = "check.silencio.internal"
 
-// serve builds every component from cfg and runs the listeners until ctx is cancelled or one of them fails.
-func serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
+// Server is every component built and ready to run; Run serves until its context ends.
+type Server struct {
+	cfg       config.Config
+	log       *slog.Logger
+	version   string
+	startedAt time.Time
+
+	book          *rulebook.Rulebook
+	subscriptions *subscription.Subscriber
+	database      *db.Client
+	deviceService devices.Service
+	roster        *roster.Roster
+	recorder      *recorder.Recorder
+	metricService metrics.Service
+	events        *activity.Log
+	ca            *certauthority.Authority
+	dialer        *resolver.Resolver
+	capturer      proxy.Capturer
+	sock          sockets
+}
+
+// New builds every component from cfg and opens the listening sockets; the caller must call Run, which closes the database when it returns.
+func New(ctx context.Context, cfg config.Config, log *slog.Logger, version string) (_ *Server, err error) {
+	if err := withDefaults(&cfg, "/etc/resolv.conf"); err != nil {
+		return nil, err
+	}
+
 	startedAt := time.Now()
 	loader := ruleset.NewLoader(builtinTransforms())
 	subscriptionDir := filepath.Join(cfg.DataDir, "subscriptions")
+	var book *rulebook.Rulebook // Set below, after the subscriber, whose changes reload it.
 	// The subscriber comes first: it removes copies of subscriptions no longer configured, which the rulebook would otherwise still load.
-	var book *rulebook.Rulebook
 	subscriptions, err := subscription.New(subscription.Config{
 		URLs: cfg.Subscriptions, Dir: subscriptionDir, Interval: cfg.SubscriptionInterval, Log: log,
 		Validate: func(body []byte) error {
@@ -54,74 +79,57 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		OnChange: func() { reload(book, log) },
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	book, err = rulebook.New(loader, log, rulebook.Dir{Path: cfg.RulesetDir, Source: ruleset.SourceFile}, rulebook.Dir{Path: subscriptionDir, Source: ruleset.SourceSubscription})
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	if len(book.Rulesets()) == 0 && len(cfg.Subscriptions) == 0 {
-		return fmt.Errorf("no rulesets (*.txt) in %s and no SILENCIO_SUBSCRIPTIONS", cfg.RulesetDir)
+		return nil, fmt.Errorf("no rulesets (*.txt) in %s and no SILENCIO_SUBSCRIPTIONS", cfg.RulesetDir)
 	}
 
 	zones := book.Hosts()
 
 	ca, err := certauthority.LoadOrCreate(cfg.DataDir)
 	if err != nil {
-		return fmt.Errorf("loading root certificate: %w", err)
+		return nil, fmt.Errorf("loading root certificate: %w", err)
 	}
 
-	conn, err := db.Open(ctx, filepath.Join(cfg.DataDir, "silencio.db"))
+	database, err := db.New(ctx, filepath.Join(cfg.DataDir, "silencio.db"))
 	if err != nil {
-		return err
+		return nil, err
 	}
 
-	defer conn.Close()
+	defer func() {
+		if err != nil {
+			database.Close()
+		}
+	}()
 
-	devices, err := clients.New(ctx, clients.Config{DB: conn})
-	if err != nil {
-		return fmt.Errorf("loading device names: %w", err)
-	}
-
-	counts := metrics.New(metrics.Config{DB: conn, Log: log})
-	events := activity.New(devices, devices, counts)
+	deviceRoster := roster.New(database, log)
+	counts := recorder.New(database, log)
+	deviceService := devices.New(database)
+	metricService := metrics.New(database, counts, deviceRoster)
+	events := activity.New(deviceRoster, deviceRoster, counts)
 
 	// Intercepted hosts are public servers, so local and private addresses are refused too: no request can make silencio reach into the network it serves.
-	neverDial := append(iprange.Local(), netip.MustParsePrefix("0.0.0.0/8"), netip.MustParsePrefix("::/128"), netip.PrefixFrom(cfg.IPv4, cfg.IPv4.BitLen()))
-	if cfg.IPv6.IsValid() {
-		neverDial = append(neverDial, netip.PrefixFrom(cfg.IPv6, cfg.IPv6.BitLen()))
-	}
-
-	realAddresses, err := resolver.New(resolver.Config{Servers: cfg.UpstreamDNS, NeverDial: neverDial})
+	dialer, err := resolver.New(resolver.Config{Servers: cfg.UpstreamDNS, NeverDial: resolver.NeverDial(cfg.IPv4, cfg.IPv6)})
 	if err != nil {
-		return err
+		return nil, err
 	}
 
-	// Looking up an intercepted host at startup catches an unreachable upstream, or one that still forwards that host to silencio.
 	if len(zones) > 0 {
-		checkCtx, cancelCheck := context.WithTimeout(ctx, 5*time.Second)
-		addrs, err := realAddresses.LookupHost(checkCtx, zones[0])
-		cancelCheck()
-
-		looped := slices.ContainsFunc(addrs, neverDial.Contains)
-		var notFound *net.DNSError
-		switch {
-		case errors.As(err, &notFound) && notFound.IsNotFound:
-		case err != nil:
-			log.Warn("upstream DNS isn't answering; set SILENCIO_UPSTREAM_DNS to your network's DNS server", "upstream", cfg.UpstreamDNS, "err", err)
-		case looped:
-			log.Warn("upstream DNS answers an intercepted host with silencio's own address, a local address or a sinkhole; stop forwarding these hosts to silencio on your network resolver",
-				"upstream", cfg.UpstreamDNS, "host", zones[0], "answer", addrs)
-		}
+		dialer.Check(ctx, zones[0], log)
 	}
 
 	var capturer proxy.Capturer
 	if cfg.CaptureDir != "" {
 		recorder, err := capture.New(cfg.CaptureDir, log)
 		if err != nil {
-			return err
+			return nil, err
 		}
 
 		capturer = recorder
@@ -130,18 +138,29 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 
 	webCert, err := webui.LoadCertificate(cfg.DataDir, cfg.IPv4, cfg.WebHosts, cfg.WebCert, cfg.WebKey)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	sock, err := listen(cfg, webCert)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	log.Info("silencio started",
 		"version", version, "env_file", cfg.EnvFile, "https", sock.proxy.Addr(), "dns", sock.dnsUDP.LocalAddr(), "web", sock.web.Addr(), "answer", cfg.IPv4, "upstream", cfg.UpstreamDNS,
 		"rulesets", len(book.Rulesets()), "subscriptions", len(cfg.Subscriptions), "hosts", len(zones), "admin", cfg.AdminPassword != "")
 
+	return &Server{
+		cfg: cfg, log: log, version: version, startedAt: startedAt,
+		book: book, subscriptions: subscriptions, database: database, roster: deviceRoster, recorder: counts, deviceService: deviceService, metricService: metricService, events: events, ca: ca, dialer: dialer, capturer: capturer, sock: sock,
+	}, nil
+}
+
+// Run serves until ctx is cancelled or one component fails, then closes the database.
+func (s *Server) Run(ctx context.Context) error {
+	defer s.database.Close()
+
+	cfg, log := s.cfg, s.log
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
@@ -149,38 +168,39 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		func() error {
 			return proxy.New(proxy.Config{
 				CheckHost:      checkHost,
-				Engine:         book,
-				Certificates:   ca,
-				Domains:        book,
-				Recorder:       events,
-				Capturer:       capturer,
-				Dialer:         realAddresses,
+				Engine:         s.book,
+				Certificates:   s.ca,
+				Domains:        s.book,
+				Recorder:       s.events,
+				Capturer:       s.capturer,
+				Dialer:         s.dialer,
 				AllowedClients: cfg.AllowedClients,
 				Proxies:        cfg.HTTPSProxies,
 				Log:            log,
-			}).Serve(ctx, sock.proxy)
+			}).Serve(ctx, s.sock.proxy)
 		},
 		func() error {
-			return dnsserver.New(dnsserver.Config{Domains: withHost{book, checkHost}, IPv4: cfg.IPv4, IPv6: cfg.IPv6, Upstream: cfg.UpstreamDNS, Recorder: events, Resolver: realAddresses, AllowedClients: cfg.AllowedClients, Log: log}).Serve(ctx, sock.dnsUDP, sock.dnsTCP)
+			return dnsserver.New(dnsserver.Config{Domains: withHost{s.book, checkHost}, IPv4: cfg.IPv4, IPv6: cfg.IPv6, Upstream: cfg.UpstreamDNS, Recorder: s.events, Resolver: s.dialer, AllowedClients: cfg.AllowedClients, Log: log}).Serve(ctx, s.sock.dnsUDP, s.sock.dnsTCP)
 		},
 		func() error {
 			return webui.New(webui.Config{
-				Version:        version,
-				StartedAt:      startedAt,
+				Version:        s.version,
+				StartedAt:      s.startedAt,
 				IP:             cfg.IPv4,
-				Root:           ca.Root(),
+				Root:           s.ca.Root(),
 				CheckHost:      checkHost,
 				Names:          cfg.WebHosts,
 				Proxies:        cfg.WebProxies,
 				AllowedClients: cfg.AllowedClients,
-				Rules:          book,
+				Rules:          s.book,
 				AdminPassword:  cfg.AdminPassword,
-				Activity:       events,
-				Metrics:        counts,
-				Clients:        devices,
-				Subscriptions:  subscriptions,
+				Activity:       s.events,
+				Metrics:        s.metricService,
+				Devices:        s.deviceService,
+				Hostnames:      s.roster,
+				Subscriptions:  s.subscriptions,
 				Log:            log,
-			}).Serve(ctx, sock.web)
+			}).Serve(ctx, s.sock.web)
 		},
 		func() error {
 			hangups := make(chan os.Signal, 1)
@@ -190,24 +210,24 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 			for {
 				select {
 				case <-hangups:
-					reload(book, log)
+					reload(s.book, s.log)
 				case <-ctx.Done():
 					return nil
 				}
 			}
 		},
 		func() error {
-			subscriptions.Run(ctx)
+			s.subscriptions.Run(ctx)
 
 			return nil
 		},
 		func() error {
-			devices.Run(ctx)
+			s.roster.Run(ctx)
 
 			return nil
 		},
 		func() error {
-			counts.Run(ctx)
+			s.recorder.Run(ctx)
 
 			return nil
 		},
@@ -219,7 +239,7 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	}
 
 	// The first service to stop takes the others down with it.
-	err = <-errs
+	err := <-errs
 	cancel()
 	for range len(services) - 1 {
 		err = errors.Join(err, <-errs)

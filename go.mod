@@ -3,6 +3,8 @@ module github.com/technoamaniac/silencio
 go 1.27
 
 require (
+	github.com/caarlos0/env/v11 v11.4.2
+	github.com/doug-martin/goqu/v9 v9.27.0
 	github.com/miekg/dns v1.1.73
 	golang.org/x/net v0.62.0
 	modernc.org/sqlite v1.64.0

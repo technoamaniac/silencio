@@ -50,3 +50,14 @@ func TestLocal(t *testing.T) {
 		}
 	}
 }
+
+func TestSetUnmarshalText(t *testing.T) {
+	var s Set
+	if err := s.UnmarshalText([]byte("10.0.0.0/8, 192.0.2.1")); err != nil || len(s) != 2 || !s.Contains(netip.MustParseAddr("10.1.2.3")) {
+		t.Errorf("UnmarshalText(valid) = %v, %v, want two ranges", s, err)
+	}
+
+	if err := s.UnmarshalText([]byte("example.com")); err == nil {
+		t.Error("UnmarshalText(name) succeeded, want an error")
+	}
+}

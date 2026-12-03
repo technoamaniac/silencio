@@ -149,3 +149,49 @@ func TestDialContext(t *testing.T) {
 		})
 	}
 }
+
+func TestNeverDial(t *testing.T) {
+	set := NeverDial(netip.MustParseAddr("203.0.113.5"), netip.Addr{})
+	for addr, want := range map[string]bool{"203.0.113.5": true, "192.168.1.1": true, "127.0.0.1": true, "0.0.0.0": true, "::": true, "203.0.113.6": false, "8.8.8.8": false} {
+		if got := set.Contains(netip.MustParseAddr(addr)); got != want {
+			t.Errorf("NeverDial().Contains(%s) = %v, want %v", addr, got, want)
+		}
+	}
+}
+
+func TestCheck(t *testing.T) {
+	tests := []struct {
+		name      string
+		neverDial string
+		stop      bool
+		wantLog   string
+	}{
+		{name: "healthy upstream is silent"},
+		{name: "upstream answering with a never-dial address", neverDial: "192.0.2.0/24", wantLog: "silencio's own address"},
+		{name: "upstream not answering", stop: true, wantLog: "isn't answering"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server, stop := startUpstream(t)
+			cfg := Config{Servers: []netip.AddrPort{server}}
+			if tt.neverDial != "" {
+				cfg.NeverDial = []netip.Prefix{netip.MustParsePrefix(tt.neverDial)}
+			}
+
+			r, err := New(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if tt.stop {
+				stop()
+			}
+
+			var out strings.Builder
+			r.Check(t.Context(), "example.com", slog.New(slog.NewTextHandler(&out, nil)))
+			if tt.wantLog == "" && out.Len() > 0 || !strings.Contains(out.String(), tt.wantLog) {
+				t.Errorf("Check() logged %q, want %q", out.String(), tt.wantLog)
+			}
+		})
+	}
+}

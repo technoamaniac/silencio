@@ -12,7 +12,6 @@ const paths = {
   ok: "M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18M8 12.5l3 3 5-6",
   close: "M6 6l12 12M18 6L6 18",
   chevron: "M6 9l6 6 6-6",
-  edit: "M4 20h4L19 9l-4-4L4 16zM13 7l4 4",
   copy: "M9 9h11v11H9zM5 15V6a2 2 0 0 1 2-2h8",
   reload: "M20 12a8 8 0 1 1-2.5-5.8M20 4v5h-5",
   pause: "M9 5v14M15 5v14",

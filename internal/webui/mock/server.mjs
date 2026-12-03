@@ -39,10 +39,10 @@ const scenarios = {
       sub("gone-5e6f7a8b", "https://cdn.example.org/gone.txt", { lastChanged: undefined, bytes: 0, error: "server answered 404 Not Found" }),
     ],
     clients: [
-      ["10.0.0.31", "Living room TV", "user", 664, 12],
-      ["10.0.0.23", "Phone", "user", 281, 48],
-      ["10.0.0.44", "Kitchen tablet", "user", 180, 22],
-      ["10.0.0.52", "", "none", 0, 0],
+      ["10.0.0.31", "living-room-tv.lan", 664, 12],
+      ["10.0.0.23", "phone.lan", 281, 48],
+      ["10.0.0.44", "kitchen-tablet.lan", 180, 22],
+      ["10.0.0.52", "", 0, 0],
     ],
   }),
   empty: () => ({ rulesets: [], subscriptions: [], clients: [] }),
@@ -52,7 +52,7 @@ const scenarios = {
       ...Array.from({ length: 24 }, (_, i) => ({ name: `Community list ${i + 1}`, key: `list-${i}-1a2b3c4d`, source: "subscription", rules: 100 + i * 37, hosts: manyHosts(`list${i}`, 5), hostCount: 100 + i * 37, skipped: i % 5 === 0 ? [{ line: 3, text: "example.com#@#.x", reason: "element hiding exceptions are not supported" }] : [] })),
     ],
     subscriptions: Array.from({ length: 24 }, (_, i) => sub(`list-${i}-1a2b3c4d`, `https://lists.example.com/community/${"deeply/nested/".repeat(i % 4)}list-${i + 1}.txt?token=${"x".repeat(40)}`, i % 6 === 0 ? { error: "Get \"https://lists.example.com/community\": context deadline exceeded" } : {})),
-    clients: Array.from({ length: 30 }, (_, i) => [`10.0.1.${i + 10}`, i % 3 ? `Device ${i + 1} with a rather long friendly name that goes on` : "", i % 3 ? "user" : "none", i * 211, i * 17]),
+    clients: Array.from({ length: 30 }, (_, i) => [`10.0.1.${i + 10}`, i % 3 ? `device-${i + 1}-with-a-rather-long-hostname-that-goes-on.example.lan` : "", i * 211, i * 17]),
   }),
   failing: () => {
     const d = scenarios.default();
@@ -69,7 +69,7 @@ function seedScenario(name) {
   const data = scenarios[scenario]();
   rulesets = data.rulesets;
   subscriptions = data.subscriptions;
-  clients = data.clients.map(([ip, clientName, nameSource, blocked, rewritten], i) => ({ ip, name: clientName, nameSource, lastSeen: new Date(now - (i + 1) * 20e3).toISOString(), today: { blocked, rewritten }, notDecrypting: ip === "10.0.0.52" }));
+  clients = data.clients.map(([ip, hostname, blocked, rewritten], i) => ({ ip, hostname, lastSeen: new Date(now - (i + 1) * 20e3).toISOString(), today: { blocked, rewritten } }));
 }
 seedScenario("default");
 
@@ -95,7 +95,7 @@ function metrics(range) {
     range, buckets, totals, loaded: { rules: rulesets.reduce((sum, r) => sum + r.rules, 0), hosts: rulesets.reduce((sum, r) => sum + (r.hostCount ?? r.hosts.length), 0), rulesets: rulesets.length },
     ...(admin && {
       topBlockedHosts: share([["example.com", "", 0.46], ["ads.example.com", "", 0.21], ["telemetry.example.net", "", 0.12], ["api.example.com", "", 0.05]]).map(([host, , count]) => ({ host, count })),
-      topClients: share([["10.0.0.31", "Living room TV", 0.52], ["10.0.0.23", "Phone", 0.22], ["10.0.0.44", "Kitchen tablet", 0.14]]).map(([ip, name, blocked]) => ({ ip, name, blocked })),
+      topDevices: share([["10.0.0.31", "Living room TV", 0.52], ["10.0.0.23", "Phone", 0.22], ["10.0.0.44", "Kitchen tablet", 0.14]]).map(([ip, name, blocked]) => ({ ip, name, blocked })),
     }),
   };
 }
@@ -105,10 +105,10 @@ const paths = ["/ads/slot/home-row", "/v1/feed", "/telemetry/batch", "/beacon/v3
 let id = 0;
 
 function fakeEvent() {
-  const { ip, name } = clients.length ? clients[id % clients.length] : { ip: "10.0.0.9", name: "" };
+  const { ip, hostname } = clients.length ? clients[id % clients.length] : { ip: "10.0.0.9", hostname: "" };
   const dns = rnd() < 0.35;
   const action = dns ? ["intercepted", "forwarded", "forwarded", "failed"][id % 4] : actions[Math.floor(rnd() * actions.length)];
-  const event = { id: ++id, time: new Date().toISOString(), kind: dns ? "dns" : "http", client: { ip, name }, host: ["example.com", "api.example.com", "ads.example.com"][id % 3], action, durationMs: Math.round(rnd() * 80) };
+  const event = { id: ++id, time: new Date().toISOString(), kind: dns ? "dns" : "http", client: { ip, name: hostname }, host: ["example.com", "api.example.com", "ads.example.com"][id % 3], action, durationMs: Math.round(rnd() * 80) };
   if (dns) event.qtype = id % 5 === 0 ? "AAAA" : "A";
   else {
     Object.assign(event, { method: id % 4 === 0 ? "POST" : "GET", path: paths[id % paths.length] });
@@ -150,7 +150,12 @@ createServer(async (req, res) => {
   else if (url.pathname === "/ca.crt") res.writeHead(200, { "Content-Type": "application/x-x509-ca-cert" }).end("not a real certificate");
   else if (url.pathname.startsWith("/api/")) {
     if (!admin) return json(res, { error: "sign in" }, 401);
-    if (url.pathname === "/api/clients" && req.method === "GET") return json(res, clients);
+    if (url.pathname === "/api/devices" && req.method === "GET") return json(res, clients);
+    if (url.pathname.startsWith("/api/devices/") && req.method === "DELETE") {
+      clients = clients.filter((one) => one.ip !== decodeURIComponent(url.pathname.slice("/api/devices/".length)));
+
+      return res.writeHead(204).end();
+    }
     if (url.pathname === "/api/subscriptions" && req.method === "GET") return json(res, subscriptions);
     if (url.pathname === "/api/subscriptions/update" && req.method === "POST") {
       if (checking) return res.writeHead(202).end();
