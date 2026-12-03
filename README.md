@@ -9,6 +9,32 @@ A TLS content filter. silencio intercepts HTTPS for the domains you choose, decr
 
 > Status: early development. The proxy, DNS server and web UI work; packaging is still to come.
 
+## How it differs from DNS ad blockers
+
+A DNS ad blocker answers lookups for ad domains with nothing, so devices never connect to them. It's cheap and covers every app, but a lookup names only a host, so it blocks a whole host or nothing:
+
+- An ad served by the same host as the content, inside an API response or a feed, can't be blocked without breaking the app.
+- One endpoint, such as telemetry on an API host the app needs, can't be blocked alone.
+- A response can't be changed.
+
+silencio uses DNS only to steer the hosts in its rulesets to itself, then decrypts that traffic and nothing else. It blocks single requests by URL and method and removes ad items from JSON and protobuf responses. In exchange, devices must trust its root certificate, apps that pin certificates can't be filtered (see [Limits](#limits)), and rulesets need updating when apps change.
+
+|                 | DNS ad blocker        | silencio                                         |
+| --------------- | --------------------- | ------------------------------------------------ |
+| Blocks          | whole host names      | single requests, by URL and method               |
+| Edits responses | no                    | yes: JSON and protobuf                           |
+| Sees            | the names looked up   | decrypted HTTPS, for ruleset hosts only          |
+| Device setup    | DNS server            | DNS server and root certificate                  |
+| Rules           | lists of domain names | Adblock Plus–style filter lists, with body edits |
+
+### Using both
+
+The two work well together: the blocker drops whole ad domains, and silencio handles the hosts it can't block. Chain them so every lookup passes through both:
+
+- **silencio first (simplest):** point devices at silencio and set `SILENCIO_UPSTREAM_DNS` to the blocker. silencio answers for its ruleset hosts and sends every other lookup to the blocker, caching the answers. The blocker then sees every lookup as coming from silencio, so it shows one device.
+- **Blocker first:** keep devices on the blocker, have it forward to silencio, and set `SILENCIO_UPSTREAM_DNS` to the resolver the blocker used before, never the blocker itself, or lookups go round in a loop. silencio then sees the blocker as its only device, so its device list and `SILENCIO_ALLOWED_CLIENTS` see the blocker's address.
+- **Allow in the blocker every host silencio rewrites.** A blocked host never reaches silencio, or silencio is given the blocker's empty address for the real server and the request fails instead of being rewritten.
+
 ## Quick start
 
 1. Copy [examples/silencio.env](examples/silencio.env) to `.env` and edit it.
@@ -92,6 +118,15 @@ The web UI works behind an ordinary HTTPS reverse proxy. Set `SILENCIO_WEB_HOSTS
 - **Availability:** a device pointed at silencio can't look up any name while silencio is down.
 
 ## Development
+
+silencio is built slowly and on purpose, so that it stays small and easy to trust:
+
+- **Sites live in rulesets, not code.** The code knows no site; when one changes its format, a ruleset changes and no release is needed.
+- **Research first, and cite it.** Each design follows how the Go standard library or established servers solve the same problem, and the commit says which. Decisions are recorded in [CLAUDE.md](CLAUDE.md).
+- **Standard library first.** Three modules, each confined to one package and justified there.
+- **Fail open at runtime, loud at startup.** A failed rewrite forwards the original response; a misused rule stops the load.
+- **Small, finished changes.** Each commit does one thing, with its tests and docs. Tests are table-driven with synthetic data, never captured traffic, and a change meant to be faster shows benchmarks before and after.
+- **Pinned and verifiable.** Dependencies and CI actions are pinned, and releases carry build provenance.
 
 ```sh
 make test   # go test -race ./...
