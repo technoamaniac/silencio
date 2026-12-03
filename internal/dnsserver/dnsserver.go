@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/miekg/dns"
@@ -21,6 +22,8 @@ const (
 	// answerTTL is short so that clients notice soon when silencio stops intercepting a host.
 	answerTTL      = 60
 	forwardTimeout = 2 * time.Second
+	// hedgeDelay is how long an upstream has to answer before the next is asked too, as RFC 8305 waits before racing another address.
+	hedgeDelay = 250 * time.Millisecond
 )
 
 // Domains reports whether silencio intercepts a host.
@@ -49,6 +52,7 @@ type Server struct {
 	cfg       Config
 	cache     cache
 	refreshes sync.WaitGroup // Background refreshes of cached answers, waited for when Serve returns.
+	preferred atomic.Int64   // The upstream that answered last, in cfg.Upstream, which is asked first.
 }
 
 // New returns a Server for cfg.
@@ -196,7 +200,7 @@ func (s *Server) lookup(ctx context.Context, query *dns.Msg, overTCP bool) *dns.
 	return new(dns.Msg).SetRcode(query, dns.RcodeServerFailure)
 }
 
-// forward asks each upstream in turn over the client's transport.
+// forward asks the upstream that answered last and, each time an attempt fails or hedgeDelay passes without a reply, the next one too, so a dead upstream or a lost packet costs a fraction of a second, as hedged requests do in "The Tail at Scale".
 func (s *Server) forward(ctx context.Context, query *dns.Msg, overTCP bool) (*dns.Msg, error) {
 	// A large receive buffer accepts upstreams that overflow the client's size, since the reply is truncated for the client anyway.
 	client := &dns.Client{Net: "udp", UDPSize: dns.DefaultMsgSize, Timeout: forwardTimeout}
@@ -204,14 +208,69 @@ func (s *Server) forward(ctx context.Context, query *dns.Msg, overTCP bool) (*dn
 		client.Net = "tcp"
 	}
 
-	var errs []error
-	for _, server := range s.cfg.Upstream {
-		reply, _, err := client.ExchangeContext(ctx, query, server.String())
-		if err == nil {
-			return reply, nil
-		}
+	type result struct {
+		reply    *dns.Msg
+		upstream int
+		err      error
+	}
 
-		errs = append(errs, err)
+	var attempts sync.WaitGroup
+	defer attempts.Wait()
+
+	ctx, cancel := context.WithTimeout(ctx, forwardTimeout)
+	defer cancel()
+
+	// Every attempt gets its own socket, so each query leaves from a new random port (RFC 5452); a single upstream is asked twice, as a stub resolver resends over UDP.
+	upstreams, first := s.cfg.Upstream, int(s.preferred.Load())
+	maxAttempts := max(len(upstreams), 2)
+	results := make(chan result, maxAttempts)
+	hedge := time.NewTimer(hedgeDelay)
+	defer hedge.Stop()
+
+	started, pending := 0, 0
+	attempt := func() {
+		i := (first + started) % len(upstreams)
+		started++
+		pending++
+		hedge.Reset(hedgeDelay)
+		attempts.Go(func() {
+			conn, err := client.DialContext(ctx, upstreams[i].String())
+			if err != nil {
+				results <- result{upstream: i, err: err}
+
+				return
+			}
+
+			// miekg/dns honours only the context's deadline, so closing the socket is what stops an attempt that lost the race.
+			stop := context.AfterFunc(ctx, func() { conn.Close() })
+			reply, _, err := client.ExchangeWithConnContext(ctx, query.Copy(), conn)
+			stop()
+			conn.Close()
+			results <- result{reply: reply, upstream: i, err: err}
+		})
+	}
+
+	attempt()
+	var errs []error
+	for pending > 0 {
+		select {
+		case r := <-results:
+			pending--
+			if r.err == nil {
+				s.preferred.Store(int64(r.upstream))
+
+				return r.reply, nil
+			}
+
+			errs = append(errs, r.err)
+			if started < maxAttempts && ctx.Err() == nil {
+				attempt()
+			}
+		case <-hedge.C:
+			if started < maxAttempts {
+				attempt()
+			}
+		}
 	}
 
 	return nil, errors.Join(errs...)

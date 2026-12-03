@@ -2,9 +2,12 @@ package dnsserver
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
+	"math"
 	"net"
 	"net/netip"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -112,10 +115,11 @@ func TestAAAAWithIPv6(t *testing.T) {
 	}
 }
 
-// upstream is a stand-in upstream server and how many queries it has answered.
+// upstream is a stand-in upstream server and how many queries it has received.
 type upstream struct {
 	addr    netip.AddrPort
 	queries atomic.Int64
+	lost    atomic.Int64 // How many of the next queries go unanswered, as if the packets were lost.
 }
 
 // startUpstream runs an upstream on local UDP and TCP ports that answers every A query with count addresses, each with a TTL of 60.
@@ -134,6 +138,10 @@ func startUpstream(t testing.TB, count int) *upstream {
 	u := &upstream{addr: netip.MustParseAddrPort(packetConn.LocalAddr().String())}
 	handler := dns.HandlerFunc(func(w dns.ResponseWriter, query *dns.Msg) {
 		u.queries.Add(1)
+		if u.lost.Add(-1) >= 0 {
+			return
+		}
+
 		reply := new(dns.Msg).SetReply(query)
 		for i := range count {
 			header := dns.RR_Header{Name: query.Question[0].Name, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 60}
@@ -152,34 +160,66 @@ func startUpstream(t testing.TB, count int) *upstream {
 }
 
 func TestForwards(t *testing.T) {
-	unreachable := netip.MustParseAddrPort("127.0.0.1:1")
+	const dead = math.MaxInt64 // An upstream that loses every query.
 	tests := []struct {
-		name      string
-		network   string
-		upstream  []netip.AddrPort
-		wantRcode int
-		wantCount int
-		wantTC    bool
+		name        string
+		network     string
+		answers     int     // Addresses each upstream answers with.
+		lost        []int64 // One upstream per entry, losing that many queries.
+		unreachable bool    // Put a port nobody listens on first.
+		lookups     int     // Of different names, one after another; defaults to 1.
+		wantRcode   int
+		wantCount   int
+		wantTC      bool
+		wantAsked   []int64 // How many queries each upstream received.
 	}{
-		{name: "udp", network: "udp", upstream: []netip.AddrPort{startUpstream(t, 1).addr}, wantCount: 1},
-		{name: "tcp", network: "tcp", upstream: []netip.AddrPort{startUpstream(t, 1).addr}, wantCount: 1},
-		{name: "next upstream after a failure", network: "udp", upstream: []netip.AddrPort{unreachable, startUpstream(t, 1).addr}, wantCount: 1},
-		{name: "large answer truncated over udp", network: "udp", upstream: []netip.AddrPort{startUpstream(t, 40).addr}, wantTC: true},
-		{name: "large answer whole over tcp", network: "tcp", upstream: []netip.AddrPort{startUpstream(t, 40).addr}, wantCount: 40},
-		{name: "every upstream fails", network: "udp", upstream: []netip.AddrPort{unreachable}, wantRcode: dns.RcodeServerFailure},
+		{name: "udp", network: "udp", answers: 1, lost: []int64{0}, wantCount: 1, wantAsked: []int64{1}},
+		{name: "tcp", network: "tcp", answers: 1, lost: []int64{0}, wantCount: 1, wantAsked: []int64{1}},
+		{name: "next upstream after a failure", network: "udp", answers: 1, lost: []int64{0}, unreachable: true, wantCount: 1, wantAsked: []int64{1}},
+		{name: "silent upstream raced, then skipped", network: "udp", answers: 1, lost: []int64{dead, 0}, lookups: 2, wantCount: 1, wantAsked: []int64{1, 2}},
+		{name: "lost packet resent to a single upstream", network: "udp", answers: 1, lost: []int64{1}, wantCount: 1, wantAsked: []int64{2}},
+		{name: "large answer truncated over udp", network: "udp", answers: 40, lost: []int64{0}, wantTC: true, wantAsked: []int64{1}},
+		{name: "large answer whole over tcp", network: "tcp", answers: 40, lost: []int64{0}, wantCount: 40, wantAsked: []int64{1}},
+		{name: "every upstream fails", network: "udp", unreachable: true, wantRcode: dns.RcodeServerFailure},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			addr := startServer(t, netip.Addr{}, tt.upstream...)
+			var upstreams []*upstream
+			var addrs []netip.AddrPort
+			if tt.unreachable {
+				addrs = append(addrs, netip.MustParseAddrPort("127.0.0.1:1"))
+			}
+
+			for _, lost := range tt.lost {
+				u := startUpstream(t, tt.answers)
+				u.lost.Store(lost)
+				upstreams = append(upstreams, u)
+				addrs = append(addrs, u.addr)
+			}
+
+			addr := startServer(t, netip.Addr{}, addrs...)
 			client := &dns.Client{Net: tt.network}
-			reply, _, err := client.ExchangeContext(t.Context(), new(dns.Msg).SetQuestion("example.net.", dns.TypeA), addr)
-			if err != nil {
-				t.Fatal(err)
+			var reply *dns.Msg
+			for i := range max(tt.lookups, 1) {
+				var err error
+				reply, _, err = client.ExchangeContext(t.Context(), new(dns.Msg).SetQuestion(fmt.Sprintf("n%d.example.net.", i), dns.TypeA), addr)
+				if err != nil {
+					t.Fatal(err)
+				}
 			}
 
 			if reply.Rcode != tt.wantRcode || reply.Truncated != tt.wantTC || (!tt.wantTC && len(reply.Answer) != tt.wantCount) {
-				t.Errorf("example.net A over %s = rcode %s, truncated %t, %d answers, want %s, %t, %d",
+				t.Errorf("last lookup over %s = rcode %s, truncated %t, %d answers, want %s, %t, %d",
 					tt.network, dns.RcodeToString[reply.Rcode], reply.Truncated, len(reply.Answer), dns.RcodeToString[tt.wantRcode], tt.wantTC, tt.wantCount)
+			}
+
+			var asked []int64
+			for _, u := range upstreams {
+				asked = append(asked, u.queries.Load())
+			}
+
+			if !slices.Equal(asked, tt.wantAsked) {
+				t.Errorf("queries received by each upstream = %v, want %v", asked, tt.wantAsked)
 			}
 		})
 	}
