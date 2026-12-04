@@ -9,8 +9,6 @@ A TLS content filter. silencio intercepts HTTPS for the domains you choose, decr
 
 ![silencio's web UI: the overview, live feed, rulesets and devices pages, and the setup page on a phone](docs/images/screenshots.png)
 
-> Status: early development. The proxy, DNS server and web UI work; packaging is still to come.
-
 ## How it differs from DNS ad blockers
 
 A DNS ad blocker answers lookups for ad domains with nothing, so devices never connect to them. It's cheap and covers every app, but a lookup names only a host, so it blocks a whole host or nothing:
