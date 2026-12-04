@@ -300,12 +300,12 @@ func (p *Proxy) serveHTTP(w http.ResponseWriter, req *http.Request) {
 
 	switch action {
 	case rule.Abort:
-		event.Action = activity.Aborted
+		event.Action = activity.HTTPAborted
 		p.record(event)
 		panic(http.ErrAbortHandler) // Drops the HTTP/1 connection or resets the HTTP/2 stream, which clients treat as a network error.
 	case rule.Block:
 		w.WriteHeader(http.StatusNoContent)
-		event.Action, event.Status = activity.Blocked, http.StatusNoContent
+		event.Action, event.Status = activity.HTTPBlocked, http.StatusNoContent
 		event.DurationMs = time.Since(start).Milliseconds()
 		p.record(event)
 
@@ -315,7 +315,7 @@ func (p *Proxy) serveHTTP(w http.ResponseWriter, req *http.Request) {
 	answer := &reply{}
 	p.upstream.ServeHTTP(w, req.WithContext(context.WithValue(req.Context(), resultKey{}, answer)))
 
-	event.Action = activity.Allowed
+	event.Action = activity.HTTPAllowed
 	event.Status, event.ContentType = answer.status, answer.contentType
 	if !answer.headersAt.IsZero() {
 		event.UpstreamMs = answer.headersAt.Sub(start).Milliseconds()
@@ -323,7 +323,7 @@ func (p *Proxy) serveHTTP(w http.ResponseWriter, req *http.Request) {
 
 	if answer.rewrite.Removed > 0 {
 		first := answer.rewrite.Applied[0].Rule
-		event.Action, event.Removed = activity.Rewritten, answer.rewrite.Removed
+		event.Action, event.Removed = activity.HTTPRewritten, answer.rewrite.Removed
 		event.Rule, event.Ruleset = first.Text, first.Ruleset
 		event.SizeBefore, event.SizeAfter = answer.rewrite.SizeBefore, answer.rewrite.SizeAfter
 		for _, applied := range answer.rewrite.Applied {

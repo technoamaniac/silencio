@@ -53,18 +53,18 @@ func adminContext(t *testing.T) context.Context {
 	return auth.WithCaller(t.Context(), auth.NewUserCaller(models.User{Username: "admin", Admin: true}))
 }
 
-func http(at time.Time, action, host, ip string, removed int) activity.Event {
+func http(at time.Time, action activity.Action, host, ip string, removed int) activity.Event {
 	return activity.Event{Time: at, Kind: activity.KindHTTP, Action: action, Host: host, Removed: removed, Client: activity.Client{IP: netip.MustParseAddr(ip), Name: "Phone"}}
 }
 
 func TestGetSnapshotCountsByRange(t *testing.T) {
 	svc, r := newService(t)
-	r.Record(http(now, activity.Blocked, "ads.example.com", "10.0.0.2", 0))
-	r.Record(http(now, activity.Blocked, "ads.example.com", "10.0.0.2", 0))
-	r.Record(http(now, activity.Aborted, "example.com", "10.0.0.3", 0))
-	r.Record(http(now.Add(-2*time.Hour), activity.Rewritten, "api.example.com", "10.0.0.2", 3))
-	r.Record(http(now.Add(-26*time.Hour), activity.Allowed, "api.example.com", "10.0.0.2", 0))
-	r.Record(activity.Event{Time: now, Kind: activity.KindDNS, Action: activity.Forwarded, Host: "example.net"})
+	r.Record(http(now, activity.HTTPBlocked, "ads.example.com", "10.0.0.2", 0))
+	r.Record(http(now, activity.HTTPBlocked, "ads.example.com", "10.0.0.2", 0))
+	r.Record(http(now, activity.HTTPAborted, "example.com", "10.0.0.3", 0))
+	r.Record(http(now.Add(-2*time.Hour), activity.HTTPRewritten, "api.example.com", "10.0.0.2", 3))
+	r.Record(http(now.Add(-26*time.Hour), activity.HTTPAllowed, "api.example.com", "10.0.0.2", 0))
+	r.Record(activity.Event{Time: now, Kind: activity.KindDNS, Action: activity.DNSForwarded, Host: "example.net"})
 
 	if _, err := svc.GetSnapshot(t.Context(), &SnapshotInput{Range: Range24h}); fault.KindOf(err) != fault.Unauthorized {
 		t.Errorf("GetSnapshot without a caller = %v, want an unauthorized error", err)
@@ -104,10 +104,10 @@ func TestGetSnapshotCountsByRange(t *testing.T) {
 func TestGetDeviceActivity(t *testing.T) {
 	svc, r := newService(t)
 	phone, tv := "10.0.0.2", "10.0.0.3"
-	r.Record(http(now, activity.Blocked, "ads.example.com", phone, 0))
-	r.Record(http(now, activity.Rewritten, "api.example.com", phone, 2))
-	r.Record(http(now, activity.Blocked, "ads.example.com", tv, 0))
-	r.Record(http(now.Add(-48*time.Hour), activity.Blocked, "ads.example.com", "10.0.0.4", 0)) // Not today.
+	r.Record(http(now, activity.HTTPBlocked, "ads.example.com", phone, 0))
+	r.Record(http(now, activity.HTTPRewritten, "api.example.com", phone, 2))
+	r.Record(http(now, activity.HTTPBlocked, "ads.example.com", tv, 0))
+	r.Record(http(now.Add(-48*time.Hour), activity.HTTPBlocked, "ads.example.com", "10.0.0.4", 0)) // Not today.
 
 	if _, err := svc.GetDeviceActivity(t.Context()); fault.KindOf(err) != fault.Unauthorized {
 		t.Errorf("GetDeviceActivity without a caller = %v, want an unauthorized error", err)

@@ -38,7 +38,7 @@ func newRoster(t *testing.T, name *atomic.Value, lookups *atomic.Int32) *Roster 
 
 // seenFrom is an event from ip.
 func seenFrom(ip netip.Addr, at time.Time) activity.Event {
-	return activity.Event{Time: at, Kind: activity.KindHTTP, Action: activity.Allowed, Client: activity.Client{IP: ip}}
+	return activity.Event{Time: at, Kind: activity.KindHTTP, Action: activity.HTTPAllowed, Client: activity.Client{IP: ip}}
 }
 
 // eventually waits until check is true.

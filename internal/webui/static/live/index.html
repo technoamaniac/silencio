@@ -33,7 +33,7 @@
             </div>
             <div class="toolbar">
               <span class="status-pill" id="stream" role="status" data-state="reconnecting"></span>
-              <button class="button plain compact" type="button" id="pause" aria-pressed="false"></button>
+              <button class="button plain compact" type="button" id="freeze" aria-pressed="false"></button>
             </div>
           </header>
           <section class="strip" id="tiles" aria-label="Totals"></section>
@@ -53,12 +53,12 @@
           </section>
           <section class="feed" aria-label="Events">
             <button class="new-pill" type="button" id="new" hidden></button>
-            <div class="feed-head" aria-hidden="true"><span>Time</span><span>Device</span><span>Action</span><span>Host and path</span><span>Detail</span></div>
+            <div class="feed-head" aria-hidden="true"><span>Time</span><span>Device</span><span>Event</span><span>Host and path</span><span>Detail</span></div>
             <div id="events"></div>
             <div class="empty" id="empty" hidden>
               <span id="empty-icon"></span>
               <h2>Quiet so far</h2>
-              <p>Nothing has matched yet. silencio only acts on the hosts in your rulesets, so lookups for every other host are passed straight to your usual DNS and never show up here as blocked or rewritten.</p>
+              <p>Nothing yet. silencio only acts on the sites named in your rulesets. DNS lookups are hidden until you turn them on in Show.</p>
             </div>
           </section>
           <dialog class="sheet" id="sheet" aria-labelledby="sheet-title"></dialog>

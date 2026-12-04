@@ -34,7 +34,7 @@ func newRecorder(t *testing.T, conn *db.Client) *Recorder {
 	return New(conn, slog.New(slog.DiscardHandler))
 }
 
-func http(at time.Time, action, host, ip string, removed int) activity.Event {
+func http(at time.Time, action activity.Action, host, ip string, removed int) activity.Event {
 	return activity.Event{Time: at, Kind: activity.KindHTTP, Action: action, Host: host, Removed: removed, Client: activity.Client{IP: netip.MustParseAddr(ip)}}
 }
 
@@ -59,12 +59,12 @@ func saved(t *testing.T, conn *db.Client, hour int64, name, key string) int64 {
 func TestRecordAndFlush(t *testing.T) {
 	conn := openDB(t, filepath.Join(t.TempDir(), "silencio.db"))
 	r := newRecorder(t, conn)
-	r.Record(http(now, activity.Blocked, "ads.example.com", "10.0.0.2", 0))
-	r.Record(http(now, activity.Blocked, "ads.example.com", "10.0.0.2", 0))
-	r.Record(http(now, activity.Aborted, "example.com", "10.0.0.3", 0))
-	r.Record(http(now, activity.Rewritten, "api.example.com", "10.0.0.2", 3))
-	r.Record(http(now.Add(-26*time.Hour), activity.Allowed, "api.example.com", "10.0.0.2", 0))
-	r.Record(activity.Event{Time: now, Kind: activity.KindDNS, Action: activity.Forwarded})
+	r.Record(http(now, activity.HTTPBlocked, "ads.example.com", "10.0.0.2", 0))
+	r.Record(http(now, activity.HTTPBlocked, "ads.example.com", "10.0.0.2", 0))
+	r.Record(http(now, activity.HTTPAborted, "example.com", "10.0.0.3", 0))
+	r.Record(http(now, activity.HTTPRewritten, "api.example.com", "10.0.0.2", 3))
+	r.Record(http(now.Add(-26*time.Hour), activity.HTTPAllowed, "api.example.com", "10.0.0.2", 0))
+	r.Record(activity.Event{Time: now, Kind: activity.KindDNS, Action: activity.DNSForwarded})
 	if err := r.Flush(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -102,7 +102,7 @@ func TestFlushAddsToWhatWasSavedBeforeARestart(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "silencio.db")
 	conn := openDB(t, path)
 	r := newRecorder(t, conn)
-	r.Record(http(now, activity.Blocked, "ads.example.com", "10.0.0.2", 0))
+	r.Record(http(now, activity.HTTPBlocked, "ads.example.com", "10.0.0.2", 0))
 	if err := r.Flush(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -111,7 +111,7 @@ func TestFlushAddsToWhatWasSavedBeforeARestart(t *testing.T) {
 
 	conn = openDB(t, path)
 	again := newRecorder(t, conn)
-	again.Record(http(now, activity.Blocked, "ads.example.com", "10.0.0.2", 0))
+	again.Record(http(now, activity.HTTPBlocked, "ads.example.com", "10.0.0.2", 0))
 	if err := again.Flush(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -124,14 +124,14 @@ func TestFlushAddsToWhatWasSavedBeforeARestart(t *testing.T) {
 func TestFlushKeepsCountsAfterAFailure(t *testing.T) {
 	conn := openDB(t, filepath.Join(t.TempDir(), "silencio.db"))
 	r := newRecorder(t, conn)
-	r.Record(http(now, activity.Blocked, "ads.example.com", "10.0.0.2", 0))
+	r.Record(http(now, activity.HTTPBlocked, "ads.example.com", "10.0.0.2", 0))
 	cancelled, cancel := context.WithCancel(t.Context())
 	cancel()
 	if err := r.Flush(cancelled); err == nil {
 		t.Fatal("Flush with a cancelled context succeeded, want an error")
 	}
 
-	r.Record(http(now, activity.Blocked, "ads.example.com", "10.0.0.2", 0))
+	r.Record(http(now, activity.HTTPBlocked, "ads.example.com", "10.0.0.2", 0))
 	if err := r.Flush(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -146,8 +146,8 @@ func TestPruneDropsOldHours(t *testing.T) {
 	r := newRecorder(t, conn)
 	r.now = func() time.Time { return now }
 	old := now.Add(-40 * 24 * time.Hour)
-	r.Record(http(old, activity.Blocked, "ads.example.com", "10.0.0.2", 0))
-	r.Record(http(now, activity.Blocked, "ads.example.com", "10.0.0.2", 0))
+	r.Record(http(old, activity.HTTPBlocked, "ads.example.com", "10.0.0.2", 0))
+	r.Record(http(now, activity.HTTPBlocked, "ads.example.com", "10.0.0.2", 0))
 	if err := r.Flush(t.Context()); err != nil {
 		t.Fatal(err)
 	}

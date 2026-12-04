@@ -25,7 +25,7 @@ const paths = {
   aborted: "M7 7l10 10M17 7L7 17",
   rewritten: "M4 7h16M4 12h10M4 17h6",
   allowed: "M5 12h14M13 6l6 6-6 6",
-  intercepted: "M12 4a8 8 0 1 0 0 16a8 8 0 1 0 0-16M12 9a3 3 0 1 0 0 6a3 3 0 1 0 0-6",
+  steered: "M12 4a8 8 0 1 0 0 16a8 8 0 1 0 0-16M12 9a3 3 0 1 0 0 6a3 3 0 1 0 0-6",
   forwarded: "M7 17L17 7M9 7h8v8",
   failed: "M12 4l9 16H3zM12 10v4M12 17.5v.5",
   plus: "M12 5v14M5 12h14",

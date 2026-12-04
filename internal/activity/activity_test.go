@@ -17,8 +17,8 @@ func (c *collect) Record(e Event) { c.events = append(c.events, e) }
 func TestRecordNumbersNamesAndForwards(t *testing.T) {
 	sink := &collect{}
 	log := New(fakeNamer{}, sink)
-	log.Record(Event{Kind: KindHTTP, Host: "example.com", Action: Blocked})
-	log.Record(Event{Kind: KindDNS, Host: "example.net", Action: Forwarded})
+	log.Record(Event{Kind: KindHTTP, Host: "example.com", Action: HTTPBlocked})
+	log.Record(Event{Kind: KindDNS, Host: "example.net", Action: DNSForwarded})
 
 	if len(sink.events) != 2 || sink.events[0].ID != 1 || sink.events[1].ID != 2 {
 		t.Fatalf("sink got %+v, want ids 1 and 2", sink.events)
@@ -32,11 +32,11 @@ func TestRecordNumbersNamesAndForwards(t *testing.T) {
 func TestSubscribeReplaysThenStreams(t *testing.T) {
 	log := New(nil)
 	for range 3 {
-		log.Record(Event{Host: "example.com", Action: Allowed})
+		log.Record(Event{Host: "example.com", Action: HTTPAllowed})
 	}
 
 	stream := log.Subscribe(t.Context(), 1)
-	log.Record(Event{Host: "example.com", Action: Blocked})
+	log.Record(Event{Host: "example.com", Action: HTTPBlocked})
 
 	var ids []int64
 	for range 3 {

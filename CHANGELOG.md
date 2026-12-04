@@ -4,6 +4,17 @@ All notable changes to silencio. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Changed
+
+- **Live feed:** each event shows whether it is HTTPS or DNS, and the Show menu lists every action under HTTPS requests or DNS lookups with its own count. DNS lookups start hidden, `?hide=` takes action names, and `?dns=1` is gone.
+- **DNS actions:** a lookup for a ruleset host is now `steered`, not `intercepted`, so it isn't mistaken for an HTTPS action.
+- **Wording:** the live feed's detail sheet, the rulesets domain check, the overview chart title and a few other texts explain what silencio did in plain words, and the "DNS queries" tiles are now "DNS lookups".
+- **Freeze:** the live feed's Pause button is now Freeze and Unfreeze, since it holds the view while silencio keeps working and recording.
+
+### Fixed
+
+- **Live feed:** the counts, device list and "History since" line update while every new event is hidden by a filter.
+
 ## [0.5.0] - 2026-12-04
 
 ### Added

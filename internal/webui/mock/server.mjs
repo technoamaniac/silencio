@@ -107,7 +107,7 @@ let id = 0;
 function fakeEvent() {
   const { ip, hostname } = clients.length ? clients[id % clients.length] : { ip: "10.0.0.9", hostname: "" };
   const dns = rnd() < 0.35;
-  const action = dns ? ["intercepted", "forwarded", "forwarded", "failed"][id % 4] : actions[Math.floor(rnd() * actions.length)];
+  const action = dns ? ["steered", "forwarded", "forwarded", "failed"][id % 4] : actions[Math.floor(rnd() * actions.length)];
   const event = { id: ++id, time: new Date().toISOString(), kind: dns ? "dns" : "http", client: { ip, name: hostname }, host: ["example.com", "api.example.com", "ads.example.com"][id % 3], action, durationMs: Math.round(rnd() * 80) };
   if (dns) event.qtype = id % 5 === 0 ? "AAAA" : "A";
   else {
@@ -179,10 +179,13 @@ createServer(async (req, res) => {
   } else {
     let path = normalize(url.pathname).replace(/^(\.\.[/\\])+/, "");
     if (path.endsWith("/")) path += "index.html";
+    let body;
     try {
-      res.writeHead(200, { "Content-Type": types[extname(path)] ?? "application/octet-stream" }).end(await readFile(join(staticDir, path)));
+      body = await readFile(join(staticDir, path));
     } catch {
-      res.writeHead(404).end("not found");
+      return res.writeHead(404).end("not found");
     }
+
+    res.writeHead(200, { "Content-Type": types[extname(path)] ?? "application/octet-stream" }).end(body);
   }
 }).listen(port, () => console.log(`silencio UI preview on http://localhost:${port}/ (switch user: /mock?as=visitor|admin, seed data: &data=default|empty|crowded|failing)`));

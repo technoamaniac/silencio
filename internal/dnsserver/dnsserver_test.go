@@ -276,7 +276,10 @@ func TestLookupsAreRecorded(t *testing.T) {
 		got[event.Host] = event
 	}
 
-	for _, want := range []struct{ host, action string }{{"api.example.com", activity.Intercepted}, {"example.net", activity.Forwarded}, {"example.org", activity.Failed}} {
+	for _, want := range []struct {
+		host   string
+		action activity.Action
+	}{{"api.example.com", activity.DNSSteered}, {"example.net", activity.DNSForwarded}, {"example.org", activity.DNSFailed}} {
 		event := got[want.host]
 		if event.Host != want.host || event.Action != want.action || event.Kind != activity.KindDNS || event.QType != "A" || !event.Client.IP.IsLoopback() {
 			t.Errorf("event = %+v, want a %s DNS event for %s from loopback", event, want.action, want.host)

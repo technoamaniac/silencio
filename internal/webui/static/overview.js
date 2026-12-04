@@ -58,7 +58,7 @@ function draw(data) {
     tile("Blocked", "blocked", totals.blocked + totals.aborted),
     tile("Rewritten", "rewritten", totals.rewritten),
     tile("Allowed", "allowed", totals.allowed),
-    tile("DNS queries", "dns", totals.dnsQueries),
+    tile("DNS lookups", "dns", totals.dnsQueries),
     tile("Hosts watched", "rules", loaded.hosts),
   );
 

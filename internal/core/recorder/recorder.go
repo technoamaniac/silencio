@@ -89,8 +89,8 @@ func (r *Recorder) Record(event activity.Event) {
 
 	h.removed += int64(event.Removed)
 	switch event.Action {
-	case activity.Blocked, activity.Aborted:
-		if event.Action == activity.Blocked {
+	case activity.HTTPBlocked, activity.HTTPAborted:
+		if event.Action == activity.HTTPBlocked {
 			h.blocked++
 		} else {
 			h.aborted++
@@ -100,12 +100,12 @@ func (r *Recorder) Record(event activity.Event) {
 		if device := h.device(event.Client.IP); device != nil {
 			device.blocked++
 		}
-	case activity.Rewritten:
+	case activity.HTTPRewritten:
 		h.rewritten++
 		if device := h.device(event.Client.IP); device != nil {
 			device.rewritten++
 		}
-	case activity.Allowed:
+	case activity.HTTPAllowed:
 		h.allowed++
 	}
 }

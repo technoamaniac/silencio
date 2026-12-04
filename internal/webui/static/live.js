@@ -7,21 +7,25 @@ if (ok) start();
 function start() {
   const maxRows = 300;
   const maxEvents = 2000;
-  const httpActions = ["blocked", "rewritten", "allowed", "aborted"];
+  const groups = [
+    { title: "HTTPS requests", actions: ["blocked", "rewritten", "allowed", "aborted"] },
+    { title: "DNS lookups", actions: ["steered", "forwarded", "failed"] },
+  ];
+  const allActions = groups.flatMap((group) => group.actions);
+  const dnsActions = groups[1].actions;
   const params = new URLSearchParams(location.search);
   const filters = {
     q: params.get("q") ?? "",
     device: params.get("device") ?? "",
-    hide: new Set((params.get("hide") ?? "").split(",").filter(Boolean)),
-    dns: params.get("dns") === "1",
+    // DNS lookups are many, so they start hidden.
+    hide: new Set(params.has("hide") ? params.get("hide").split(",").filter(Boolean) : dnsActions),
   };
   const events = []; // Newest first.
-  const counts = Object.fromEntries(httpActions.map((name) => [name, 0]));
-  let dnsSeen = 0;
+  const counts = Object.fromEntries(allActions.map((name) => [name, 0]));
   const devices = new Map();
   let lastId = -1;
   let incoming = [];
-  let paused = false;
+  let frozen = false;
   let waiting = 0; // Events that matched while the view was held.
   let firstTime = null;
 
@@ -33,7 +37,7 @@ function start() {
   $("empty-icon").replaceWith(icon("live"));
   $("search").value = filters.q;
 
-  // One checkbox per HTTP action, and one for DNS lookups, decide what the feed shows.
+  // One checkbox per action, in a group for each kind of event, decides what the feed shows.
   const checkbox = (name, checked, onChange) => {
     const count = h("span", { class: "count" }, "0");
     const box = h("input", { type: "checkbox", checked });
@@ -41,7 +45,7 @@ function start() {
 
     return { chip: h("label", { class: "pickbox check" }, box, name, count), count };
   };
-  const chips = httpActions.map((name) => ({
+  const chips = allActions.map((name) => ({
     name,
     ...checkbox(name, !filters.hide.has(name), (shown) => {
       if (shown) filters.hide.delete(name);
@@ -49,18 +53,15 @@ function start() {
       refilter();
     }),
   }));
-  const dns = checkbox("dns", filters.dns, (shown) => {
-    filters.dns = shown;
-    refilter();
-  });
-  const dnsCount = dns.count;
-  $("chips").replaceChildren(...chips.map((c) => c.chip), dns.chip);
+  $("chips").replaceChildren(
+    ...groups.flatMap((group) => [h("span", { class: "menu-group" }, group.title), ...chips.filter((c) => group.actions.includes(c.name)).map((c) => c.chip)]),
+  );
 
   // The menu's button says how many kinds are shown; it closes on an outside click or Escape.
   const show = $("show");
   const updateShow = () => {
-    const shown = httpActions.filter((name) => !filters.hide.has(name)).length + (filters.dns ? 1 : 0);
-    $("show-summary").textContent = `${shown} of ${httpActions.length + 1}`;
+    const shown = allActions.filter((name) => !filters.hide.has(name)).length;
+    $("show-summary").textContent = `${shown} of ${allActions.length}`;
   };
   addEventListener("click", (event) => {
     if (!show.contains(event.target)) show.open = false;
@@ -71,15 +72,15 @@ function start() {
   show.addEventListener("change", updateShow);
   updateShow();
 
-  const pauseButton = $("pause");
-  const setPause = (value) => {
-    paused = value;
-    pauseButton.setAttribute("aria-pressed", String(paused));
-    pauseButton.replaceChildren(icon(paused ? "play" : "pause"), paused ? "Resume" : "Pause");
+  const freezeButton = $("freeze");
+  const setFrozen = (value) => {
+    frozen = value;
+    freezeButton.setAttribute("aria-pressed", String(frozen));
+    freezeButton.replaceChildren(icon(frozen ? "play" : "pause"), frozen ? "Unfreeze" : "Freeze");
     if (!held()) release();
     else showWaiting();
   };
-  pauseButton.addEventListener("click", () => setPause(!paused));
+  freezeButton.addEventListener("click", () => setFrozen(!frozen));
 
   $("search").addEventListener("input", (event) => {
     filters.q = event.target.value.trim().toLowerCase();
@@ -91,7 +92,7 @@ function start() {
   });
   filters.q = filters.q.toLowerCase();
 
-  const held = () => paused || scrollY > 160;
+  const held = () => frozen || scrollY > 160;
   const newPill = $("new");
   function showWaiting() {
     newPill.hidden = waiting === 0;
@@ -104,8 +105,7 @@ function start() {
   }
   newPill.addEventListener("click", () => {
     scrollTo({ top: 0 });
-    paused = false;
-    setPause(false);
+    setFrozen(false);
     release();
   });
   let wasHeld = false;
@@ -115,10 +115,10 @@ function start() {
     wasHeld = now;
   }, { passive: true });
 
-  setPause(false);
+  setFrozen(false);
 
   function matches(event) {
-    if (event.kind === "dns" ? !filters.dns : filters.hide.has(event.action)) return false;
+    if (filters.hide.has(event.action)) return false;
     if (filters.device && event.client.ip !== filters.device) return false;
     if (filters.q && !`${event.host} ${event.path ?? ""} ${event.method ?? ""} ${event.client.name ?? ""} ${event.client.ip} ${event.rule ?? ""}`.toLowerCase().includes(filters.q)) return false;
 
@@ -131,14 +131,14 @@ function start() {
     const quiet = ["blocked", "aborted", "forwarded"].includes(event.action);
     let extra = event.durationMs != null ? `${event.durationMs} ms` : "";
     if (event.action === "rewritten") extra = `${event.removed ?? 0} cleaned`;
-    if (event.action === "forwarded") extra = "passed to your DNS, untouched";
+    if (event.action === "forwarded") extra = "passed on, untouched";
     const what = event.kind === "dns" ? event.qtype : event.method ? `${event.method} ${event.path}` : "";
     const node = h(
       "button",
       { class: `ev ${quiet ? "quiet" : ""}`, type: "button", "aria-haspopup": "dialog", onclick: () => openSheet(event) },
       h("time", { class: "ev-time", datetime: event.time }, clock(event.time)),
       h("span", { class: "ev-dev" }, who(event)),
-      badge(event.action),
+      h("span", { class: "ev-label" }, h("span", { class: "ev-kind" }, event.kind === "dns" ? "DNS" : "HTTPS"), badge(event.action)),
       h("span", { class: "ev-what" }, h("span", { class: "ev-host" }, event.host), h("span", { class: "ev-path" }, what)),
       h("span", { class: `ev-extra ${event.action === "rewritten" ? "removed" : ""}` }, extra),
     );
@@ -157,8 +157,7 @@ function start() {
     const next = new URLSearchParams();
     if (filters.q) next.set("q", filters.q);
     if (filters.device) next.set("device", filters.device);
-    if (filters.hide.size) next.set("hide", [...filters.hide].join(","));
-    if (filters.dns) next.set("dns", "1");
+    if (filters.hide.size !== dnsActions.length || !dnsActions.every((name) => filters.hide.has(name))) next.set("hide", [...filters.hide].join(","));
     history.replaceState(null, "", next.size ? `?${next}` : location.pathname);
     waiting = 0;
     showWaiting();
@@ -177,28 +176,24 @@ function start() {
       lastId = event.id;
       events.unshift(event);
       firstTime ??= event.time;
-      if (event.kind === "http" && event.action in counts) counts[event.action]++;
-      if (event.kind === "dns") dnsSeen++;
+      if (event.action in counts) counts[event.action]++;
       if (!devices.has(event.client.ip)) devices.set(event.client.ip, who(event));
       if (matches(event)) fresh.push(event);
     }
 
     events.length = Math.min(events.length, maxEvents);
-    if (fresh.length === 0) return;
-
-    $("empty").hidden = true;
-    if (held()) {
+    $("empty").hidden = events.length > 0;
+    if (fresh.length > 0 && held()) {
       waiting += fresh.length;
       showWaiting();
     } else if (fresh.length > 50) {
       renderAll();
-    } else {
+    } else if (fresh.length > 0) {
       list.prepend(...fresh.reverse().map(row));
       while (list.children.length > maxRows) list.lastChild.remove();
     }
 
     for (const { name, chip, count } of chips) count.textContent = number(counts[name]);
-    dnsCount.textContent = number(dnsSeen);
     $("since").textContent = `History since ${clock(firstTime).slice(0, 5)} · clears when silencio restarts`;
     const select = $("device");
     const current = select.value;
@@ -214,7 +209,7 @@ function start() {
       tile("Blocked", "blocked", (totals?.blocked ?? 0) + (totals?.aborted ?? 0)),
       tile("Rewritten", "rewritten", totals?.rewritten),
       tile("Cleaned", "removed", totals?.removed),
-      tile("DNS queries", "dns", totals?.dnsQueries),
+      tile("DNS lookups", "dns", totals?.dnsQueries),
     );
   }
   async function loadTotals() {
@@ -266,19 +261,19 @@ function start() {
 
   // The detail sheet shows every field of one event.
   const notes = {
-    blocked: "silencio answered with an empty response, so the app saw nothing to show.",
-    aborted: "silencio dropped the connection, so the app saw a network failure.",
-    allowed: "No rule matched, so silencio forwarded this request unchanged.",
-    forwarded: "Not in any ruleset. silencio passed this lookup to your usual DNS, untouched.",
-    intercepted: "This host is in a ruleset, so silencio answered with its own address.",
-    failed: "The lookup failed. Your usual DNS did not answer in time.",
+    blocked: "silencio stopped this request and sent the app an empty reply.",
+    aborted: "silencio cut the connection on purpose, so the app saw a network error.",
+    allowed: "No rule matched, so silencio let this through untouched.",
+    forwarded: "The device asked where this website is. No ruleset covers it, so silencio passed the question to your usual DNS and returned its answer.",
+    steered: "The device asked where this website is. Your rulesets cover it, so silencio answered with its own address. Its requests now come through silencio, which checks them against your rules.",
+    failed: "The device asked where this website is, but your usual DNS gave no answer, so it may not have connected.",
   };
   const size = (bytes) => (bytes < 1024 ? `${bytes} B` : bytes < 1 << 20 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / (1 << 20)).toFixed(1)} MB`);
   function openSheet(event) {
     const fields = [
       ["Time", new Date(event.time).toLocaleString()],
       ["Device", event.client.name ? `${event.client.name} · ${event.client.ip}` : `${event.client.ip} (no name yet)`],
-      ["Kind", event.kind === "dns" ? "DNS query" : "HTTPS request"],
+      ["Kind", event.kind === "dns" ? "Address lookup (DNS)" : "HTTPS request"],
     ];
     if (event.method) fields.push(["Request", `${event.method} ${event.path}`, true]);
     if (event.proto) fields.push(["Protocol", event.proto]);
@@ -290,7 +285,7 @@ function start() {
     if (event.durationMs != null) fields.push(["Duration", `${event.durationMs} ms`]);
     fields.push(["Event", `#${event.id}`]);
 
-    const note = event.action === "rewritten" ? `silencio cleaned the response before the app got it, taking out ${event.removed ?? 0} ${event.removed === 1 ? "piece" : "pieces"} of it.` : notes[event.action];
+    const note = event.action === "rewritten" ? `silencio cleaned the reply before the app got it, removing ${event.removed ?? 0} ${event.removed === 1 ? "piece" : "pieces"}.` : notes[event.action];
     const copyButton = h("button", { class: "button big", type: "button" }, icon("copy"), "Copy rule");
     copyButton.addEventListener("click", () => {
       copyButton.lastChild.textContent = copy(event.rule) ? "Copied" : "Press and hold the rule to copy";

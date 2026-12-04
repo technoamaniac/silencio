@@ -46,7 +46,7 @@ function show(sets, subs) {
     if (!loaded.has(sub.key)) rows.push(row(h("strong", {}, "Not loaded yet"), h("span", { class: "source-chip" }, "remote"), "0", "0", [], sub));
   }
 
-  list.replaceChildren(...(rows.length ? rows : [h("p", { class: "muted" }, "No rulesets are loaded, so silencio isn't acting on any host.")]));
+  list.replaceChildren(...(rows.length ? rows : [h("p", { class: "muted" }, "No rulesets are loaded, so silencio isn't filtering any site.")]));
 }
 
 // row is one ruleset: its name and source, its size and, for the admin, its remote ruleset; anything wrong is listed last.
@@ -160,11 +160,11 @@ function checkForm() {
               h(
                 "div",
                 {},
-                h("p", {}, h("strong", {}, found.host), " is intercepted: silencio answers DNS for it and inspects its HTTPS."),
+                h("p", {}, h("strong", {}, found.host), " is handled by silencio: its requests are checked against your rules."),
                 h("ul", { class: "matches" }, ...found.matches.map((m) => h("li", {}, h("strong", {}, m.list), m.entry === found.host ? "" : ` lists ${m.entry}, which covers it`))),
               ),
             )
-          : h("div", { class: "note ok" }, icon("ok"), h("p", {}, h("strong", {}, found.host), " isn't in any ruleset, so it goes straight to your usual DNS and is never decrypted.")),
+          : h("div", { class: "note ok" }, icon("ok"), h("p", {}, h("strong", {}, found.host), " isn't in any ruleset, so silencio leaves it alone and never looks inside its traffic.")),
       );
     } catch (err) {
       if (err.name !== "AbortError") result.replaceChildren(h("p", { class: "note warn" }, icon("warn"), h("p", {}, err.status === 400 ? "Enter a domain such as example.com." : "Couldn't check that domain.")));

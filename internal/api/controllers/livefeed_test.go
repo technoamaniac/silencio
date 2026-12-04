@@ -32,7 +32,7 @@ func (f openFeed) Subscribe(ctx context.Context, after int64) (<-chan activity.E
 func TestLiveFeedStream(t *testing.T) {
 	log := activity.New(nil)
 	for _, host := range []string{"one.example.com", "two.example.com"} {
-		log.Record(activity.Event{Kind: activity.KindHTTP, Host: host, Action: activity.Blocked, Client: activity.Client{IP: phone}})
+		log.Record(activity.Event{Kind: activity.KindHTTP, Host: host, Action: activity.HTTPBlocked, Client: activity.Client{IP: phone}})
 	}
 
 	mux := http.NewServeMux()

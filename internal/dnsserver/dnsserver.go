@@ -161,10 +161,10 @@ func (s *Server) answer(ctx context.Context, w dns.ResponseWriter, query *dns.Ms
 	start := time.Now()
 	question := query.Question[0]
 	name := strings.TrimSuffix(strings.ToLower(question.Name), ".")
-	action := activity.Forwarded
+	action := activity.DNSForwarded
 	switch {
 	case question.Qclass == dns.ClassINET && s.cfg.Domains.IsIntercepted(name):
-		action = activity.Intercepted
+		action = activity.DNSSteered
 		reply.Authoritative = true
 		header := dns.RR_Header{Name: question.Name, Rrtype: question.Qtype, Class: dns.ClassINET, Ttl: answerTTL}
 		// The client connects next, so finding the real server now takes that lookup off the first request's path; when too many are running, the proxy looks up itself.
@@ -216,7 +216,7 @@ func (s *Server) answer(ctx context.Context, w dns.ResponseWriter, query *dns.Ms
 	}
 
 	if reply.Rcode == dns.RcodeServerFailure || reply.Rcode == dns.RcodeRefused {
-		action = activity.Failed
+		action = activity.DNSFailed
 	}
 
 	event := activity.Event{Time: start, Kind: activity.KindDNS, Host: name, Action: action, QType: dns.TypeToString[question.Qtype], DurationMs: time.Since(start).Milliseconds()}

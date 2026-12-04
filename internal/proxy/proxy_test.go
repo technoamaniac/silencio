@@ -281,11 +281,14 @@ func TestRequestsAreRecorded(t *testing.T) {
 		_, _, _ = get(t, client, "https://api.example.com/"+path, nil)
 	}
 
-	want := []struct{ action, path, rule string }{
-		{activity.Allowed, "/hello", ""},
-		{activity.Blocked, "/empty", `/empty$`},
-		{activity.Aborted, "/abort", `/abort$`},
-		{activity.Rewritten, "/rewrite", `/rewrite$`},
+	want := []struct {
+		action     activity.Action
+		path, rule string
+	}{
+		{activity.HTTPAllowed, "/hello", ""},
+		{activity.HTTPBlocked, "/empty", `/empty$`},
+		{activity.HTTPAborted, "/abort", `/abort$`},
+		{activity.HTTPRewritten, "/rewrite", `/rewrite$`},
 	}
 	// Requests are recorded as they finish, so they are matched by path; the client retries an aborted GET, which records it twice.
 	got := map[string]activity.Event{}

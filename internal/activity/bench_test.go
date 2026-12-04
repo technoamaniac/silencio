@@ -20,7 +20,7 @@ func BenchmarkRecord(b *testing.B) {
 
 	b.Cleanup(wg.Wait)
 
-	event := Event{Kind: KindDNS, Host: "example.com", Action: Forwarded, Client: Client{IP: netip.MustParseAddr("192.168.1.2")}}
+	event := Event{Kind: KindDNS, Host: "example.com", Action: DNSForwarded, Client: Client{IP: netip.MustParseAddr("192.168.1.2")}}
 	b.RunParallel(func(pb *testing.PB) {
 		for pb.Next() {
 			l.Record(event)

@@ -17,16 +17,23 @@ const (
 	KindDNS  = "dns"
 )
 
-// Actions: the first four are for HTTP requests, the last three for DNS lookups.
+// What silencio did with an HTTP request.
 const (
-	Blocked     = "blocked"
-	Aborted     = "aborted"
-	Rewritten   = "rewritten"
-	Allowed     = "allowed"
-	Intercepted = "intercepted"
-	Forwarded   = "forwarded"
-	Failed      = "failed"
+	HTTPBlocked   Action = "blocked"
+	HTTPAborted   Action = "aborted"
+	HTTPRewritten Action = "rewritten"
+	HTTPAllowed   Action = "allowed"
 )
+
+// What silencio did with a DNS lookup.
+const (
+	DNSSteered   Action = "steered"
+	DNSForwarded Action = "forwarded"
+	DNSFailed    Action = "failed"
+)
+
+// Action is what silencio did for an event; the HTTP actions are for Kind HTTP and the DNS actions for Kind DNS.
+type Action string
 
 // Client is the device an event came from.
 type Client struct {
@@ -41,7 +48,7 @@ type Event struct {
 	Kind       string    `json:"kind"`
 	Client     Client    `json:"client"`
 	Host       string    `json:"host"`
-	Action     string    `json:"action"`
+	Action     Action    `json:"action"`
 	Method     string    `json:"method,omitempty"`
 	Path       string    `json:"path,omitempty"` // Without the query string.
 	QType      string    `json:"qtype,omitempty"`
