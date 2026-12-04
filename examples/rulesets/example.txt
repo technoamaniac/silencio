@@ -19,6 +19,9 @@
 ! Remove queue entries that carry an ad flag or ad-tracking markers.
 ||api.example.com/v1/queue^$protobuf-drop-entries=field=2;has=1.50.16;contains=/pagead/adview|/pcs/activeview
 
+! Remove nested entries, here the menu tabs at 4.1 that contain a marker.
+||api.example.com/v1/menu^$protobuf-drop-entries=field=4.1;contains=tab-hidden
+
 ! Remove feed items made only of ad elements, then any standalone ad element.
 ||api.example.com/v1/feed^$protobuf-prune-items=element=100;type=2.1;types=9001|9002
 

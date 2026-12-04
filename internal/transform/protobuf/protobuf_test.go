@@ -75,7 +75,8 @@ func TestDropEntries(t *testing.T) {
 	organic := bytesField(2, bytesField(1, bytesField(5, []byte("video")), varintField(8, 1)))
 	flagged := bytesField(2, bytesField(1, bytesField(5, varintField(16, 1))))
 	marked := bytesField(2, bytesField(1, []byte("https://ads.example.net/pagead/adview?x")))
-	body := message(varintField(1, 1), organic, flagged, marked, organic)
+	tabs := bytesField(5, bytesField(1, []byte("tab-home")), bytesField(1, []byte("tab-hidden")), bytesField(2, []byte("tab-hidden")))
+	body := message(varintField(1, 1), organic, flagged, marked, organic, tabs)
 
 	tests := []struct {
 		name        string
@@ -83,10 +84,11 @@ func TestDropEntries(t *testing.T) {
 		want        []byte
 		wantRemoved int
 	}{
-		{name: "has field", value: "field=2;has=1.5.16", want: message(varintField(1, 1), organic, marked, organic), wantRemoved: 1},
-		{name: "contains marker", value: "field=2;contains=/pagead/adview|/never/", want: message(varintField(1, 1), organic, flagged, organic), wantRemoved: 1},
-		{name: "either condition", value: "field=2;has=1.5.16;contains=/pagead/adview", want: message(varintField(1, 1), organic, organic), wantRemoved: 2},
+		{name: "has field", value: "field=2;has=1.5.16", want: message(varintField(1, 1), organic, marked, organic, tabs), wantRemoved: 1},
+		{name: "contains marker", value: "field=2;contains=/pagead/adview|/never/", want: message(varintField(1, 1), organic, flagged, organic, tabs), wantRemoved: 1},
+		{name: "either condition", value: "field=2;has=1.5.16;contains=/pagead/adview", want: message(varintField(1, 1), organic, organic, tabs), wantRemoved: 2},
 		{name: "other field untouched", value: "field=3;contains=/pagead/adview", want: nil, wantRemoved: 0},
+		{name: "nested entries", value: "field=5.1;contains=tab-hidden", want: message(varintField(1, 1), organic, flagged, marked, organic, bytesField(5, bytesField(1, []byte("tab-home")), bytesField(2, []byte("tab-hidden")))), wantRemoved: 1},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -183,6 +185,7 @@ func TestConstructorsRejectBadValues(t *testing.T) {
 		{name: "drop empty", newTransform: newDrop, value: ""},
 		{name: "drop-entries without condition", newTransform: newDropEntries, value: "field=2"},
 		{name: "drop-entries short marker", newTransform: newDropEntries, value: "field=2;contains=ad"},
+		{name: "drop-entries bad field path", newTransform: newDropEntries, value: "field=2.x;contains=/pagead/adview"},
 		{name: "drop-entries unknown option", newTransform: newDropEntries, value: "field=2;has=1;size=3"},
 		{name: "prune-items missing types", newTransform: newPruneItems, value: "element=10;type=20.1"},
 		{name: "prune-items short marker", newTransform: newPruneItems, value: "element=10;type=20.1;types=900;contains=ad"},
