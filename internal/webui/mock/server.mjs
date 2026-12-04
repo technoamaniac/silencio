@@ -65,7 +65,7 @@ let rulesets, remoteRulesets, clients, scenario = "default";
 let checking = false;
 
 function seedScenario(name) {
-  scenario = scenarios[name] ? name : "default";
+  scenario = Object.hasOwn(scenarios, name) ? name : "default";
   const data = scenarios[scenario]();
   rulesets = data.rulesets;
   remoteRulesets = data.remoteRulesets;
