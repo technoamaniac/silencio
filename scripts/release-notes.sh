@@ -9,11 +9,11 @@ CHANGELOG="${CHANGELOG:-CHANGELOG.md}"
 version="${1:?usage: release-notes.sh <version>}"
 version="${version#v}"
 
-# Prints the body of the "## [heading]" section, without the heading itself
+# Prints the body of the "## [heading]" section, without the heading itself; it ends at the next heading or at the link definitions Keep a Changelog puts last
 section() {
   awk -v heading="## [$1]" '
     index($0, heading) == 1 { found = 1; next }
-    found && /^## / { exit }
+    found && (/^## / || /^\[[^]]+\]: /) { exit }
     found { print }
   ' "$CHANGELOG"
 }
