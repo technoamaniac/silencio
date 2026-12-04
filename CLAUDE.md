@@ -210,7 +210,7 @@ Everything is pinned: GitHub Actions by commit SHA, container base images by dig
 
 ## Releases
 
-Pushing a tag like `v1.2.3` runs `.github/workflows/release.yml`, which tests, builds, attests provenance and creates the release with its `CHANGELOG.md` section; every stable version needs a changelog entry. Keep workflows on `permissions: {}` with read access granted per job.
+Pushing a tag like `v1.2.3` runs `.github/workflows/release.yml`, which tests, builds the archives and a multi-platform image, pushes the image to ghcr.io, attests provenance for both and creates the release with its `CHANGELOG.md` section; every stable version needs a changelog entry. Keep workflows on `permissions: {}` with read access granted per job.
 
 ## Private notes
 

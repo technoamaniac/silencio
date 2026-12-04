@@ -61,3 +61,8 @@ jobs:
           done
           docker logs silencio
           exit 1
+      # Builds every platform the release publishes, so a tag never finds a broken build; release tags can't be moved or deleted.
+      - name: Build every platform
+        run: |
+          docker buildx create --use --driver docker-container
+          docker buildx build . --platform linux/amd64,linux/arm64

@@ -118,9 +118,12 @@ Settings are `SILENCIO_*` variables, read from the environment or a `.env` file.
 
 ## Docker
 
+Each release publishes an image for amd64 and arm64 to `ghcr.io/technoamaniac/silencio`, tagged with its version and, for stable versions, `latest`.
+
 ```sh
-make docker                                           # build the image
-docker compose -f deploy/compose.yaml up -d --build   # run it
+docker compose -f deploy/compose.yaml up -d           # run the published image
+docker compose -f deploy/compose.yaml up -d --build   # or build it from this checkout
+gh attestation verify oci://ghcr.io/technoamaniac/silencio:0.1.0 --repo technoamaniac/silencio   # check where an image came from
 ```
 
 [deploy/compose.yaml](deploy/compose.yaml) reads `.env`, mounts `rulesets/` read-only and keeps data in a volume. It uses host networking so silencio sees each device's real address; that works on Linux, not Docker Desktop.

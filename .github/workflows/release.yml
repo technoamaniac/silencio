@@ -61,15 +61,50 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  # Builds the container image for every platform into an OCI archive, also without a token that can write
+  image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The default builder can't export several platforms; provenance comes from actions/attest in publish instead
+      - name: Build
+        run: |
+          docker buildx create --use --driver docker-container
+          source="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          docker buildx build . --platform linux/amd64,linux/arm64 --provenance=false \
+            --build-arg VERSION="${GITHUB_REF_NAME#v}" \
+            --label org.opencontainers.image.source="$source" \
+            --label org.opencontainers.image.version="${GITHUB_REF_NAME#v}" \
+            --label org.opencontainers.image.revision="$GITHUB_SHA" \
+            --label org.opencontainers.image.licenses=MIT \
+            --annotation index:org.opencontainers.image.source="$source" \
+            --annotation index:org.opencontainers.image.description="A TLS content filter steered by DNS" \
+            --output type=oci,dest=image.tar
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image
+          path: image.tar
+          if-no-files-found: error
+          retention-days: 1
+
   # Checks out no code and runs no build, so repository code never sees the token that can write
   publish:
-    needs: build
+    needs: [build, image]
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     environment: release
     permissions:
       contents: write
-      # For the provenance attestation: a Sigstore certificate, and storing the attestation
+      # For pushing the image to ghcr.io and its attestation beside it
+      packages: write
+      # For the provenance attestations: a Sigstore certificate, and storing the attestation
       id-token: write
       attestations: write
     steps:
@@ -85,6 +120,31 @@ jobs:
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: silencio-*.tar.gz
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: image
+
+      # skopeo, preinstalled on the runner, pushes the archive unchanged, so its digest is the one attested; only a stable version moves latest
+      - name: Push the image
+        id: image
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          name="ghcr.io/${GITHUB_REPOSITORY,,}"
+          version="${GITHUB_REF_NAME#v}"
+          skopeo login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$GH_TOKEN"
+          skopeo copy --all --preserve-digests --digestfile digest oci-archive:image.tar "docker://$name:$version"
+          case "$version" in *-*) ;; *) skopeo copy --all --preserve-digests "docker://$name:$version" "docker://$name:latest" ;; esac
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          echo "digest=$(cat digest)" >> "$GITHUB_OUTPUT"
+
+      # Lets anyone check the image came from this workflow and commit: gh attestation verify oci://…
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ steps.image.outputs.name }}
+          subject-digest: ${{ steps.image.outputs.digest }}
+          push-to-registry: true
 
       - name: Publish
         env:

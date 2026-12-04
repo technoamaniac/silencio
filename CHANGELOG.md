@@ -4,6 +4,10 @@ All notable changes to silencio. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Added
+
+- **Container image:** each release publishes `ghcr.io/technoamaniac/silencio` for amd64 and arm64, with build provenance, and `deploy/compose.yaml` runs it.
+
 ## [0.1.0] - 2026-12-03
 
 Initial release.
