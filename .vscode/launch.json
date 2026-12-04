@@ -1,0 +1,31 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "serve",
+      "type": "go",
+      "request": "launch",
+      "mode": "auto",
+      "program": "${workspaceFolder}/cmd/silencio",
+      "cwd": "${workspaceFolder}",
+      "args": [
+        "serve"
+      ],
+      "env": {
+        "SILENCIO_RULESETS": "examples/rulesets",
+        "SILENCIO_LISTEN_HTTPS": "127.0.0.1:8443",
+        "SILENCIO_LISTEN_DNS": "127.0.0.1:15353",
+        "SILENCIO_LISTEN_WEB": "127.0.0.1:8443",
+        "SILENCIO_IPV4": "127.0.0.1",
+        "SILENCIO_LOG_LEVEL": "debug"
+      }
+    },
+    {
+      "name": "test current package",
+      "type": "go",
+      "request": "launch",
+      "mode": "test",
+      "program": "${fileDirname}"
+    }
+  ]
+}

@@ -1,0 +1,26 @@
+[Adblock Plus 2.0]
+! Title: Example
+! A ruleset for a fictional app; copy it as a starting point. See docs/RULESETS.md.
+
+! Block ad requests: the client sees a network error, as in a browser.
+||example.com/ads^
+||example.com/telemetry^$method=post
+! Answer with an empty response instead of an error.
+||example.com/beacon^$redirect=nooptext
+! Never block this.
+@@||example.com/ads/required.js
+
+! Make the client fall back from an unreadable endpoint to one silencio can rewrite.
+||example-cdn.net/bundle$method=post
+
+! Remove fields by number on one exact endpoint.
+||api.example.com/v1/item^$protobuf-drop=7|12.3
+
+! Remove queue entries that carry an ad flag or ad-tracking markers.
+||api.example.com/v1/queue^$protobuf-drop-entries=field=2;has=1.50.16;contains=/pagead/adview|/pcs/activeview
+
+! Remove feed items made only of ad elements, then any standalone ad element.
+||api.example.com/v1/feed^$protobuf-prune-items=element=100;type=2.1;types=9001|9002
+
+! Remove ad keys and ad list items from JSON.
+||www.example.com/api/$json-prune=keys=ads|sponsored;items=promotedItem;wrappers=item.content

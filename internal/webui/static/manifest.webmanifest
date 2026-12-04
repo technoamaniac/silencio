@@ -1,0 +1,15 @@
+{
+  "name": "silencio",
+  "short_name": "silencio",
+  "description": "Quietly removes unwanted content from the hosts in your rulesets.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#0e1211",
+  "theme_color": "#1d5c50",
+  "icons": [
+    { "src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/apple-touch-icon.png", "sizes": "180x180", "type": "image/png" }
+  ]
+}

@@ -1,0 +1,63 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: lts/*
+      # Fails if a downloaded module no longer matches go.sum
+      - run: go mod verify
+      - run: make lint
+      - run: make test
+      - run: make bench COUNT=1 BENCHTIME=1x # Each benchmark runs once, so they keep working; timings on CI runners are too noisy to compare.
+      - run: scripts/test-release-notes.sh
+
+  docker:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: make docker VERSION=ci
+      # The image runs as an unprivileged user, so starting it proves the binary's capability survived the build and every port could be bound.
+      - name: Start the image
+        run: |
+          # Mounted as deploy/compose.yaml does: rulesets read-only, and remote/ writable by the image's user.
+          rulesets="$RUNNER_TEMP/rulesets"
+          mkdir -p "$rulesets/remote" && cp examples/rulesets/*.txt "$rulesets/" && sudo chown 65532:65532 "$rulesets/remote"
+          docker run -d --name silencio -v "$rulesets:/rulesets:ro" -v "$rulesets/remote:/rulesets/remote" \
+            -e SILENCIO_ADMIN_PASSWORD="Smoke-$(openssl rand -hex 8)" -e SILENCIO_UPSTREAM_DNS=9.9.9.9 silencio:ci
+          for _ in $(seq 30); do
+            if docker logs silencio 2>&1 | grep -q "silencio started"; then
+              test "$(docker inspect --format '{{.Config.User}}' silencio)" = 65532:65532
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs silencio
+          exit 1

@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#1d5c50" />
+    <title>Rulesets · silencio</title>
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="stylesheet" href="/style.css" />
+    <script src="/rulesets.js" type="module"></script>
+  </head>
+  <body>
+    <div class="shell">
+      <nav class="side" id="nav" aria-label="Pages">
+        <noscript>
+          <a class="tab" href="/overview/">Overview</a>
+          <a class="tab" href="/rulesets/">Rulesets</a>
+          <a class="tab" href="/setup/">Setup</a>
+        </noscript>
+      </nav>
+      <div class="content">
+        <header class="topbar" id="topbar"></header>
+        <div id="banner"></div>
+        <main id="main">
+          <noscript><p class="note warn">Rulesets need JavaScript.</p></noscript>
+          <header class="page-head">
+            <div>
+              <h1>Rulesets</h1>
+              <p id="summary"></p>
+            </div>
+            <div class="toolbar" id="toolbar"></div>
+          </header>
+          <section class="lookup" aria-label="Check a domain">
+            <div id="hosts"></div>
+            <p class="small muted">silencio answers DNS and decrypts HTTPS only for hosts a ruleset names. Every other host goes straight to your usual DNS.</p>
+          </section>
+          <ul class="ruleset-list" id="sets"></ul>
+        </main>
+      </div>
+    </div>
+  </body>
+</html>

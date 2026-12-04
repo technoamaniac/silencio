@@ -1,0 +1,215 @@
+// Package engine decides what happens to each intercepted request and rewrites responses by applying rules.
+package engine
+
+import (
+	"context"
+	"iter"
+	"log/slog"
+	"net/http"
+	"slices"
+	"strings"
+
+	"github.com/technoamaniac/silencio/internal/rule"
+)
+
+// Engine applies rules to requests and responses; its rules never change, and it is safe for concurrent use.
+type Engine struct {
+	allowRules   ruleIndex
+	blockRules   ruleIndex
+	rewriteRules ruleIndex
+	log          *slog.Logger
+}
+
+// New builds an Engine from rules in ruleset order.
+func New(rules []rule.Rule, log *slog.Logger) *Engine {
+	e := &Engine{log: log}
+	for _, r := range rules {
+		switch r.Action {
+		case rule.Allow:
+			e.allowRules.add(r)
+		case rule.Rewrite:
+			e.rewriteRules.add(r)
+		default:
+			e.blockRules.add(r)
+		}
+	}
+
+	return e
+}
+
+// ActionFor returns Allow, Block or Abort for req, and the rule that decided it, nil when no rule matched; as in filter lists, an exception beats any blocking rule.
+func (e *Engine) ActionFor(ctx context.Context, req *http.Request) (rule.Action, *rule.Rule) {
+	host, url := rule.RequestHost(req), rule.RequestURL(req)
+	if r, ok := e.allowRules.first(req.Method, host, url); ok {
+		return rule.Allow, &r
+	}
+
+	r, ok := e.blockRules.first(req.Method, host, url)
+	if !ok {
+		return rule.Allow, nil
+	}
+
+	e.log.InfoContext(ctx, "request blocked", "ruleset", r.Ruleset, "rule", r.Text, "action", r.Action)
+
+	return r.Action, &r
+}
+
+// IsRewritable reports whether a rewrite rule matches req, so the proxy only buffers bodies it must.
+func (e *Engine) IsRewritable(req *http.Request) bool {
+	_, ok := e.rewriteRules.first(req.Method, rule.RequestHost(req), rule.RequestURL(req))
+
+	return ok
+}
+
+// Applied is a rewrite rule that removed something, and how much.
+type Applied struct {
+	Rule    rule.Rule
+	Removed int
+}
+
+// Rewrite is what rewriting one response did; its zero value means the response was left alone.
+type Rewrite struct {
+	Applied    []Applied
+	Removed    int // Items removed by all the applied rules together.
+	SizeBefore int // Decoded body size before and after, in bytes.
+	SizeAfter  int
+}
+
+// RewriteResponse applies every matching rewrite rule in order and leaves the original response untouched if any step fails.
+func (e *Engine) RewriteResponse(ctx context.Context, req *http.Request, resp *http.Response) Rewrite {
+	if resp.StatusCode != http.StatusOK || req.Method == http.MethodHead {
+		return Rewrite{}
+	}
+
+	matching := e.rewriteRules.all(req.Method, rule.RequestHost(req), rule.RequestURL(req))
+	if len(matching) == 0 {
+		return Rewrite{}
+	}
+
+	body, err := readDecodedBody(resp)
+	if err != nil {
+		e.log.WarnContext(ctx, "could not read response body", "path", req.URL.Path, "err", err)
+
+		return Rewrite{}
+	}
+
+	result := Rewrite{SizeBefore: len(body)}
+	for _, r := range matching {
+		applied, err := r.Transform.Apply(ctx, req, body)
+		if err != nil {
+			e.log.WarnContext(ctx, "transform failed, forwarding original body", "ruleset", r.Ruleset, "rule", r.Text, "err", err)
+
+			return Rewrite{}
+		}
+
+		if applied.Removed > 0 {
+			body = applied.Body
+			result.Removed += applied.Removed
+			result.Applied = append(result.Applied, Applied{Rule: r, Removed: applied.Removed})
+		}
+	}
+
+	if result.Removed == 0 {
+		return Rewrite{}
+	}
+
+	texts := make([]string, len(result.Applied))
+	for i, a := range result.Applied {
+		texts[i] = a.Rule.Text
+	}
+
+	e.log.InfoContext(ctx, "response rewritten", "path", req.URL.Path, "rules", texts, "removed", result.Removed)
+	setBody(resp, body)
+	result.SizeAfter = len(body)
+
+	return result
+}
+
+// ruleIndex groups rules by the host they are anchored on, so a request is tried only against its own host's rules and those without one, as ad blockers bucket filters; its zero value is empty and ready to use.
+type ruleIndex struct {
+	rules      []rule.Rule
+	byHost     map[string][]int // Positions in rules, ascending, of the rules for each host.
+	unanchored []int
+}
+
+func (ix *ruleIndex) add(r rule.Rule) {
+	position := len(ix.rules)
+	ix.rules = append(ix.rules, r)
+	if r.Match.Host == "" {
+		ix.unanchored = append(ix.unanchored, position)
+
+		return
+	}
+
+	if ix.byHost == nil {
+		ix.byHost = map[string][]int{}
+	}
+
+	ix.byHost[r.Match.Host] = append(ix.byHost[r.Match.Host], position)
+}
+
+// candidates yields the positions of the rules that can match host: those without a host, then those for host and each of its parent domains.
+func (ix *ruleIndex) candidates(host string) iter.Seq[[]int] {
+	return func(yield func([]int) bool) {
+		if !yield(ix.unanchored) {
+			return
+		}
+
+		for name := host; ; {
+			if positions, ok := ix.byHost[name]; ok && !yield(positions) {
+				return
+			}
+
+			_, rest, found := strings.Cut(name, ".")
+			if !found {
+				return
+			}
+
+			name = rest
+		}
+	}
+}
+
+// first returns the earliest rule in ruleset order that matches.
+func (ix *ruleIndex) first(method, host, url string) (rule.Rule, bool) {
+	best := -1
+	for positions := range ix.candidates(host) {
+		for _, p := range positions {
+			if best >= 0 && p > best {
+				break
+			}
+
+			if ix.rules[p].Match.IsMatch(method, url) {
+				best = p
+
+				break
+			}
+		}
+	}
+
+	if best < 0 {
+		return rule.Rule{}, false
+	}
+
+	return ix.rules[best], true
+}
+
+// all returns every matching rule in ruleset order.
+func (ix *ruleIndex) all(method, host, url string) []rule.Rule {
+	var matched []int
+	for positions := range ix.candidates(host) {
+		for _, p := range positions {
+			if ix.rules[p].Match.IsMatch(method, url) {
+				matched = append(matched, p)
+			}
+		}
+	}
+
+	slices.Sort(matched)
+	rules := make([]rule.Rule, len(matched))
+	for i, p := range matched {
+		rules[i] = ix.rules[p]
+	}
+
+	return rules
+}

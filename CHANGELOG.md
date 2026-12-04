@@ -1,0 +1,23 @@
+# Changelog
+
+All notable changes to silencio. The format follows [Keep a Changelog](https://keepachangelog.com/), and versions follow [Semantic Versioning](https://semver.org/).
+
+## [Unreleased]
+
+Initial release.
+
+### Added
+
+- **DNS-steered filtering:** devices use silencio as their DNS server. It answers the hosts named in rulesets with its own address and forwards every other lookup to the upstream DNS, caching the answers.
+- **TLS interception:** the proxy decrypts only ruleset hosts with its own root CA, blocks requests or rewrites response bodies, and re-encrypts them. If a rewrite fails, the original response goes through.
+- **Declarative rulesets:** Adblock Plus–style filter lists, plus modifiers that edit protobuf and JSON bodies by field or path.
+- **Remote rulesets:** `SILENCIO_REMOTE_RULESETS` lists HTTPS URLs that are downloaded, checked for changes every `SILENCIO_REMOTE_REFRESH_INTERVAL` and saved in `rulesets/remote/`, with how each check went kept in the database. They may only block: body edits need `SILENCIO_TRUSTED_REMOTE_RULESETS`, and every reload logs the hosts it starts intercepting.
+- **No open relay:** HTTPS for a host silencio doesn't intercept is closed, except for an hour after a reload stops intercepting it.
+- **Loop detection:** at startup silencio sends a random probe upstream, as CoreDNS's `loop` plugin does, and stops if the upstream DNS sends it back.
+- **Web UI over HTTPS:** a setup page and the root certificate download for everyone on the network. The admin also sees the overview, live feed, devices, rulesets (with a domain checker) and remote rulesets, and can refresh them now.
+- **A stored admin:** `SILENCIO_ADMIN_USERNAME` and `SILENCIO_ADMIN_PASSWORD` are required and silencio will not start without them. The password is saved as a hash, and changing it ends every sign-in.
+- **Short-lived sign-ins:** a 15-minute access token and a single-use refresh token, kept as hashes and sent as `__Host-` cookies. A sign-in ends after a day whatever is refreshed, using a spent refresh token ends it early, and at most ten are kept per user. Sign-in attempts are limited to ten at once and ten a minute per client address, and a right password clears them.
+- **Rate limits:** `SILENCIO_DNS_RATE`, `SILENCIO_HTTPS_RATE` and `SILENCIO_API_RATE` limit each client address (an IPv6 /64 counts as one) with a token bucket: DNS queries over it get no reply, HTTPS connections are closed and API requests get 429.
+- **Admin-only API:** every `/api` endpoint except `status` and `session` refuses everyone until the admin signs in.
+- **Counts, not history:** per-hour counts and each device's hostname and last-seen time are kept in SQLite for 30 days; the live feed stays in memory.
+- A container image that runs as an unprivileged user, and a compose file.

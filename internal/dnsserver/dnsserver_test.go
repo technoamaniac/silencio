@@ -1,0 +1,424 @@
+package dnsserver
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"math"
+	"net"
+	"net/netip"
+	"slices"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/miekg/dns"
+
+	"github.com/technoamaniac/silencio/internal/activity"
+	"github.com/technoamaniac/silencio/internal/domains"
+	"github.com/technoamaniac/silencio/internal/limiter"
+)
+
+// startServer runs a Server on local UDP and TCP ports and returns their address.
+func startServer(t *testing.T, ipv6 netip.Addr, upstream ...netip.AddrPort) string {
+	t.Helper()
+
+	return startRecordingServer(t, nil, ipv6, upstream...)
+}
+
+// startRecordingServer is startServer that also reports every lookup to recorder.
+func startRecordingServer(t *testing.T, recorder Recorder, ipv6 netip.Addr, upstream ...netip.AddrPort) string {
+	t.Helper()
+
+	return serveConfig(t, &Config{Upstream: upstream, Recorder: recorder, IPv6: ipv6})
+}
+
+// listenBoth returns a UDP and a TCP socket on the same free local port; the TCP port may be taken by someone else, so it tries again.
+func listenBoth(t testing.TB) (net.PacketConn, net.Listener) {
+	t.Helper()
+
+	for range 20 {
+		packetConn, err := net.ListenPacket("udp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		listener, err := net.Listen("tcp", packetConn.LocalAddr().String())
+		if err == nil {
+			return packetConn, listener
+		}
+
+		packetConn.Close()
+	}
+
+	t.Fatal("no local port is free for both UDP and TCP")
+
+	return nil, nil
+}
+
+// serveConfig starts a server for cfg, answering for example.com with 192.0.2.10, and returns its address.
+func serveConfig(t testing.TB, cfg *Config) string {
+	t.Helper()
+
+	packetConn, listener := listenBoth(t)
+	cfg.Domains, cfg.IPv4, cfg.Log = domains.NewSet([]string{"example.com"}), netip.MustParseAddr("192.0.2.10"), slog.New(slog.DiscardHandler)
+	server := New(cfg)
+	ctx, cancel := context.WithCancel(context.Background())
+	served := make(chan error)
+	go func() { served <- server.Serve(ctx, packetConn, listener) }()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-served; err != nil {
+			t.Errorf("Serve returned %v after cancel, want nil", err)
+		}
+	})
+
+	return packetConn.LocalAddr().String()
+}
+
+func TestAnswers(t *testing.T) {
+	addr := startServer(t, netip.Addr{})
+	tests := []struct {
+		name      string
+		qname     string
+		qtype     uint16
+		wantRcode int
+		wantIP    string
+	}{
+		{name: "A for intercepted host", qname: "api.example.com.", qtype: dns.TypeA, wantRcode: dns.RcodeSuccess, wantIP: "192.0.2.10"},
+		{name: "case-insensitive", qname: "API.Example.COM.", qtype: dns.TypeA, wantRcode: dns.RcodeSuccess, wantIP: "192.0.2.10"},
+		{name: "AAAA without IPv6 is empty", qname: "example.com.", qtype: dns.TypeAAAA, wantRcode: dns.RcodeSuccess},
+		{name: "HTTPS is empty, defeating ECH", qname: "example.com.", qtype: dns.TypeHTTPS, wantRcode: dns.RcodeSuccess},
+		{name: "SVCB is empty", qname: "example.com.", qtype: dns.TypeSVCB, wantRcode: dns.RcodeSuccess},
+		{name: "other host refused without upstream", qname: "example.net.", qtype: dns.TypeA, wantRcode: dns.RcodeRefused},
+		{name: "lookalike refused without upstream", qname: "notexample.com.", qtype: dns.TypeA, wantRcode: dns.RcodeRefused},
+	}
+	for _, network := range []string{"udp", "tcp"} {
+		client := &dns.Client{Net: network}
+		for _, tt := range tests {
+			t.Run(network+" "+tt.name, func(t *testing.T) {
+				reply, _, err := client.ExchangeContext(t.Context(), new(dns.Msg).SetQuestion(tt.qname, tt.qtype), addr)
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				if reply.Rcode != tt.wantRcode {
+					t.Errorf("%s %s rcode = %s, want %s", tt.qname, dns.TypeToString[tt.qtype], dns.RcodeToString[reply.Rcode], dns.RcodeToString[tt.wantRcode])
+				}
+
+				var gotIP string
+				if len(reply.Answer) == 1 {
+					gotIP = reply.Answer[0].(*dns.A).A.String()
+				}
+
+				if len(reply.Answer) > 1 || gotIP != tt.wantIP {
+					t.Errorf("%s %s answer = %v, want %q", tt.qname, dns.TypeToString[tt.qtype], reply.Answer, tt.wantIP)
+				}
+			})
+		}
+	}
+}
+
+func TestAAAAWithIPv6(t *testing.T) {
+	addr := startServer(t, netip.MustParseAddr("2001:db8::10"))
+	reply, _, err := new(dns.Client).ExchangeContext(t.Context(), new(dns.Msg).SetQuestion("api.example.com.", dns.TypeAAAA), addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(reply.Answer) != 1 || reply.Answer[0].(*dns.AAAA).AAAA.String() != "2001:db8::10" {
+		t.Errorf("AAAA answer = %v, want 2001:db8::10", reply.Answer)
+	}
+}
+
+// upstream is a stand-in upstream server and how many queries it has received.
+type upstream struct {
+	addr    netip.AddrPort
+	queries atomic.Int64
+	lost    atomic.Int64 // How many of the next queries go unanswered, as if the packets were lost.
+}
+
+// startUpstream runs an upstream on local UDP and TCP ports that answers every A query with count addresses, each with a TTL of 60.
+func startUpstream(t testing.TB, count int) *upstream {
+	t.Helper()
+
+	packetConn, listener := listenBoth(t)
+	u := &upstream{addr: netip.MustParseAddrPort(packetConn.LocalAddr().String())}
+	handler := dns.HandlerFunc(func(w dns.ResponseWriter, query *dns.Msg) {
+		// The loop probe is answered but not counted, so it doesn't disturb what the tests count.
+		if query.Question[0].Qtype == dns.TypeHINFO {
+			_ = w.WriteMsg(new(dns.Msg).SetRcode(query, dns.RcodeNameError))
+
+			return
+		}
+
+		u.queries.Add(1)
+		if u.lost.Add(-1) >= 0 {
+			return
+		}
+
+		reply := new(dns.Msg).SetReply(query)
+		for i := range count {
+			header := dns.RR_Header{Name: query.Question[0].Name, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 60}
+			reply.Answer = append(reply.Answer, &dns.A{Hdr: header, A: net.IPv4(192, 0, 2, byte(i+1))})
+		}
+
+		_ = w.WriteMsg(reply)
+	})
+	servers := []*dns.Server{{PacketConn: packetConn, Handler: handler}, {Listener: listener, Handler: handler}}
+	for _, server := range servers {
+		go func() { _ = server.ActivateAndServe() }()
+		t.Cleanup(func() { _ = server.Shutdown() })
+	}
+
+	return u
+}
+
+func TestForwards(t *testing.T) {
+	const dead = math.MaxInt64 // An upstream that loses every query.
+	tests := []struct {
+		name        string
+		network     string
+		answers     int     // Addresses each upstream answers with.
+		lost        []int64 // One upstream per entry, losing that many queries.
+		unreachable bool    // Put a port nobody listens on first.
+		lookups     int     // Of different names, one after another; defaults to 1.
+		wantRcode   int
+		wantCount   int
+		wantTC      bool
+		wantAsked   []int64 // How many queries each upstream received.
+	}{
+		{name: "udp", network: "udp", answers: 1, lost: []int64{0}, wantCount: 1, wantAsked: []int64{1}},
+		{name: "tcp", network: "tcp", answers: 1, lost: []int64{0}, wantCount: 1, wantAsked: []int64{1}},
+		{name: "next upstream after a failure", network: "udp", answers: 1, lost: []int64{0}, unreachable: true, wantCount: 1, wantAsked: []int64{1}},
+		{name: "silent upstream raced, then skipped", network: "udp", answers: 1, lost: []int64{dead, 0}, lookups: 2, wantCount: 1, wantAsked: []int64{1, 2}},
+		{name: "lost packet resent to a single upstream", network: "udp", answers: 1, lost: []int64{1}, wantCount: 1, wantAsked: []int64{2}},
+		{name: "large answer truncated over udp", network: "udp", answers: 40, lost: []int64{0}, wantTC: true, wantAsked: []int64{1}},
+		{name: "large answer whole over tcp", network: "tcp", answers: 40, lost: []int64{0}, wantCount: 40, wantAsked: []int64{1}},
+		{name: "every upstream fails", network: "udp", unreachable: true, wantRcode: dns.RcodeServerFailure},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var upstreams []*upstream
+			var addrs []netip.AddrPort
+			if tt.unreachable {
+				addrs = append(addrs, netip.MustParseAddrPort("127.0.0.1:1"))
+			}
+
+			for _, lost := range tt.lost {
+				u := startUpstream(t, tt.answers)
+				u.lost.Store(lost)
+				upstreams = append(upstreams, u)
+				addrs = append(addrs, u.addr)
+			}
+
+			addr := startServer(t, netip.Addr{}, addrs...)
+			client := &dns.Client{Net: tt.network}
+			var reply *dns.Msg
+			for i := range max(tt.lookups, 1) {
+				var err error
+				reply, _, err = client.ExchangeContext(t.Context(), new(dns.Msg).SetQuestion(fmt.Sprintf("n%d.example.net.", i), dns.TypeA), addr)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			if reply.Rcode != tt.wantRcode || reply.Truncated != tt.wantTC || (!tt.wantTC && len(reply.Answer) != tt.wantCount) {
+				t.Errorf("last lookup over %s = rcode %s, truncated %t, %d answers, want %s, %t, %d",
+					tt.network, dns.RcodeToString[reply.Rcode], reply.Truncated, len(reply.Answer), dns.RcodeToString[tt.wantRcode], tt.wantTC, tt.wantCount)
+			}
+
+			var asked []int64
+			for _, u := range upstreams {
+				asked = append(asked, u.queries.Load())
+			}
+
+			if !slices.Equal(asked, tt.wantAsked) {
+				t.Errorf("queries received by each upstream = %v, want %v", asked, tt.wantAsked)
+			}
+		})
+	}
+}
+
+func TestInterceptedHostsAreNotForwarded(t *testing.T) {
+	addr := startServer(t, netip.Addr{}, startUpstream(t, 1).addr)
+	reply, _, err := new(dns.Client).ExchangeContext(t.Context(), new(dns.Msg).SetQuestion("api.example.com.", dns.TypeHTTPS), addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(reply.Answer) != 0 {
+		t.Errorf("api.example.com HTTPS answer = %v, want empty even with an upstream", reply.Answer)
+	}
+}
+
+type recorded chan activity.Event
+
+func (r recorded) Record(event activity.Event) { r <- event }
+
+func TestLookupsAreRecorded(t *testing.T) {
+	events := make(recorded, 3)
+	good := startUpstream(t, 1).addr
+	addr := startRecordingServer(t, events, netip.Addr{}, good)
+	failing := startRecordingServer(t, events, netip.Addr{}, netip.MustParseAddrPort("127.0.0.1:1"))
+
+	for _, q := range []struct{ server, name string }{{addr, "api.example.com."}, {addr, "example.net."}, {failing, "example.org."}} {
+		if _, _, err := new(dns.Client).ExchangeContext(t.Context(), new(dns.Msg).SetQuestion(q.name, dns.TypeA), q.server); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// A server records after it replies, so the events may arrive in any order.
+	got := map[string]activity.Event{}
+	for range 3 {
+		event := <-events
+		got[event.Host] = event
+	}
+
+	for _, want := range []struct{ host, action string }{{"api.example.com", activity.Intercepted}, {"example.net", activity.Forwarded}, {"example.org", activity.Failed}} {
+		event := got[want.host]
+		if event.Host != want.host || event.Action != want.action || event.Kind != activity.KindDNS || event.QType != "A" || !event.Client.IP.IsLoopback() {
+			t.Errorf("event = %+v, want a %s DNS event for %s from loopback", event, want.action, want.host)
+		}
+	}
+}
+
+func TestClientsOutsideTheAllowedRangesGetNoAnswer(t *testing.T) {
+	addr := serveConfig(t, &Config{AllowedClients: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}})
+	for _, network := range []string{"udp", "tcp"} {
+		client := &dns.Client{Net: network, Timeout: 200 * time.Millisecond}
+		if reply, _, err := client.Exchange(new(dns.Msg).SetQuestion("example.com.", dns.TypeA), addr); err == nil {
+			t.Errorf("%s query from 127.0.0.1 with only 10.0.0.0/8 allowed = %v, want no answer", network, reply)
+		}
+	}
+}
+
+func TestLookup(t *testing.T) {
+	unreachable := netip.MustParseAddrPort("127.0.0.1:1")
+	tests := []struct {
+		name          string
+		cachedAge     time.Duration // How old the cached answer is; zero for none.
+		upstreamDown  bool
+		wantRcode     int
+		wantTTL       uint32
+		wantQueries   int64 // Asked of the upstream, by both lookups and any refresh.
+		wantRefreshed bool  // Whether the cache holds a new answer afterwards.
+	}{
+		{name: "asks upstream once, then answers from the cache", wantTTL: 60, wantQueries: 1},
+		{name: "refreshes in the background near expiry", cachedAge: 55 * time.Second, wantTTL: 5, wantQueries: 1, wantRefreshed: true},
+		{name: "asks upstream again after expiry", cachedAge: 61 * time.Second, wantTTL: 60, wantQueries: 1},
+		{name: "expired answer when no upstream answers", cachedAge: 61 * time.Second, upstreamDown: true, wantTTL: staleTTL},
+		{name: "failure with nothing cached", upstreamDown: true, wantRcode: dns.RcodeServerFailure},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			up := startUpstream(t, 1)
+			server := New(&Config{Upstream: []netip.AddrPort{up.addr}, Log: slog.New(slog.DiscardHandler)})
+			if tt.upstreamDown {
+				server.cfg.Upstream = []netip.AddrPort{unreachable}
+			}
+
+			query := new(dns.Msg).SetQuestion("example.net.", dns.TypeA)
+			if tt.cachedAge > 0 {
+				server.cache.put(query, upstreamReply(dns.RcodeSuccess, aRecord(60)), time.Now().Add(-tt.cachedAge))
+			}
+
+			got := server.lookup(t.Context(), query, false)
+			server.lookup(t.Context(), query, false)
+			server.refreshes.Wait()
+
+			var ttl uint32
+			if len(got.Answer) > 0 {
+				ttl = got.Answer[0].Header().Ttl
+			}
+
+			if got.Rcode != tt.wantRcode || ttl != tt.wantTTL || up.queries.Load() != tt.wantQueries {
+				t.Errorf("lookup = rcode %s, TTL %d, %d upstream queries, want %s, %d, %d",
+					dns.RcodeToString[got.Rcode], ttl, up.queries.Load(), dns.RcodeToString[tt.wantRcode], tt.wantTTL, tt.wantQueries)
+			}
+
+			if cached, _, _ := server.cache.get(query, time.Now()); tt.wantRefreshed && cached.Answer[0].Header().Ttl != 60 {
+				t.Errorf("cached TTL after refresh = %d, want 60", cached.Answer[0].Header().Ttl)
+			}
+		})
+	}
+}
+
+// lookups records the hosts a Resolver was asked about.
+type lookups chan string
+
+func (l lookups) LookupHost(_ context.Context, host string) ([]netip.Addr, error) {
+	l <- host
+
+	return nil, nil
+}
+
+func TestInterceptedHostsAreLookedUpAhead(t *testing.T) {
+	asked := make(lookups, 2)
+	addr := serveConfig(t, &Config{Resolver: asked})
+	for _, q := range []struct {
+		name  string
+		qtype uint16
+	}{{"www.example.com.", dns.TypeHTTPS}, {"API.example.com.", dns.TypeA}} {
+		if _, _, err := new(dns.Client).ExchangeContext(t.Context(), new(dns.Msg).SetQuestion(q.name, q.qtype), addr); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if got := <-asked; got != "api.example.com" {
+		t.Errorf("looked up %q ahead, want api.example.com: only A and AAAA queries, in lower case", got)
+	}
+}
+
+func TestClientsOverTheirLimitGetNoAnswer(t *testing.T) {
+	addr := serveConfig(t, &Config{Limiter: limiter.New(&limiter.Config{Rate: 0.001, Burst: 2})}) // Two queries in a burst.
+	client := &dns.Client{Timeout: 200 * time.Millisecond}
+	for i := range 2 {
+		if _, _, err := client.Exchange(new(dns.Msg).SetQuestion("example.com.", dns.TypeA), addr); err != nil {
+			t.Fatalf("query %d within the limit: %v", i+1, err)
+		}
+	}
+
+	if reply, _, err := client.Exchange(new(dns.Msg).SetQuestion("example.com.", dns.TypeA), addr); err == nil {
+		t.Errorf("third query within a moment = %v, want no answer", reply)
+	}
+}
+
+func TestServeStopsWhenTheUpstreamLoopsBack(t *testing.T) {
+	packetConn, listener := listenBoth(t)
+	silencio := packetConn.LocalAddr().String()
+
+	// The upstream forwards every query to silencio, as a router whose DNS server is set to silencio would.
+	upstreamConn, upstreamListener := listenBoth(t)
+	handler := dns.HandlerFunc(func(w dns.ResponseWriter, query *dns.Msg) {
+		reply, _, err := (&dns.Client{Timeout: time.Second}).Exchange(query, silencio)
+		if err != nil {
+			reply = new(dns.Msg).SetRcode(query, dns.RcodeServerFailure)
+		}
+
+		_ = w.WriteMsg(reply)
+	})
+	for _, server := range []*dns.Server{{PacketConn: upstreamConn, Handler: handler}, {Listener: upstreamListener, Handler: handler}} {
+		go func() { _ = server.ActivateAndServe() }()
+		t.Cleanup(func() { _ = server.Shutdown() })
+	}
+
+	server := New(&Config{
+		Domains:  domains.NewSet([]string{"example.com"}),
+		IPv4:     netip.MustParseAddr("192.0.2.10"),
+		Upstream: []netip.AddrPort{netip.MustParseAddrPort(upstreamConn.LocalAddr().String())},
+		Log:      slog.New(slog.DiscardHandler),
+	})
+	served := make(chan error, 1)
+	go func() { served <- server.Serve(t.Context(), packetConn, listener) }()
+
+	select {
+	case err := <-served:
+		if !errors.Is(err, ErrLoop) {
+			t.Errorf("Serve with an upstream that forwards to silencio = %v, want ErrLoop", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Serve with an upstream that forwards to silencio kept running, want ErrLoop")
+	}
+}

@@ -1,0 +1,144 @@
+package controllers
+
+import (
+	"cmp"
+	"log/slog"
+	"net/http"
+	"time"
+
+	"github.com/technoamaniac/silencio/internal/ruleset/source"
+	"github.com/technoamaniac/silencio/internal/services/rulesets"
+)
+
+// Rulesets is the controller for what is loaded and the remote rulesets.
+type Rulesets struct {
+	service rulesets.Service
+	log     *slog.Logger
+}
+
+// NewRulesets returns the Rulesets controller for service.
+func NewRulesets(service rulesets.Service, log *slog.Logger) *Rulesets {
+	return &Rulesets{service: service, log: log}
+}
+
+// Register adds the endpoints to mux; the service refuses anyone but the admin.
+func (c *Rulesets) Register(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/rulesets", c.list)
+	mux.HandleFunc("GET /api/check", c.check)
+	mux.HandleFunc("GET /api/remote-rulesets", c.listRemote)
+	mux.HandleFunc("POST /api/remote-rulesets/refresh", c.refreshRemote)
+}
+
+// list lists what is loaded, without any remote ruleset's URL.
+func (c *Rulesets) list(w http.ResponseWriter, req *http.Request) {
+	type skippedLine struct {
+		Line   int    `json:"line"`
+		Text   string `json:"text"`
+		Reason string `json:"reason"`
+	}
+	type rulesetInfo struct {
+		Name    string        `json:"name"`
+		Key     string        `json:"key"`
+		Source  string        `json:"source"`
+		Rules   int           `json:"rules"`
+		Hosts   int           `json:"hosts"`
+		Skipped []skippedLine `json:"skipped"`
+	}
+
+	loaded, err := c.service.GetLoaded(req.Context())
+	if err != nil {
+		fail(w, req, c.log, err, "could not read the rulesets")
+
+		return
+	}
+
+	list := []rulesetInfo{}
+	for _, rs := range loaded.Rulesets {
+		info := rulesetInfo{Name: rs.Name, Key: rs.Key, Source: cmp.Or(rs.Source, source.LocalName), Rules: len(rs.Rules), Hosts: rs.Domains.Len(), Skipped: []skippedLine{}}
+		for _, skipped := range rs.Skipped {
+			info.Skipped = append(info.Skipped, skippedLine{Line: skipped.Line, Text: skipped.Text, Reason: skipped.Reason})
+		}
+
+		list = append(list, info)
+	}
+
+	writeJSON(w, list)
+}
+
+// check says whether silencio intercepts a domain and which rulesets make it do so.
+func (c *Rulesets) check(w http.ResponseWriter, req *http.Request) {
+	checked, err := c.service.CheckHost(req.Context(), req.URL.Query().Get("host"))
+	if err != nil {
+		fail(w, req, c.log, err, "could not check the host")
+
+		return
+	}
+
+	type match struct {
+		List  string `json:"list"`
+		Entry string `json:"entry"`
+	}
+	matches := []match{}
+	for _, m := range checked.Matches {
+		matches = append(matches, match{List: m.List, Entry: m.Entry})
+	}
+
+	writeJSON(w, struct {
+		Host        string  `json:"host"`
+		Intercepted bool    `json:"intercepted"`
+		Matches     []match `json:"matches"`
+	}{checked.Host, len(matches) > 0, matches})
+}
+
+// listRemote reports how each remote ruleset was last downloaded; its URL can hold an access token, so only the admin sees it.
+func (c *Rulesets) listRemote(w http.ResponseWriter, req *http.Request) {
+	type remoteInfo struct {
+		URL         string    `json:"url"`
+		Key         string    `json:"key"`
+		LastChecked time.Time `json:"lastChecked,omitzero"`
+		LastChanged time.Time `json:"lastChanged,omitzero"`
+		Bytes       int64     `json:"bytes"`
+		Error       string    `json:"error,omitempty"`
+	}
+
+	statuses, err := c.service.GetRemoteRulesets(req.Context())
+	if err != nil {
+		fail(w, req, c.log, err, "could not list the remote rulesets")
+
+		return
+	}
+
+	list := []remoteInfo{}
+	for _, st := range statuses {
+		list = append(list, remoteInfo{URL: st.URL, Key: st.Key, LastChecked: derefTime(st.LastChecked), LastChanged: derefTime(st.LastChanged), Bytes: st.Bytes, Error: st.Error})
+	}
+
+	writeJSON(w, list)
+}
+
+// refreshRemote downloads every remote ruleset now and answers once done, or 202 if a refresh was already running; the SameSite=Strict session cookie keeps other sites from calling it.
+func (c *Rulesets) refreshRemote(w http.ResponseWriter, req *http.Request) {
+	started, err := c.service.RefreshRemoteRulesets(req.Context())
+	if err != nil {
+		fail(w, req, c.log, err, "could not refresh the remote rulesets")
+
+		return
+	}
+
+	if !started {
+		w.WriteHeader(http.StatusAccepted)
+
+		return
+	}
+
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// derefTime is *t in UTC, or the zero time for nil.
+func derefTime(t *time.Time) time.Time {
+	if t == nil {
+		return time.Time{}
+	}
+
+	return t.UTC()
+}

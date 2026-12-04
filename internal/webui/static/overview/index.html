@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#1d5c50" />
+    <title>Overview · silencio</title>
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="stylesheet" href="/style.css" />
+    <script src="/overview.js" type="module"></script>
+  </head>
+  <body>
+    <div class="shell">
+      <nav class="side" id="nav" aria-label="Pages">
+        <noscript>
+          <a class="tab" href="/overview/">Overview</a>
+          <a class="tab" href="/rulesets/">Rulesets</a>
+          <a class="tab" href="/setup/">Setup</a>
+        </noscript>
+      </nav>
+      <div class="content">
+        <header class="topbar" id="topbar"></header>
+        <div id="banner"></div>
+        <main id="main">
+          <noscript><p class="note warn">The overview needs JavaScript.</p></noscript>
+          <header class="page-head">
+            <div>
+              <h1>Overview</h1>
+              <p class="facts" id="health"></p>
+            </div>
+            <div class="segmented" role="group" aria-label="Range" id="ranges">
+              <button type="button" data-range="24h" aria-pressed="false">24 h</button>
+              <button type="button" data-range="7d" aria-pressed="true">7 d</button>
+              <button type="button" data-range="30d" aria-pressed="false">30 d</button>
+            </div>
+          </header>
+          <section class="tiles" id="tiles" aria-label="Totals"></section>
+          <section class="card" aria-labelledby="chart-title">
+            <h2 id="chart-title">Requests on intercepted hosts</h2>
+            <p class="chart-focus" id="focus" aria-live="polite"></p>
+            <div class="chart">
+              <div class="chart-y" id="axis" aria-hidden="true"></div>
+              <svg id="bars" role="group" aria-labelledby="chart-title" preserveAspectRatio="none"></svg>
+              <div class="chart-x" id="ticks" aria-hidden="true"></div>
+            </div>
+            <div class="chart-foot">
+              <p class="muted small">Only hosts in your <a href="/rulesets/">rulesets</a> are counted here. Everything else went straight to your usual DNS.</p>
+              <div class="legend" id="legend"></div>
+            </div>
+          </section>
+          <div class="cards" id="tops" hidden></div>
+        </main>
+      </div>
+    </div>
+  </body>
+</html>

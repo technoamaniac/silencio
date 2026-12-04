@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#1d5c50" />
+    <title>Live · silencio</title>
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="stylesheet" href="/style.css" />
+    <script src="/live.js" type="module"></script>
+  </head>
+  <body>
+    <div class="shell">
+      <nav class="side" id="nav" aria-label="Pages">
+        <noscript>
+          <a class="tab" href="/overview/">Overview</a>
+          <a class="tab" href="/rulesets/">Rulesets</a>
+          <a class="tab" href="/setup/">Setup</a>
+        </noscript>
+      </nav>
+      <div class="content">
+        <header class="topbar" id="topbar"></header>
+        <div id="banner"></div>
+        <main id="main">
+          <noscript><p class="note warn">The live feed needs JavaScript.</p></noscript>
+          <header class="page-head">
+            <div>
+              <h1>Live</h1>
+              <p id="since"></p>
+            </div>
+            <div class="toolbar">
+              <span class="status-pill" id="stream" role="status" data-state="reconnecting"></span>
+              <button class="button plain compact" type="button" id="pause" aria-pressed="false"></button>
+            </div>
+          </header>
+          <section class="strip" id="tiles" aria-label="Totals"></section>
+          <section class="toolbar filters" aria-label="Filters">
+            <label class="search">
+              <span class="sr-only">Search host, path, device or rule</span>
+              <span id="search-icon"></span>
+              <input type="search" id="search" placeholder="Search" autocomplete="off" spellcheck="false" />
+            </label>
+            <label class="pickbox">Device
+              <select id="device"><option value="">All devices</option></select>
+            </label>
+            <details class="menu" id="show">
+              <summary class="pickbox">Show <strong id="show-summary"></strong><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></summary>
+              <div class="menu-panel" role="group" aria-label="Show" id="chips"></div>
+            </details>
+          </section>
+          <section class="feed" aria-label="Events">
+            <button class="new-pill" type="button" id="new" hidden></button>
+            <div class="feed-head" aria-hidden="true"><span>Time</span><span>Device</span><span>Action</span><span>Host and path</span><span>Detail</span></div>
+            <div id="events"></div>
+            <div class="empty" id="empty" hidden>
+              <span id="empty-icon"></span>
+              <h2>Quiet so far</h2>
+              <p>Nothing has matched yet. silencio only acts on the hosts in your rulesets, so lookups for every other host are passed straight to your usual DNS and never show up here as blocked or rewritten.</p>
+            </div>
+          </section>
+          <dialog class="sheet" id="sheet" aria-labelledby="sheet-title"></dialog>
+        </main>
+      </div>
+    </div>
+  </body>
+</html>

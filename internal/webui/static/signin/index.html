@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#1d5c50" />
+    <title>Admin sign in · silencio</title>
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="stylesheet" href="/style.css" />
+    <script src="/signin.js" type="module"></script>
+  </head>
+  <body>
+    <div class="shell">
+      <nav class="side" id="nav" aria-label="Pages">
+        <noscript>
+          <a class="tab" href="/overview/">Overview</a>
+          <a class="tab" href="/rulesets/">Rulesets</a>
+          <a class="tab" href="/setup/">Setup</a>
+        </noscript>
+      </nav>
+      <div class="content">
+        <header class="topbar" id="topbar"></header>
+        <div id="banner"></div>
+        <main id="main">
+          <noscript><p class="note warn">Signing in needs JavaScript.</p></noscript>
+          <div class="narrow" id="card"></div>
+        </main>
+      </div>
+    </div>
+  </body>
+</html>
