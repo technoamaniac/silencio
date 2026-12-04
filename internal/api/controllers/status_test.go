@@ -31,7 +31,7 @@ func decode[T any](t *testing.T, resp *http.Response) T {
 func newRoot(t *testing.T) *x509.Certificate {
 	t.Helper()
 
-	ca, err := certauthority.LoadOrCreate(t.TempDir())
+	ca, err := certauthority.LoadOrCreate(t.TempDir(), "")
 	if err != nil {
 		t.Fatal(err)
 	}

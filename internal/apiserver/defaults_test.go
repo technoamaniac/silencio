@@ -40,6 +40,10 @@ func TestWithDefaults(t *testing.T) {
 					t.Errorf("UpstreamDNS = %v, want %v", cfg.UpstreamDNS, want)
 				}
 
+				if want, err := os.Hostname(); err != nil || cfg.CAName != want {
+					t.Errorf("CAName = %q, want this host's name %q (%v)", cfg.CAName, want, err)
+				}
+
 				for addr, want := range map[string]bool{"192.168.1.20": true, "127.0.0.1": true, "fe80::1": true, "2001:db8:1:2::99": true, "203.0.113.7": false, "2001:db8:9::1": false} {
 					if got := cfg.AllowedClients.HasAddr(netip.MustParseAddr(addr)); got != want {
 						t.Errorf("AllowedClients.HasAddr(%s) = %v, want %v", addr, got, want)
@@ -49,9 +53,13 @@ func TestWithDefaults(t *testing.T) {
 		},
 		{
 			name:       "what is set is kept",
-			cfg:        config.Config{IPv4: netip.MustParseAddr("10.0.0.5"), UpstreamDNS: []netip.AddrPort{netip.MustParseAddrPort("10.0.0.1:53")}},
+			cfg:        config.Config{IPv4: netip.MustParseAddr("10.0.0.5"), CAName: "blackhole", UpstreamDNS: []netip.AddrPort{netip.MustParseAddrPort("10.0.0.1:53")}},
 			resolvConf: "/nonexistent/resolv.conf",
 			check: func(t *testing.T, cfg *config.Config) {
+				if cfg.CAName != "blackhole" {
+					t.Errorf("CAName = %q, want the one set", cfg.CAName)
+				}
+
 				if want := []netip.AddrPort{netip.MustParseAddrPort("10.0.0.1:53")}; !slices.Equal(cfg.UpstreamDNS, want) {
 					t.Errorf("UpstreamDNS = %v, want %v", cfg.UpstreamDNS, want)
 				}

@@ -25,7 +25,7 @@ type fixture struct {
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
 
-	ca, err := certauthority.LoadOrCreate(t.TempDir())
+	ca, err := certauthority.LoadOrCreate(t.TempDir(), "")
 	if err != nil {
 		t.Fatal(err)
 	}

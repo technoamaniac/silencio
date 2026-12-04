@@ -74,6 +74,7 @@ Settings are `SILENCIO_*` variables, read from the environment or a `.env` file.
 | `SILENCIO_TRUSTED_REMOTE_RULESETS`       | none                       | Remote rulesets that may also edit response bodies                   |
 | `SILENCIO_REMOTE_REFRESH_INTERVAL`       | `24h`                      | How often remote rulesets are downloaded                             |
 | `SILENCIO_DATA`                          | `data`                     | Root CA and database                                                 |
+| `SILENCIO_CA_NAME`                       | this host's name           | Name in a new root certificate; anyone can read it                   |
 | `SILENCIO_LISTEN_HTTPS`                  | `:443`                     | Intercepted HTTPS                                                    |
 | `SILENCIO_LISTEN_DNS`                    | `:53`                      | DNS, UDP and TCP                                                     |
 | `SILENCIO_LISTEN_WEB`                    | `:8443`                    | Web UI                                                               |

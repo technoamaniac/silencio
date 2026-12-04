@@ -92,7 +92,7 @@ func New(ctx context.Context, cfg *config.Config, log *slog.Logger, version stri
 
 	zones := lib.Hosts()
 
-	ca, err := certauthority.LoadOrCreate(cfg.DataDir)
+	ca, err := certauthority.LoadOrCreate(cfg.DataDir, cfg.CAName)
 	if err != nil {
 		return nil, fmt.Errorf("loading root certificate: %w", err)
 	}

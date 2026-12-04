@@ -94,7 +94,7 @@ func newAPI(t *testing.T) *API {
 func newLimitedAPI(t *testing.T, limiter middleware.Limiter) *API {
 	t.Helper()
 
-	ca, err := certauthority.LoadOrCreate(t.TempDir())
+	ca, err := certauthority.LoadOrCreate(t.TempDir(), "")
 	if err != nil {
 		t.Fatal(err)
 	}

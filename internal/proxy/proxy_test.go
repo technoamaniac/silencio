@@ -86,7 +86,7 @@ func startProxyWith(t testing.TB, configure func(*Config)) *testSetup {
 	setup.upstream.StartTLS()
 	t.Cleanup(setup.upstream.Close)
 
-	ca, err := certauthority.LoadOrCreate(t.TempDir())
+	ca, err := certauthority.LoadOrCreate(t.TempDir(), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -194,7 +194,7 @@ func TestInterceptedRequests(t *testing.T) {
 				t.Errorf("protocol = %s, want HTTP/%d", resp.Proto, map[bool]int{true: 2, false: 1}[http2])
 			}
 
-			if issuer := resp.TLS.PeerCertificates[0].Issuer.CommonName; issuer != "silencio root" {
+			if issuer := resp.TLS.PeerCertificates[0].Issuer.CommonName; issuer != "Silencio" {
 				t.Errorf("certificate issuer = %q, want silencio's root", issuer)
 			}
 
@@ -248,7 +248,7 @@ func TestHostsNotInterceptedAreSplicedOnlyIfRecentlyIntercepted(t *testing.T) {
 		t.Fatalf("GET to a host intercepted until a reload = (%q, %v), want hello from the real server", body, err)
 	}
 
-	if issuer := resp.TLS.PeerCertificates[0].Issuer.CommonName; issuer == "silencio root" {
+	if issuer := resp.TLS.PeerCertificates[0].Issuer.CommonName; issuer == "Silencio" {
 		t.Error("spliced connection was decrypted by silencio, want the real server's certificate")
 	}
 

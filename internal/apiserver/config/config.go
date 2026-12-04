@@ -21,6 +21,7 @@ import (
 type Config struct {
 	EnvFile               string           `env:"SILENCIO_ENV_FILE" envDefault:".env" usage:"file of KEY=VALUE lines read at startup; the environment wins over it"` // After Load, the file that was read, or empty when there was none.
 	DataDir               string           `env:"SILENCIO_DATA" envDefault:"data" usage:"directory for the root CA and learned state"`
+	CAName                string           `env:"SILENCIO_CA_NAME" usage:"name shown in the root certificate, to tell several silencios apart, which anyone who downloads the certificate can read; used only when the root is created, at most 48 characters (empty: this host's name)"`
 	RulesetDir            string           `env:"SILENCIO_RULESETS" envDefault:"rulesets" usage:"directory of ruleset files (*.txt)"`
 	RemoteRulesets        []string         `env:"SILENCIO_REMOTE_RULESETS" usage:"https:// URLs of ruleset files to download and keep up to date, comma-separated; they are loaded after the files in SILENCIO_RULESETS"`
 	TrustedRemoteRulesets []string         `env:"SILENCIO_TRUSTED_REMOTE_RULESETS" usage:"https:// URLs of rulesets downloaded like SILENCIO_REMOTE_RULESETS whose rules may also edit response bodies, comma-separated; only list sources you trust to change what sites show"`

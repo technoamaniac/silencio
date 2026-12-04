@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -16,7 +17,7 @@ import (
 func newAuthority(t *testing.T) (*Authority, string) {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), "data")
-	a, err := LoadOrCreate(dir)
+	a, err := LoadOrCreate(dir, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -36,13 +37,31 @@ func TestLoadOrCreateCreatesThenReloadsTheSameRoot(t *testing.T) {
 		t.Errorf("root key permissions = %o, want 600", perm)
 	}
 
-	again, err := LoadOrCreate(dir)
+	again, err := LoadOrCreate(dir, "blackhole")
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if !again.Root().Equal(a.Root()) {
-		t.Error("LoadOrCreate on an existing directory created a new root, want the saved one")
+	if !again.Root().Equal(a.Root()) || again.Root().Subject.CommonName != "Silencio" {
+		t.Errorf("LoadOrCreate on an existing directory = %q, want the saved root, which keeps its name", again.Root().Subject.CommonName)
+	}
+
+	named, err := LoadOrCreate(filepath.Join(t.TempDir(), "named"), "blackhole")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got, want := named.Root().Subject.CommonName, "Silencio (blackhole)"; got != want {
+		t.Errorf("LoadOrCreate(dir, blackhole) root name = %q, want %q", got, want)
+	}
+
+	long, err := LoadOrCreate(filepath.Join(t.TempDir(), "long"), strings.Repeat("é", 100))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got := []rune(long.Root().Subject.CommonName); len(got) > 64 {
+		t.Errorf("root name of a 100-character name has %d characters, want at most 64", len(got))
 	}
 }
 
@@ -85,7 +104,7 @@ func TestLoadOrCreateRejectsIncompleteOrMismatchedFiles(t *testing.T) {
 			_, dir := newAuthority(t)
 			tt.corrupt(t, dir)
 
-			if _, err := LoadOrCreate(dir); err == nil {
+			if _, err := LoadOrCreate(dir, ""); err == nil {
 				t.Error("LoadOrCreate succeeded, want an error")
 			}
 		})

@@ -26,13 +26,14 @@ import (
 )
 
 const (
-	rootCertFile = "ca.pem"
-	rootKeyFile  = "ca-key.pem"
-	rootValidity = 10 * 365 * 24 * time.Hour
-	leafValidity = 30 * 24 * time.Hour
-	leafRenewal  = 24 * time.Hour // A cached leaf is replaced once it is this close to expiring.
-	clockSkew    = 24 * time.Hour // Certificates start this far in the past so clients with slow clocks accept them.
-	maxLeaves    = 10_000         // Cached leaves, so names made up below an intercepted domain can't use up memory, as the resolver caps its cache.
+	rootCertFile  = "ca.pem"
+	rootKeyFile   = "ca-key.pem"
+	rootValidity  = 10 * 365 * 24 * time.Hour
+	leafValidity  = 30 * 24 * time.Hour
+	leafRenewal   = 24 * time.Hour // A cached leaf is replaced once it is this close to expiring.
+	clockSkew     = 24 * time.Hour // Certificates start this far in the past so clients with slow clocks accept them.
+	maxNameLength = 48             // The most of a host's name a root's name keeps, so it fits the 64 characters of a common name (RFC 5280).
+	maxLeaves     = 10_000         // Cached leaves, so names made up below an intercepted domain can't use up memory, as the resolver caps its cache.
 )
 
 // Authority issues leaf certificates signed by silencio's root; it is safe for concurrent use.
@@ -46,8 +47,8 @@ type Authority struct {
 	leaves map[string]*tls.Certificate
 }
 
-// LoadOrCreate loads the root certificate and key from dir, creating both on first run.
-func LoadOrCreate(dir string) (*Authority, error) {
+// LoadOrCreate loads the root certificate and key from dir, creating both on first run; a new root's name includes name, if any, so roots on several hosts can be told apart.
+func LoadOrCreate(dir, name string) (*Authority, error) {
 	certPath, keyPath := filepath.Join(dir, rootCertFile), filepath.Join(dir, rootKeyFile)
 	_, certErr := os.Stat(certPath)
 	_, keyErr := os.Stat(keyPath)
@@ -57,7 +58,7 @@ func LoadOrCreate(dir string) (*Authority, error) {
 	var err error
 	switch {
 	case errors.Is(certErr, fs.ErrNotExist) && errors.Is(keyErr, fs.ErrNotExist):
-		root, rootKey, err = createRoot(dir, certPath, keyPath)
+		root, rootKey, err = createRoot(dir, certPath, keyPath, name)
 	case certErr == nil && keyErr == nil:
 		root, rootKey, err = loadRoot(certPath, keyPath)
 	default:
@@ -153,8 +154,8 @@ func Fingerprint(cert *x509.Certificate) string {
 	return strings.ReplaceAll(fmt.Sprintf("% X", sum[:]), " ", ":")
 }
 
-// createRoot generates a new root key and self-signed certificate and saves them, the key readable only by its owner.
-func createRoot(dir, certPath, keyPath string) (*x509.Certificate, crypto.Signer, error) {
+// createRoot generates a new root key and self-signed certificate named after name, and saves them, the key readable only by its owner.
+func createRoot(dir, certPath, keyPath, name string) (*x509.Certificate, crypto.Signer, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, nil, err
 	}
@@ -172,7 +173,7 @@ func createRoot(dir, certPath, keyPath string) (*x509.Certificate, crypto.Signer
 	now := time.Now()
 	template := &x509.Certificate{
 		SerialNumber:          serial,
-		Subject:               pkix.Name{CommonName: "silencio root", Organization: []string{"silencio"}},
+		Subject:               pkix.Name{CommonName: rootName(name), Organization: []string{"silencio"}},
 		NotBefore:             now.Add(-clockSkew),
 		NotAfter:              now.Add(rootValidity),
 		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
@@ -255,4 +256,17 @@ func randomSerial() (*big.Int, error) {
 	}
 
 	return serial, nil
+}
+
+// rootName returns the common name of a new root: "Silencio", with name in brackets if there is one.
+func rootName(name string) string {
+	if name == "" {
+		return "Silencio"
+	}
+
+	if runes := []rune(name); len(runes) > maxNameLength {
+		name = string(runes[:maxNameLength])
+	}
+
+	return "Silencio (" + name + ")"
 }

@@ -11,7 +11,7 @@ import (
 	"github.com/technoamaniac/silencio/internal/iprange"
 )
 
-// withDefaults fills in what cfg leaves empty from this host: its DNS servers (read from resolvConf), its IPv4 address and the local client ranges; it rejects an upstream that is silencio itself.
+// withDefaults fills in what cfg leaves empty from this host: its DNS servers (read from resolvConf), its IPv4 address, its name for the root certificate and the local client ranges; it rejects an upstream that is silencio itself.
 func withDefaults(cfg *config.Config, resolvConf string) error {
 	if len(cfg.UpstreamDNS) == 0 {
 		servers, err := readNameservers(resolvConf)
@@ -37,6 +37,10 @@ func withDefaults(cfg *config.Config, resolvConf string) error {
 
 		cfg.IPv4 = netip.MustParseAddrPort(conn.LocalAddr().String()).Addr()
 		conn.Close()
+	}
+
+	if cfg.CAName == "" {
+		cfg.CAName, _ = os.Hostname() // A host without a name gets a root without one.
 	}
 
 	// Local addresses by default, as dnsmasq's --local-service, so a port opened to the internet by mistake serves no one there.
