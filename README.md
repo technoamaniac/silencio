@@ -127,7 +127,7 @@ docker compose -f deploy/compose.yaml up -d --build   # or build it from this ch
 gh attestation verify oci://ghcr.io/technoamaniac/silencio:0.4.0 --repo technoamaniac/silencio   # check where an image came from
 ```
 
-[deploy/compose.yaml](deploy/compose.yaml) reads `.env`, mounts `rulesets/` read-only and keeps data in a volume. It uses host networking so silencio sees each device's real address; that works on Linux, not Docker Desktop.
+[deploy/compose.yaml](deploy/compose.yaml) reads `.env`, mounts `rulesets/` read-only and keeps data in a volume, and checks health with `silencio health`, which dials the HTTPS, DNS and web listeners. It uses host networking so silencio sees each device's real address; that works on Linux, not Docker Desktop.
 
 The container runs as uid 65532, not root; its binary carries only the capability to bind ports below 1024. The one writable folder it mounts must belong to that user: `sudo chown 65532:65532 rulesets/remote`.
 

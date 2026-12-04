@@ -4,6 +4,10 @@ All notable changes to silencio. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Added
+
+- **Health check:** `silencio health` exits 0 when the HTTPS, DNS and web listeners accept connections, and `deploy/compose.yaml` uses it as the container's health check, since the image has no shell or `wget`.
+
 ## [0.4.0] - 2026-12-04
 
 ### Added
