@@ -4,6 +4,8 @@ All notable changes to silencio. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-03
+
 ### Added
 
 - **Container image:** each release publishes `ghcr.io/technoamaniac/silencio` for amd64 and arm64, with build provenance, and `deploy/compose.yaml` runs it.
@@ -28,5 +30,6 @@ Initial release.
 - **Counts, not history:** per-hour counts and each device's hostname and last-seen time are kept in SQLite for 30 days; the live feed stays in memory.
 - A container image that runs as an unprivileged user, and a compose file.
 
-[Unreleased]: https://github.com/technoamaniac/silencio/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/technoamaniac/silencio/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/technoamaniac/silencio/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/technoamaniac/silencio/releases/tag/v0.1.0
