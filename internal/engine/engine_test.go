@@ -9,11 +9,13 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/technoamaniac/silencio/internal/iprange"
 	"github.com/technoamaniac/silencio/internal/rule"
 	"github.com/technoamaniac/silencio/internal/ruleset"
 	"github.com/technoamaniac/silencio/internal/transform"
@@ -40,22 +42,41 @@ func newRule(urlPattern string, action rule.Action, transform rule.Transform) ru
 	return rule.Rule{Text: urlPattern, Match: rule.Match{URL: regexp.MustCompile(urlPattern)}, Action: action, Transform: transform}
 }
 
+// hostnames is a Namer with fixed answers, as the roster gives them: mixed case and with a trailing dot.
+type hostnames map[netip.Addr]string
+
+func (h hostnames) Name(ip netip.Addr) string { return h[ip] }
+
 func newEngine(rules ...rule.Rule) *Engine {
-	return New(rules, slog.New(slog.DiscardHandler))
+	names := hostnames{netip.MustParseAddr("192.0.2.7"): "Alice-Phone.lan."}
+
+	return New(rules, names, slog.New(slog.DiscardHandler))
 }
 
 func TestActionFor(t *testing.T) {
+	byName := newRule(`example\.com/kids/`, rule.Abort, nil)
+	byName.Match.Clients = rule.ClientSet{Names: []string{"alice-phone"}}
+	byRange := newRule(`example\.com/lan/`, rule.Abort, nil)
+	byRange.Match.NotClients = rule.ClientSet{Ranges: iprange.Set{netip.MustParsePrefix("192.0.2.0/29")}}
 	e := newEngine(
 		newRule(`example\.com/ads/`, rule.Abort, nil),
 		newRule(`example\.com/ads/required`, rule.Allow, nil),
 		newRule(`example\.com/beacon`, rule.Block, nil),
+		byName,
+		byRange,
 	)
 	tests := []struct {
 		name string
 		url  string
+		from string // The client's address, "192.0.2.1:1234" when empty.
 		want rule.Action
 		rule string // The deciding rule's pattern, empty when none matched.
 	}{
+		{name: "rule for a hostname, client with it", url: "https://example.com/kids/x", from: "192.0.2.7:5000", want: rule.Abort, rule: `example\.com/kids/`},
+		{name: "rule for a hostname, other client", url: "https://example.com/kids/x", from: "192.0.2.8:5000", want: rule.Allow},
+		{name: "rule for a hostname, client without one", url: "https://example.com/kids/x", want: rule.Allow},
+		{name: "rule for all but a range, client outside", url: "https://example.com/lan/x", from: "198.51.100.9:5000", want: rule.Abort, rule: `example\.com/lan/`},
+		{name: "rule for all but a range, client inside", url: "https://example.com/lan/x", from: "192.0.2.7:5000", want: rule.Allow},
 		{name: "blocking rule", url: "https://example.com/ads/x", want: rule.Abort, rule: `example\.com/ads/`},
 		{name: "exception wins regardless of order", url: "https://example.com/ads/required.js", want: rule.Allow, rule: `example\.com/ads/required`},
 		{name: "empty response", url: "https://example.com/beacon", want: rule.Block, rule: `example\.com/beacon`},
@@ -63,7 +84,12 @@ func TestActionFor(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, matched := e.ActionFor(t.Context(), httptest.NewRequest("GET", tt.url, nil))
+			req := httptest.NewRequest("GET", tt.url, nil)
+			if tt.from != "" {
+				req.RemoteAddr = tt.from
+			}
+
+			got, matched := e.ActionFor(t.Context(), req)
 			if got != tt.want {
 				t.Errorf("ActionFor(%s) = %s, want %s", tt.url, got, tt.want)
 			}
@@ -164,6 +190,32 @@ func decodedBody(t *testing.T, resp *http.Response) string {
 	return string(b)
 }
 
+func TestNamesClients(t *testing.T) {
+	byName := newRule("a", rule.Abort, nil)
+	byName.Match.Clients = rule.ClientSet{Names: []string{"phone"}}
+	exceptName := newRule("b", rule.Abort, nil)
+	exceptName.Match.NotClients = rule.ClientSet{Names: []string{"phone"}}
+	byRange := newRule("c", rule.Abort, nil)
+	byRange.Match.Clients = rule.ClientSet{Ranges: iprange.Set{netip.MustParsePrefix("192.0.2.0/24")}}
+	tests := []struct {
+		name  string
+		rules []rule.Rule
+		want  bool
+	}{
+		{name: "no rules", want: false},
+		{name: "rule for a range", rules: []rule.Rule{byRange}, want: false},
+		{name: "rule for a hostname", rules: []rule.Rule{byRange, byName}, want: true},
+		{name: "rule for all but a hostname", rules: []rule.Rule{exceptName}, want: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := namesClients(tt.rules); got != tt.want {
+				t.Errorf("namesClients(%s) = %t, want %t", tt.name, got, tt.want)
+			}
+		})
+	}
+}
+
 func TestRuleIndexAgreesWithScanningEveryRule(t *testing.T) {
 	const list = `||example.com/a^
 ||www.example.com^$method=post
@@ -172,6 +224,7 @@ func TestRuleIndexAgreesWithScanningEveryRule(t *testing.T) {
 ||www.example.com/a^
 ||example.org^
 ||cdn.example.org/a/b
+||example.org/lan^$client=192.0.2.0/24|alice-phone
 `
 	rs, err := ruleset.NewLoader(transform.NewRegistry()).Load("test", strings.NewReader(list))
 	if err != nil {
@@ -192,29 +245,33 @@ func TestRuleIndexAgreesWithScanningEveryRule(t *testing.T) {
 		"https://other.example.net/a/b",
 		"https://other.example.net/c",
 	}
+	clients := []rule.Client{{}, {Addr: netip.MustParseAddr("192.0.2.5")}, {Addr: netip.MustParseAddr("198.51.100.5"), Name: "alice-phone.lan"}}
+	urls = append(urls, "https://example.org/lan")
 	for _, method := range []string{"GET", "POST"} {
-		for _, url := range urls {
-			req := httptest.NewRequest(method, url, nil)
-			host, full := rule.RequestHost(req), rule.RequestURL(req)
-			var want []string
-			for _, r := range rs.Rules {
-				if r.Match.IsMatch(method, full) {
-					want = append(want, r.Text)
+		for _, client := range clients {
+			for _, url := range urls {
+				req := httptest.NewRequest(method, url, nil)
+				host, full := rule.RequestHost(req), rule.RequestURL(req)
+				var want []string
+				for _, r := range rs.Rules {
+					if r.Match.IsMatch(method, full, client) {
+						want = append(want, r.Text)
+					}
 				}
-			}
 
-			var got []string
-			for _, r := range ix.all(method, host, full) {
-				got = append(got, r.Text)
-			}
+				var got []string
+				for _, r := range ix.all(method, host, full, client) {
+					got = append(got, r.Text)
+				}
 
-			if !slices.Equal(got, want) {
-				t.Errorf("all(%s %s) = %q, want %q", method, url, got, want)
-			}
+				if !slices.Equal(got, want) {
+					t.Errorf("all(%s %s from %v) = %q, want %q", method, url, client, got, want)
+				}
 
-			first, ok := ix.first(method, host, full)
-			if wantFirst := len(want) > 0; ok != wantFirst || ok && first.Text != want[0] {
-				t.Errorf("first(%s %s) = %q, %t, want the first of %q", method, url, first.Text, ok, want)
+				first, ok := ix.first(method, host, full, client)
+				if wantFirst := len(want) > 0; ok != wantFirst || ok && first.Text != want[0] {
+					t.Errorf("first(%s %s from %v) = %q, %t, want the first of %q", method, url, client, first.Text, ok, want)
+				}
 			}
 		}
 	}

@@ -13,6 +13,9 @@
 ! Make the client fall back from an unreadable endpoint to one silencio can rewrite.
 ||example-cdn.net/bundle$method=post
 
+! Block only for some devices, named by address, range or hostname.
+||example.com/promo^$client=192.168.1.20|10.0.0.0/24|kids-tablet
+
 ! Remove fields by number on one exact endpoint.
 ||api.example.com/v1/item^$protobuf-drop=7|12.3
 

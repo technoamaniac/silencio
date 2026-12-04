@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/technoamaniac/silencio/internal/domains"
+	"github.com/technoamaniac/silencio/internal/iprange"
 	"github.com/technoamaniac/silencio/internal/rule"
 	"github.com/technoamaniac/silencio/internal/transform"
 )
@@ -154,6 +155,10 @@ func (l *Loader) parseRule(text string) (rule.Rule, error) {
 				if err := parseMethods(&r.Match, value); err != nil {
 					return rule.Rule{}, err
 				}
+			case "client":
+				if err := parseClients(&r.Match, value); err != nil {
+					return rule.Rule{}, err
+				}
 			case "redirect":
 				if value != "nooptext" {
 					return rule.Rule{}, fmt.Errorf("%w: $redirect=%s (only nooptext)", errUnsupported, value)
@@ -239,6 +244,72 @@ func parseMethods(m *rule.Match, value string) error {
 	}
 
 	return nil
+}
+
+// parseClients reads "$client=192.0.2.7|192.0.2.0/24|alice-phone" or its negation "$client=~alice-phone" into m; mixing plain and negated clients is invalid.
+func parseClients(m *rule.Match, value string) error {
+	if !m.Clients.IsEmpty() || !m.NotClients.IsEmpty() {
+		return errors.New("$client given twice")
+	}
+
+	var listed, negated rule.ClientSet
+	for _, entry := range strings.Split(value, "|") {
+		set := &listed
+		if name, isNegated := strings.CutPrefix(entry, "~"); isNegated {
+			entry, set = name, &negated
+		}
+
+		if err := addClient(set, entry); err != nil {
+			return err
+		}
+	}
+
+	if !listed.IsEmpty() && !negated.IsEmpty() {
+		return fmt.Errorf("%w: $client=%s mixes plain and negated clients", errUnsupported, value)
+	}
+
+	m.Clients, m.NotClients = listed, negated
+
+	return nil
+}
+
+// addClient adds an IP address, a CIDR range or a hostname to set.
+func addClient(set *rule.ClientSet, entry string) error {
+	if ranges, err := iprange.Parse(entry); err == nil && len(ranges) > 0 {
+		set.Ranges = append(set.Ranges, ranges...)
+
+		return nil
+	}
+
+	if !isHostname(entry) {
+		return fmt.Errorf("invalid client %q: use an IP address, a CIDR range or a hostname", entry)
+	}
+
+	set.Names = append(set.Names, strings.ToLower(strings.TrimSuffix(entry, ".")))
+
+	return nil
+}
+
+// isHostname reports whether s is dot-separated labels of letters, digits, hyphens and underscores, none empty or starting or ending with a hyphen, with at least one letter so a mistyped address isn't taken for a name.
+func isHostname(s string) bool {
+	hasLetter := false
+	for _, label := range strings.Split(strings.TrimSuffix(s, "."), ".") {
+		if label == "" || label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+
+		for _, c := range label {
+			switch {
+			case c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z':
+				hasLetter = true
+			case c >= '0' && c <= '9' || c == '-' || c == '_':
+			default:
+				return false
+			}
+		}
+	}
+
+	return hasLetter
 }
 
 // splitUnescaped splits s at each sep not preceded by a backslash and unescapes "\," and "\$".

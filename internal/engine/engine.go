@@ -6,23 +6,34 @@ import (
 	"iter"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"slices"
 	"strings"
 
 	"github.com/technoamaniac/silencio/internal/rule"
 )
 
+// Namer finds the hostname of a client address, or "" if it has none; it must not wait.
+type Namer interface {
+	Name(ip netip.Addr) string
+}
+
 // Engine applies rules to requests and responses; its rules never change, and it is safe for concurrent use.
 type Engine struct {
 	allowRules   ruleIndex
 	blockRules   ruleIndex
 	rewriteRules ruleIndex
+	namer        Namer
 	log          *slog.Logger
 }
 
-// New builds an Engine from rules in ruleset order.
-func New(rules []rule.Rule, log *slog.Logger) *Engine {
-	e := &Engine{log: log}
+// New builds an Engine from rules in ruleset order; namer, which may be nil, finds the hostnames that rules can name clients by, and is only asked if some rule does.
+func New(rules []rule.Rule, namer Namer, log *slog.Logger) *Engine {
+	if !namesClients(rules) {
+		namer = nil
+	}
+
+	e := &Engine{namer: namer, log: log}
 	for _, r := range rules {
 		switch r.Action {
 		case rule.Allow:
@@ -39,12 +50,12 @@ func New(rules []rule.Rule, log *slog.Logger) *Engine {
 
 // ActionFor returns Allow, Block or Abort for req, and the rule that decided it, nil when no rule matched; as in filter lists, an exception beats any blocking rule.
 func (e *Engine) ActionFor(ctx context.Context, req *http.Request) (rule.Action, *rule.Rule) {
-	host, url := rule.RequestHost(req), rule.RequestURL(req)
-	if r, ok := e.allowRules.first(req.Method, host, url); ok {
+	host, url, client := rule.RequestHost(req), rule.RequestURL(req), e.clientOf(req)
+	if r, ok := e.allowRules.first(req.Method, host, url, client); ok {
 		return rule.Allow, &r
 	}
 
-	r, ok := e.blockRules.first(req.Method, host, url)
+	r, ok := e.blockRules.first(req.Method, host, url, client)
 	if !ok {
 		return rule.Allow, nil
 	}
@@ -56,7 +67,7 @@ func (e *Engine) ActionFor(ctx context.Context, req *http.Request) (rule.Action,
 
 // IsRewritable reports whether a rewrite rule matches req, so the proxy only buffers bodies it must.
 func (e *Engine) IsRewritable(req *http.Request) bool {
-	_, ok := e.rewriteRules.first(req.Method, rule.RequestHost(req), rule.RequestURL(req))
+	_, ok := e.rewriteRules.first(req.Method, rule.RequestHost(req), rule.RequestURL(req), e.clientOf(req))
 
 	return ok
 }
@@ -81,7 +92,7 @@ func (e *Engine) RewriteResponse(ctx context.Context, req *http.Request, resp *h
 		return Rewrite{}
 	}
 
-	matching := e.rewriteRules.all(req.Method, rule.RequestHost(req), rule.RequestURL(req))
+	matching := e.rewriteRules.all(req.Method, rule.RequestHost(req), rule.RequestURL(req), e.clientOf(req))
 	if len(matching) == 0 {
 		return Rewrite{}
 	}
@@ -123,6 +134,20 @@ func (e *Engine) RewriteResponse(ctx context.Context, req *http.Request, resp *h
 	result.SizeAfter = len(body)
 
 	return result
+}
+
+// clientOf returns who made req: its address and, if there is a namer, its hostname.
+func (e *Engine) clientOf(req *http.Request) rule.Client {
+	var client rule.Client
+	if addr, err := netip.ParseAddrPort(req.RemoteAddr); err == nil {
+		client.Addr = addr.Addr().Unmap()
+	}
+
+	if e.namer != nil && client.Addr.IsValid() {
+		client.Name = strings.ToLower(strings.TrimSuffix(e.namer.Name(client.Addr), "."))
+	}
+
+	return client
 }
 
 // ruleIndex groups rules by the host they are anchored on, so a request is tried only against its own host's rules and those without one, as ad blockers bucket filters; its zero value is empty and ready to use.
@@ -171,7 +196,7 @@ func (ix *ruleIndex) candidates(host string) iter.Seq[[]int] {
 }
 
 // first returns the earliest rule in ruleset order that matches.
-func (ix *ruleIndex) first(method, host, url string) (rule.Rule, bool) {
+func (ix *ruleIndex) first(method, host, url string, client rule.Client) (rule.Rule, bool) {
 	best := -1
 	for positions := range ix.candidates(host) {
 		for _, p := range positions {
@@ -179,7 +204,7 @@ func (ix *ruleIndex) first(method, host, url string) (rule.Rule, bool) {
 				break
 			}
 
-			if ix.rules[p].Match.IsMatch(method, url) {
+			if ix.rules[p].Match.IsMatch(method, url, client) {
 				best = p
 
 				break
@@ -195,11 +220,11 @@ func (ix *ruleIndex) first(method, host, url string) (rule.Rule, bool) {
 }
 
 // all returns every matching rule in ruleset order.
-func (ix *ruleIndex) all(method, host, url string) []rule.Rule {
+func (ix *ruleIndex) all(method, host, url string, client rule.Client) []rule.Rule {
 	var matched []int
 	for positions := range ix.candidates(host) {
 		for _, p := range positions {
-			if ix.rules[p].Match.IsMatch(method, url) {
+			if ix.rules[p].Match.IsMatch(method, url, client) {
 				matched = append(matched, p)
 			}
 		}
@@ -212,4 +237,11 @@ func (ix *ruleIndex) all(method, host, url string) []rule.Rule {
 	}
 
 	return rules
+}
+
+// namesClients reports whether any rule matches clients by hostname.
+func namesClients(rules []rule.Rule) bool {
+	return slices.ContainsFunc(rules, func(r rule.Rule) bool {
+		return len(r.Match.Clients.Names) > 0 || len(r.Match.NotClients.Names) > 0
+	})
 }

@@ -35,7 +35,7 @@ func TestReloadSwapsRulesetsAndKeepsOldOnError(t *testing.T) {
 	jsonbody.Register(registry)
 
 	var logged bytes.Buffer
-	book, err := New(ruleset.NewLoader(registry), slog.New(slog.NewTextHandler(&logged, nil)), source.LocalRuleset{Path: first}, source.LocalRuleset{Path: second})
+	book, err := New(ruleset.NewLoader(registry), nil, slog.New(slog.NewTextHandler(&logged, nil)), source.LocalRuleset{Path: first}, source.LocalRuleset{Path: second})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +77,7 @@ func TestLookupNamesTheListsThatCoverAHost(t *testing.T) {
 	write(t, dir, "a.txt", "! Title: Alpha\n||shared.example.com^\n||only-a.example.com^\n")
 	write(t, dir, "b.txt", "! Title: Beta\n||example.com^\n")
 
-	book, err := New(ruleset.NewLoader(transform.NewRegistry()), slog.New(slog.DiscardHandler), source.LocalRuleset{Path: dir})
+	book, err := New(ruleset.NewLoader(transform.NewRegistry()), nil, slog.New(slog.DiscardHandler), source.LocalRuleset{Path: dir})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +103,7 @@ func TestWasIntercepted(t *testing.T) {
 	dir := t.TempDir()
 	write(t, dir, "a.txt", "||old.example.com^\n")
 
-	book, err := New(ruleset.NewLoader(transform.NewRegistry()), slog.New(slog.DiscardHandler), source.LocalRuleset{Path: dir})
+	book, err := New(ruleset.NewLoader(transform.NewRegistry()), nil, slog.New(slog.DiscardHandler), source.LocalRuleset{Path: dir})
 	if err != nil {
 		t.Fatal(err)
 	}

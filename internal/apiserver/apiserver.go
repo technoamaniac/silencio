@@ -69,6 +69,8 @@ func New(ctx context.Context, cfg *config.Config, log *slog.Logger, version stri
 		}
 	}()
 
+	deviceRoster := roster.New(database, log)
+
 	var lib *library.Library // Set below, after the downloader, whose changes reload it.
 	// The downloader comes first: it removes copies of remote rulesets no longer configured, which the library would otherwise still load.
 	downloader, err := remoterulesets.New(ctx, &remoterulesets.Config{
@@ -79,7 +81,7 @@ func New(ctx context.Context, cfg *config.Config, log *slog.Logger, version stri
 		return nil, err
 	}
 
-	lib, err = library.New(loader, log, source.LocalRuleset{Path: cfg.RulesetDir}, source.RemoteRuleset{Path: remoteDir, IsTrusted: downloader.IsTrusted})
+	lib, err = library.New(loader, deviceRoster, log, source.LocalRuleset{Path: cfg.RulesetDir}, source.RemoteRuleset{Path: remoteDir, IsTrusted: downloader.IsTrusted})
 	if err != nil {
 		return nil, err
 	}
@@ -95,7 +97,6 @@ func New(ctx context.Context, cfg *config.Config, log *slog.Logger, version stri
 		return nil, fmt.Errorf("loading root certificate: %w", err)
 	}
 
-	deviceRoster := roster.New(database, log)
 	counts := recorder.New(database, log)
 	feed := activity.New(deviceRoster, deviceRoster, counts)
 	catalog := services.New(&services.Config{DB: database, Counts: counts, Library: lib, Remote: downloader, Activity: feed})

@@ -108,7 +108,7 @@ func startProxyWith(t testing.TB, configure func(*Config)) *testSetup {
 			newRule(`/abort$`, rule.Abort, nil),
 			newRule(`/empty$`, rule.Block, nil),
 			newRule(`/rewrite$`, rule.Rewrite, uppercase{}),
-		}, log),
+		}, nil, log),
 		Certificates: ca,
 		Domains:      testDomains{intercepted: domains.NewSet([]string{"example.com"}), retired: domains.NewSet([]string{"other.test"})},
 		Recorder:     setup,

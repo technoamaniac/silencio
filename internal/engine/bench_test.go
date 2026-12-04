@@ -24,7 +24,7 @@ func BenchmarkDecide(b *testing.B) {
 			b.Fatal(err)
 		}
 
-		e := New(rs.Rules, slog.New(slog.DiscardHandler))
+		e := New(rs.Rules, nil, slog.New(slog.DiscardHandler))
 		requests := []struct {
 			name string
 			url  string

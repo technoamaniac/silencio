@@ -26,6 +26,7 @@ const retiredFor = time.Hour
 type Library struct {
 	loader  *ruleset.Loader
 	sources []source.RulesetSource
+	namer   engine.Namer
 	log     *slog.Logger
 	now     func() time.Time
 
@@ -46,9 +47,9 @@ type retired struct {
 	until time.Time
 }
 
-// New loads the rulesets of every source, in order, and fails if any ruleset is invalid.
-func New(loader *ruleset.Loader, log *slog.Logger, sources ...source.RulesetSource) (*Library, error) {
-	l := &Library{loader: loader, sources: sources, log: log, now: time.Now}
+// New loads the rulesets of every source, in order, and fails if any ruleset is invalid; namer, which may be nil, finds the hostnames rules can name clients by.
+func New(loader *ruleset.Loader, namer engine.Namer, log *slog.Logger, sources ...source.RulesetSource) (*Library, error) {
+	l := &Library{loader: loader, sources: sources, namer: namer, log: log, now: time.Now}
 	if err := l.Reload(); err != nil {
 		return nil, err
 	}
@@ -78,7 +79,7 @@ func (l *Library) Reload() error {
 		}
 	}
 
-	next := &snapshot{rulesets: rulesets, engine: engine.New(rules, l.log), hosts: domains.NewSet(hosts)}
+	next := &snapshot{rulesets: rulesets, engine: engine.New(rules, l.namer, l.log), hosts: domains.NewSet(hosts)}
 	if previous := l.current.Load(); previous != nil {
 		now := l.now()
 		for _, r := range previous.retired {

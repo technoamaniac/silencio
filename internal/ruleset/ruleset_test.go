@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/netip"
 	"slices"
 	"strings"
 	"testing"
@@ -104,6 +105,7 @@ func TestRuleMatches(t *testing.T) {
 	tests := []struct {
 		rule   string
 		method string
+		client rule.Client // The zero Client, no address and no name, when empty.
 		url    string
 		want   bool
 		host   string // Match.Host: set only when a separator ends the anchored host.
@@ -124,6 +126,16 @@ func TestRuleMatches(t *testing.T) {
 		{rule: "||example.com^$method=post", method: "GET", url: "https://example.com/", want: false, host: "example.com"},
 		{rule: "||example.com^$method=post", method: "POST", url: "https://example.com/", want: true, host: "example.com"},
 		{rule: "||example.com^$method=~get", method: "GET", url: "https://example.com/", want: false, host: "example.com"},
+		{rule: "||example.com^$client=192.0.2.0/24", client: rule.Client{Addr: netip.MustParseAddr("192.0.2.7")}, url: "https://example.com/", want: true, host: "example.com"},
+		{rule: "||example.com^$client=192.0.2.0/24", client: rule.Client{Addr: netip.MustParseAddr("198.51.100.7")}, url: "https://example.com/", want: false, host: "example.com"},
+		{rule: "||example.com^$client=192.0.2.7|2001:db8::1", client: rule.Client{Addr: netip.MustParseAddr("2001:db8::1")}, url: "https://example.com/", want: true, host: "example.com"},
+		{rule: "||example.com^$client=~192.0.2.7", client: rule.Client{Addr: netip.MustParseAddr("192.0.2.7")}, url: "https://example.com/", want: false, host: "example.com"},
+		{rule: "||example.com^$client=~192.0.2.7", client: rule.Client{Addr: netip.MustParseAddr("192.0.2.8")}, url: "https://example.com/", want: true, host: "example.com"},
+		{rule: "||example.com^$client=Alice-Phone", client: rule.Client{Name: "alice-phone"}, url: "https://example.com/", want: true, host: "example.com"},
+		{rule: "||example.com^$client=alice-phone", client: rule.Client{Name: "alice-phone.lan"}, url: "https://example.com/", want: true, host: "example.com"},
+		{rule: "||example.com^$client=alice-phone", client: rule.Client{Name: "alice-phones.lan"}, url: "https://example.com/", want: false, host: "example.com"},
+		{rule: "||example.com^$client=alice-phone", url: "https://example.com/", want: false, host: "example.com"},
+		{rule: "||example.com^$client=~alice-phone", client: rule.Client{Name: "alice-phone.lan"}, url: "https://example.com/", want: false, host: "example.com"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.rule+" "+tt.url, func(t *testing.T) {
@@ -133,8 +145,8 @@ func TestRuleMatches(t *testing.T) {
 			}
 
 			match := loadLine(t, tt.rule).Rules[0].Match
-			if got := match.IsMatch(method, tt.url); got != tt.want {
-				t.Errorf("%s Matches(%s, %s) = %v, want %v", tt.rule, method, tt.url, got, tt.want)
+			if got := match.IsMatch(method, tt.url, tt.client); got != tt.want {
+				t.Errorf("%s Matches(%s, %s, %+v) = %v, want %v", tt.rule, method, tt.url, tt.client, got, tt.want)
 			}
 
 			if match.Host != tt.host {
@@ -153,6 +165,7 @@ func TestLoadSkipsUnsupportedSyntax(t *testing.T) {
 		"@@||example.com^$test-edit=x":       "exceptions",
 		"*$method=get":                       "every request",
 		"||example.com^$method=get|~post":    "mixes",
+		"||example.com^$client=a-phone|~b":   "mixes",
 		"@@||example.com^$redirect=nooptext": "exceptions",
 		"||co.uk^":                           "public suffix",
 		"||CO.UK/ads/$redirect=nooptext":     "public suffix",
@@ -192,6 +205,14 @@ func TestLoadRejectsMisusedModifiers(t *testing.T) {
 		"||example.com^$test-edit=",
 		"||example.com^$test-edit=a,test-edit=b",
 		"||example.com^$test-edit=a,redirect=nooptext",
+		"||example.com^$client=",
+		"||example.com^$client=192.168.1.500",
+		"||example.com^$client=phone|",
+		"||example.com^$client=bad host",
+		"||example.com^$client=alice..phone",
+		"||example.com^$client=-phone",
+		"||example.com^$client=.phone",
+		"||example.com^$client=a-phone,client=b-phone",
 	} {
 		t.Run(line, func(t *testing.T) {
 			if _, err := testLoader().Load("test", strings.NewReader(line)); err == nil {

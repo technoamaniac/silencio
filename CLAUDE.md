@@ -105,6 +105,7 @@ Principles:
 
 ## Decisions
 
+- **Rules can be scoped to devices with `$client`** (as AdGuard's `$client`), by address, range or hostname; the engine declares a `Namer` that the roster implements and asks it per request, so DHCP changes need no reload.
 - **Traffic is steered by DNS, with each device using silencio as its DNS server,** not router rules or client proxy settings, so silencio needs nothing from the router and only declared hosts reach it.
 - **Behaviour lives in rulesets; code provides generic transforms.** Rulesets are Adblock Plus–style filter lists, so existing network rules work unchanged and a site change needs no release.
 - **Go, standard library first.** Third-party modules are rare, justified and confined to one package: `miekg/dns` in `dnsserver`, `modernc.org/sqlite` and `goqu` in `db`, `caarlos0/env` in `config`, `x/net/publicsuffix` in `domains`, `x/time/rate` in `limiter`, `google/uuid` for the IDs of models others refer to (users so far, as strings from `uuid.NewString()`).
