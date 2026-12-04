@@ -4,6 +4,16 @@ All notable changes to silencio. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-04
+
+### Added
+
+- **Named root certificate:** a new root is called `Silencio (<host name>)`, so several can be told apart on a device. `SILENCIO_CA_NAME` sets another name. A root that already exists keeps its name: delete `ca.pem` and `ca-key.pem` in the data directory to get a new one, and every device then has to install it again.
+
+### Changed
+
+- **Setup page:** the iPhone steps say that iOS marks the profile Not Verified, which is expected, and which certificate to switch on in Certificate Trust Settings.
+
 ## [0.3.0] - 2026-12-04
 
 ### Added
@@ -41,7 +51,8 @@ Initial release.
 - **Counts, not history:** per-hour counts and each device's hostname and last-seen time are kept in SQLite for 30 days; the live feed stays in memory.
 - A container image that runs as an unprivileged user, and a compose file.
 
-[Unreleased]: https://github.com/technoamaniac/silencio/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/technoamaniac/silencio/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/technoamaniac/silencio/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/technoamaniac/silencio/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/technoamaniac/silencio/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/technoamaniac/silencio/releases/tag/v0.1.0
