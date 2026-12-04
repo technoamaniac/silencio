@@ -1,4 +1,4 @@
-# silencio
+# <img src="internal/webui/static/favicon.svg" alt="" width="40" height="40" align="absmiddle"> silencio
 
 A TLS content filter. silencio intercepts HTTPS for the domains you choose, decrypts it with its own CA, and blocks requests or rewrites response bodies (JSON, protobuf) according to rulesets.
 
@@ -6,6 +6,8 @@ A TLS content filter. silencio intercepts HTTPS for the domains you choose, decr
 - **Declarative:** rules are Adblock Plus–style filter lists, so existing lists work as they are.
 - **Safe:** if a rewrite fails, the original response goes through.
 - **Small:** one static binary, or a container image.
+
+![silencio's web UI: the overview, live feed, rulesets and devices pages, and the setup page on a phone](docs/images/screenshots.png)
 
 > Status: early development. The proxy, DNS server and web UI work; packaging is still to come.
 
