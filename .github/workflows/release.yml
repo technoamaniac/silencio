@@ -133,7 +133,8 @@ jobs:
         run: |
           name="ghcr.io/${GITHUB_REPOSITORY,,}"
           version="${GITHUB_REF_NAME#v}"
-          skopeo login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$GH_TOKEN"
+          # docker login, not skopeo login: actions/attest reads only Docker's credentials, and skopeo reads them too
+          docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$GH_TOKEN"
           skopeo copy --all --preserve-digests --digestfile digest oci-archive:image.tar "docker://$name:$version"
           case "$version" in *-*) ;; *) skopeo copy --all --preserve-digests "docker://$name:$version" "docker://$name:latest" ;; esac
           echo "name=$name" >> "$GITHUB_OUTPUT"
