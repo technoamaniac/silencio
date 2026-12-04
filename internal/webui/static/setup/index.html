@@ -38,6 +38,7 @@
               <span data-when="checking">Checking this device…</span>
               <span data-when="ok"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8 12.5l3 3 5-6"/></svg>This device is ready</span>
               <span data-when="dns"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17.5v.5"/></svg>Not ready yet. Follow the steps</span>
+              <span data-when="other"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17.5v.5"/></svg>Using a different silencio</span>
               <span data-when="error">Couldn't load details</span>
             </a>
             <noscript>
@@ -254,6 +255,14 @@
                 <div>
                   <p class="state-title">This device isn't ready</p>
                   <p>It couldn't make a trusted connection to silencio by name. Common causes:</p>
+                </div>
+              </div>
+
+              <div class="state" data-when="other" role="status">
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17.5v.5"/></svg>
+                <div>
+                  <p class="state-title">This device uses a different silencio</p>
+                  <p>Its DNS server is another silencio, not this one. Set the address in step 2 as its DNS server, then check again.</p>
                 </div>
               </div>
 

@@ -63,9 +63,10 @@ type Limiter interface {
 	Allow(client netip.Addr) bool
 }
 
-// Config holds what a Proxy needs; Recorder, Capturer, CheckHost, AllowedClients and Proxies may be empty, and Transport defaults to HTTPS through Dialer.
+// Config holds what a Proxy needs; Recorder, Capturer, CheckHost, CheckAnswer, AllowedClients and Proxies may be empty, and Transport defaults to HTTPS through Dialer.
 type Config struct {
-	CheckHost      string // A host the proxy always intercepts and answers itself with 204, so the setup page can test whether a device trusts the root.
+	CheckHost      string // A host the proxy always intercepts and answers itself, so the setup page can test whether a device trusts the root.
+	CheckAnswer    string // What CheckHost answers with, so the page can tell this silencio from another one the device uses.
 	Engine         Engine
 	Certificates   CertificateAuthority
 	Domains        Domains
@@ -271,7 +272,9 @@ func (p *Proxy) handleConn(ctx context.Context, conn net.Conn, intercepted *conn
 func (p *Proxy) serveHTTP(w http.ResponseWriter, req *http.Request) {
 	if p.cfg.CheckHost != "" && strings.EqualFold(hostWithoutPort(req.Host), p.cfg.CheckHost) {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
-		w.WriteHeader(http.StatusNoContent)
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		_, _ = io.WriteString(w, p.cfg.CheckAnswer)
 
 		return
 	}

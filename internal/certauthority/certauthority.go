@@ -6,6 +6,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
@@ -143,6 +144,13 @@ func (a *Authority) GetCertificate(hello *tls.ClientHelloInfo) (*tls.Certificate
 	a.mu.Unlock()
 
 	return leaf, nil
+}
+
+// Fingerprint returns the SHA-256 fingerprint of cert as upper-case hex pairs separated by colons, the form people compare when they install a root.
+func Fingerprint(cert *x509.Certificate) string {
+	sum := sha256.Sum256(cert.Raw)
+
+	return strings.ReplaceAll(fmt.Sprintf("% X", sum[:]), " ", ":")
 }
 
 // createRoot generates a new root key and self-signed certificate and saves them, the key readable only by its owner.

@@ -46,6 +46,13 @@ func TestLoadOrCreateCreatesThenReloadsTheSameRoot(t *testing.T) {
 	}
 }
 
+func TestFingerprint(t *testing.T) {
+	const want = "BA:78:16:BF:8F:01:CF:EA:41:41:40:DE:5D:AE:22:23:B0:03:61:A3:96:17:7A:9C:B4:10:FF:61:F2:00:15:AD" // SHA-256 of "abc".
+	if got := Fingerprint(&x509.Certificate{Raw: []byte("abc")}); got != want {
+		t.Errorf("Fingerprint(abc) = %s, want %s", got, want)
+	}
+}
+
 func TestLoadOrCreateRejectsIncompleteOrMismatchedFiles(t *testing.T) {
 	tests := []struct {
 		name    string

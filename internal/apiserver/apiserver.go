@@ -146,6 +146,7 @@ func New(ctx context.Context, cfg *config.Config, log *slog.Logger, version stri
 		func(ctx context.Context) error {
 			return proxy.New(&proxy.Config{
 				CheckHost:      checkHost,
+				CheckAnswer:    certauthority.Fingerprint(ca.Root()),
 				Engine:         lib,
 				Certificates:   ca,
 				Domains:        lib,

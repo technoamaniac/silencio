@@ -1477,6 +1477,7 @@ body [data-when] {
 body [data-state="checking"] > [data-when~="checking"],
 body [data-state="ok"] > [data-when~="ok"],
 body [data-state="dns"] > [data-when~="dns"],
+body [data-state="other"] > [data-when~="other"],
 body [data-state="trust"] > [data-when~="trust"],
 body [data-state="error"] > [data-when~="error"] {
   display: var(--show, block);

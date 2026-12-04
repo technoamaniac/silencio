@@ -161,15 +161,19 @@ export function copy(text) {
   return copied;
 }
 
-// deviceCheck tests whether this device uses silencio for DNS and trusts its certificate: "ok" or "dns".
-// HTTPS to the check host succeeds only if DNS reaches silencio and the root is trusted.
+// deviceCheck tests whether this device uses this silencio for DNS and trusts its certificate: "ok", "other" (it reaches a different silencio) or "dns" (it reaches none it trusts).
+// HTTPS to the check host succeeds only if DNS reaches a silencio whose root is trusted, and its answer, the root's fingerprint, says which one; any other answer isn't silencio's.
+const fingerprintPattern = /^[0-9A-F]{2}(:[0-9A-F]{2}){31}$/;
+
 export async function deviceCheck(status, { force = false } = {}) {
   const cached = JSON.parse(sessionStorage.getItem("silencio.check") ?? "null");
   if (!force && cached && Date.now() - cached.at < 5 * 60 * 1000) return cached.state;
 
-  let state = "ok";
+  let state;
   try {
-    await fetch(`https://${status.checkHost}/`, { mode: "no-cors", cache: "no-store", signal: AbortSignal.timeout?.(8000) });
+    const response = await fetch(`https://${status.checkHost}/`, { cache: "no-store", signal: AbortSignal.timeout?.(8000) });
+    const answer = response.ok ? await response.text() : "";
+    state = answer === status.certificate.sha256 ? "ok" : fingerprintPattern.test(answer) ? "other" : "dns";
   } catch {
     state = "dns";
   }
@@ -277,7 +281,13 @@ function banner(state) {
       "div",
       { class: "note warn", role: "status" },
       icon("warn"),
-      h("p", {}, h("strong", {}, "This device isn't set up. "), "It isn't using silencio for DNS or doesn't trust its certificate yet. ", h("a", { href: "/setup/" }, "Open Setup")),
+      h(
+        "p",
+        {},
+        h("strong", {}, "This device isn't set up. "),
+        state === "other" ? "It uses a different silencio for DNS than this one. " : "It isn't using silencio for DNS or doesn't trust its certificate yet. ",
+        h("a", { href: "/setup/" }, "Open Setup"),
+      ),
       dismiss,
     ),
   );

@@ -103,7 +103,8 @@ func startProxyWith(t testing.TB, configure func(*Config)) *testSetup {
 	}
 	log := slog.New(slog.DiscardHandler)
 	cfg := &Config{
-		CheckHost: "check.silencio.internal",
+		CheckHost:   "check.silencio.internal",
+		CheckAnswer: "this-silencio",
 		Engine: engine.New([]rule.Rule{
 			newRule(`/abort$`, rule.Abort, nil),
 			newRule(`/empty$`, rule.Block, nil),
@@ -228,9 +229,9 @@ func TestInterceptedRequests(t *testing.T) {
 				t.Errorf("upstream Accept-Encoding for a client with gzip = %q, want gzip alone, the only encoding the engine decodes", got)
 			}
 
-			resp, _, err = get(t, client, "https://check.silencio.internal/", nil)
-			if err != nil || resp.StatusCode != http.StatusNoContent || resp.Header.Get("Access-Control-Allow-Origin") != "*" {
-				t.Errorf("trust check = (%v, %v), want 204 answered by silencio with CORS allowed", resp, err)
+			resp, body, err = get(t, client, "https://check.silencio.internal/", nil)
+			if err != nil || resp.StatusCode != http.StatusOK || body != "this-silencio" || resp.Header.Get("Access-Control-Allow-Origin") != "*" || resp.Header.Get("Cache-Control") != "no-store" {
+				t.Errorf("trust check = (%v, %q, %v), want 200 with CheckAnswer, answered by silencio with CORS allowed", resp, body, err)
 			}
 		})
 	}

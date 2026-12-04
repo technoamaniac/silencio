@@ -1,15 +1,13 @@
 package controllers
 
 import (
-	"crypto/sha256"
 	"crypto/x509"
-	"fmt"
 	"net/http"
 	"net/netip"
-	"strings"
 	"time"
 
 	"github.com/technoamaniac/silencio/internal/auth"
+	"github.com/technoamaniac/silencio/internal/certauthority"
 )
 
 // StatusConfig holds what the status endpoint reports.
@@ -47,7 +45,6 @@ func (c *Status) get(w http.ResponseWriter, req *http.Request) {
 	}
 
 	_, err := auth.GetCaller(req.Context())
-	fingerprint := sha256.Sum256(c.cfg.Root.Raw)
 	writeJSON(w, struct {
 		Version     string      `json:"version"`
 		StartedAt   time.Time   `json:"startedAt"`
@@ -60,7 +57,7 @@ func (c *Status) get(w http.ResponseWriter, req *http.Request) {
 		StartedAt:   c.cfg.StartedAt.UTC(),
 		IP:          c.cfg.IP.String(),
 		CheckHost:   c.cfg.CheckHost,
-		Certificate: certificate{SHA256: strings.ReplaceAll(fmt.Sprintf("% X", fingerprint[:]), " ", ":"), Expires: c.cfg.Root.NotAfter.UTC()},
+		Certificate: certificate{SHA256: certauthority.Fingerprint(c.cfg.Root), Expires: c.cfg.Root.NotAfter.UTC()},
 		Admin:       admin{SignedIn: err == nil},
 	})
 }
