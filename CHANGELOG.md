@@ -4,6 +4,17 @@ All notable changes to silencio. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-04
+
+### Added
+
+- **Per-device rules:** `$client` limits a rule to devices by address, CIDR range or hostname, or to all but those with `~`. Hostnames come from the roster's reverse DNS lookups, so a DHCP change needs no reload.
+- **Nested entries:** the `field` of `$protobuf-drop-entries` can be a dotted path, so entries below the top level, such as a menu's tabs, can be removed.
+
+### Fixed
+
+- **Setup check:** the setup page no longer says a device is ready when it uses another silencio for DNS; it says so, and asks for this silencio's address to be set.
+
 ## [0.2.0] - 2026-12-03
 
 ### Added
@@ -30,6 +41,7 @@ Initial release.
 - **Counts, not history:** per-hour counts and each device's hostname and last-seen time are kept in SQLite for 30 days; the live feed stays in memory.
 - A container image that runs as an unprivileged user, and a compose file.
 
-[Unreleased]: https://github.com/technoamaniac/silencio/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/technoamaniac/silencio/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/technoamaniac/silencio/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/technoamaniac/silencio/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/technoamaniac/silencio/releases/tag/v0.1.0

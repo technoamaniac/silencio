@@ -123,7 +123,7 @@ Each release publishes an image for amd64 and arm64 to `ghcr.io/technoamaniac/si
 ```sh
 docker compose -f deploy/compose.yaml up -d           # run the published image
 docker compose -f deploy/compose.yaml up -d --build   # or build it from this checkout
-gh attestation verify oci://ghcr.io/technoamaniac/silencio:0.2.0 --repo technoamaniac/silencio   # check where an image came from
+gh attestation verify oci://ghcr.io/technoamaniac/silencio:0.3.0 --repo technoamaniac/silencio   # check where an image came from
 ```
 
 [deploy/compose.yaml](deploy/compose.yaml) reads `.env`, mounts `rulesets/` read-only and keeps data in a volume. It uses host networking so silencio sees each device's real address; that works on Linux, not Docker Desktop.
