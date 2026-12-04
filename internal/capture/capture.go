@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"os"
 	"path"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -75,9 +74,21 @@ func (r *Recorder) Capture(resp *http.Response) {
 	}
 
 	name := fmt.Sprintf("%d-%s-%s%s.bin", time.Now().UnixMilli(), unsafeName.ReplaceAllString(resp.Request.Host, "_"), unsafeName.ReplaceAllString(segment, "_"), suffix)
-	if err := os.WriteFile(filepath.Join(r.dir, name), body, 0o600); err != nil {
+	if err := r.save(name, body); err != nil {
 		r.log.Warn("could not save captured response", "file", name, "err", err)
 	}
+}
+
+// save writes body to name through an os.Root, so no name, however it was built, can write outside the directory.
+func (r *Recorder) save(name string, body []byte) error {
+	root, err := os.OpenRoot(r.dir)
+	if err != nil {
+		return err
+	}
+
+	defer root.Close()
+
+	return root.WriteFile(name, body, 0o600)
 }
 
 // readCloser reads from one reader and closes another, so the body replacing resp.Body still closes the original.
