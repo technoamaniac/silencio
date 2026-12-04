@@ -4,6 +4,8 @@ All notable changes to silencio. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-04
+
 ### Changed
 
 - **Live feed:** each event shows whether it is HTTPS or DNS, and the Show menu lists every action under HTTPS requests or DNS lookups with its own count. DNS lookups start hidden, `?hide=` takes action names, and `?dns=1` is gone.
@@ -68,7 +70,8 @@ Initial release.
 - **Counts, not history:** per-hour counts and each device's hostname and last-seen time are kept in SQLite for 30 days; the live feed stays in memory.
 - A container image that runs as an unprivileged user, and a compose file.
 
-[Unreleased]: https://github.com/technoamaniac/silencio/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/technoamaniac/silencio/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/technoamaniac/silencio/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/technoamaniac/silencio/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/technoamaniac/silencio/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/technoamaniac/silencio/compare/v0.2.0...v0.3.0
