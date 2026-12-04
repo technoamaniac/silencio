@@ -1,5 +1,5 @@
 // The live feed (admin only): a stream of what silencio did, newest first, with filters and a detail sheet.
-import { boot, clock, copy, getJSON, h, icon, number, renew } from "/shared.js";
+import { boot, clock, clockShort, copy, getJSON, h, icon, number, renew } from "/shared.js";
 
 const { ok } = await boot("live", { admin: true });
 if (ok) start();
@@ -128,10 +128,9 @@ function start() {
   const who = (event) => event.client.name || event.client.ip;
 
   function row(event) {
-    const quiet = ["blocked", "aborted", "forwarded"].includes(event.action);
+    const quiet = ["blocked", "aborted"].includes(event.action);
     let extra = event.durationMs != null ? `${event.durationMs} ms` : "";
     if (event.action === "rewritten") extra = `${event.removed ?? 0} cleaned`;
-    if (event.action === "forwarded") extra = "passed on, untouched";
     const what = event.kind === "dns" ? event.qtype : event.method ? `${event.method} ${event.path}` : "";
     const node = h(
       "button",
@@ -194,7 +193,7 @@ function start() {
     }
 
     for (const { name, chip, count } of chips) count.textContent = number(counts[name]);
-    $("since").textContent = `History since ${clock(firstTime).slice(0, 5)} · clears when silencio restarts`;
+    $("since").textContent = `History since ${clockShort(firstTime)} · clears when silencio restarts`;
     const select = $("device");
     const current = select.value;
     select.replaceChildren(h("option", { value: "" }, "All devices"), ...[...devices].map(([ip, name]) => h("option", { value: ip }, name)));
@@ -264,14 +263,14 @@ function start() {
     blocked: "silencio stopped this request and sent the app an empty reply.",
     aborted: "silencio cut the connection on purpose, so the app saw a network error.",
     allowed: "No rule matched, so silencio let this through untouched.",
-    forwarded: "The device asked where this website is. No ruleset covers it, so silencio passed the question to your usual DNS and returned its answer.",
-    steered: "The device asked where this website is. Your rulesets cover it, so silencio answered with its own address. Its requests now come through silencio, which checks them against your rules.",
-    failed: "The device asked where this website is, but your usual DNS gave no answer, so it may not have connected.",
+    forwarded: "No ruleset covers this host, so silencio passed the lookup to your usual DNS.",
+    steered: "A ruleset covers this host, so silencio answered with its own address.",
+    failed: "Your usual DNS gave no answer, so the device may not have connected.",
   };
   const size = (bytes) => (bytes < 1024 ? `${bytes} B` : bytes < 1 << 20 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / (1 << 20)).toFixed(1)} MB`);
   function openSheet(event) {
     const fields = [
-      ["Time", new Date(event.time).toLocaleString()],
+      ["Time", new Date(event.time).toLocaleString("en-US", { hour12: true })],
       ["Device", event.client.name ? `${event.client.name} · ${event.client.ip}` : `${event.client.ip} (no name yet)`],
       ["Kind", event.kind === "dns" ? "Address lookup (DNS)" : "HTTPS request"],
     ];

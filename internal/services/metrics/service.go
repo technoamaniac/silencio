@@ -89,9 +89,15 @@ type deviceToday struct {
 	blocked, rewritten int64
 }
 
-// SnapshotInput says which Range to add up, ending now.
+// SnapshotInput says which Range to add up, ending now; days begin in Location, or in the host's time zone if it is nil.
 type SnapshotInput struct {
-	Range Range
+	Range    Range
+	Location *time.Location
+}
+
+// DeviceActivityInput says where "today" begins: in Location, or in the host's time zone if it is nil.
+type DeviceActivityInput struct {
+	Location *time.Location
 }
 
 // Service is what the admin may read of what silencio counted.
@@ -100,7 +106,7 @@ type Service interface {
 	GetSnapshot(ctx context.Context, input *SnapshotInput) (*Snapshot, error)
 
 	// GetDeviceActivity returns what was done today for each device it was done for, in address order.
-	GetDeviceActivity(ctx context.Context) ([]*DeviceActivity, error)
+	GetDeviceActivity(ctx context.Context, input *DeviceActivityInput) ([]*DeviceActivity, error)
 }
 
 // Flusher saves counts still in memory, so a read includes them.
@@ -111,7 +117,7 @@ type Flusher interface {
 type service struct {
 	db       *db.Client
 	flusher  Flusher
-	location *time.Location // Where days begin.
+	location *time.Location // Where days begin when the caller names no zone.
 	now      func() time.Time
 }
 
@@ -142,8 +148,9 @@ func (r *service) GetSnapshot(ctx context.Context, input *SnapshotInput) (*Snaps
 			days = 30
 		}
 
-		local := now.In(r.location)
-		today := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, r.location)
+		location := r.locationOr(input.Location)
+		local := now.In(location)
+		today := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, location)
 		for i := days - 1; i >= 0; i-- {
 			buckets = append(buckets, &Bucket{Start: today.AddDate(0, 0, -i).UTC()})
 		}
@@ -229,7 +236,7 @@ func (r *service) GetSnapshot(ctx context.Context, input *SnapshotInput) (*Snaps
 	return snap, nil
 }
 
-func (r *service) GetDeviceActivity(ctx context.Context) ([]*DeviceActivity, error) {
+func (r *service) GetDeviceActivity(ctx context.Context, input *DeviceActivityInput) ([]*DeviceActivity, error) {
 	if err := auth.RequireAdmin(ctx); err != nil {
 		return nil, err
 	}
@@ -239,8 +246,9 @@ func (r *service) GetDeviceActivity(ctx context.Context) ([]*DeviceActivity, err
 	}
 
 	now := r.now()
-	local := now.In(r.location)
-	midnight := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, r.location)
+	location := r.locationOr(input.Location)
+	local := now.In(location)
+	midnight := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, location)
 	rows, err := r.db.Metrics.GetMetrics(ctx, &db.GetMetricsInput{First: midnight.Unix() / 3600, Last: now.Unix() / 3600, Names: []string{models.MetricDeviceBlocked, models.MetricDeviceRewritten}})
 	if err != nil {
 		return nil, err
@@ -273,4 +281,13 @@ func (r *service) GetDeviceActivity(ctx context.Context) ([]*DeviceActivity, err
 	slices.SortFunc(list, func(a, b *DeviceActivity) int { return a.IP.Compare(b.IP) })
 
 	return list, nil
+}
+
+// locationOr returns where, or the host's time zone if it is nil.
+func (r *service) locationOr(where *time.Location) *time.Location {
+	if where == nil {
+		return r.location
+	}
+
+	return where
 }

@@ -62,6 +62,9 @@ export function h(tag, props = {}, ...children) {
   return node;
 }
 
+// timeZone names the browser's time zone, so the server begins each day where the person is.
+export const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+
 export const number = (value) => Number(value).toLocaleString();
 
 // sameOriginPath returns next's path, query and fragment if it resolves, as the browser would, to a page on origin, and "/" otherwise, so a link can't send the admin to another site.
@@ -75,8 +78,14 @@ export function sameOriginPath(next, origin = location.origin) {
   }
 }
 
+// clock shows a time of day with seconds in 12-hour form, e.g. 2:05:09 PM.
 export function clock(iso) {
-  return new Date(iso).toLocaleTimeString([], { hour12: false });
+  return new Date(iso).toLocaleTimeString("en-US", { hour12: true });
+}
+
+// clockShort drops the seconds, e.g. 2:05 PM.
+export function clockShort(iso) {
+  return new Date(iso).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", hour12: true });
 }
 
 // ago says how long ago an RFC 3339 time was.

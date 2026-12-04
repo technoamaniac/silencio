@@ -15,7 +15,7 @@ import (
 // fakeMetrics answers every range with the same three blocked requests, and says three were blocked for the phone today.
 type fakeMetrics struct{}
 
-func (fakeMetrics) GetDeviceActivity(context.Context) ([]*metrics.DeviceActivity, error) {
+func (fakeMetrics) GetDeviceActivity(context.Context, *metrics.DeviceActivityInput) ([]*metrics.DeviceActivity, error) {
 	return []*metrics.DeviceActivity{{IP: phone, Blocked: 3}}, nil
 }
 
@@ -68,5 +68,13 @@ func TestMetricsGet(t *testing.T) {
 
 	if resp := get("?range=1y"); resp.StatusCode != http.StatusBadRequest {
 		t.Errorf("GET /api/metrics?range=1y = %d, want 400", resp.StatusCode)
+	}
+
+	if resp := get("?tz=Not/AZone"); resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("GET /api/metrics?tz=Not/AZone = %d, want 400", resp.StatusCode)
+	}
+
+	if resp := get("?tz=UTC"); resp.StatusCode != http.StatusOK {
+		t.Errorf("GET /api/metrics?tz=UTC = %d, want 200", resp.StatusCode)
 	}
 }

@@ -32,7 +32,14 @@ func (c *Metrics) get(w http.ResponseWriter, req *http.Request) {
 		rangeName = string(metrics.Range7d)
 	}
 
-	snap, err := c.services.Metrics.GetSnapshot(req.Context(), &metrics.SnapshotInput{Range: metrics.Range(rangeName)})
+	location, err := locationFrom(req)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+
+		return
+	}
+
+	snap, err := c.services.Metrics.GetSnapshot(req.Context(), &metrics.SnapshotInput{Range: metrics.Range(rangeName), Location: location})
 	if errors.Is(err, metrics.ErrRange) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 

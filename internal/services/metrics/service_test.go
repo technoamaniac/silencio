@@ -99,6 +99,18 @@ func TestGetSnapshotCountsByRange(t *testing.T) {
 	if _, err := svc.GetSnapshot(adminContext(t), &SnapshotInput{Range: "1y"}); err == nil {
 		t.Error("GetSnapshot(1y) succeeded, want an error")
 	}
+
+	// A caller's own zone moves the day boundary: 22:30 UTC the day before is already today at UTC+9.
+	zoned, zonedRecorder := newService(t)
+	zonedRecorder.Record(http(now.Add(-12*time.Hour), activity.HTTPBlocked, "ads.example.com", "10.0.0.2", 0))
+	east, err := zoned.GetSnapshot(adminContext(t), &SnapshotInput{Range: Range7d, Location: time.FixedZone("UTC+9", 9*3600)})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if last := east.Buckets[6]; last.Blocked != 1 || !last.Start.Equal(time.Date(2026, 12, 1, 15, 0, 0, 0, time.UTC)) {
+		t.Errorf("7d at UTC+9, last bucket = %+v, want 1 blocked starting 15:00 UTC the day before", last)
+	}
 }
 
 func TestGetDeviceActivity(t *testing.T) {
@@ -109,11 +121,11 @@ func TestGetDeviceActivity(t *testing.T) {
 	r.Record(http(now, activity.HTTPBlocked, "ads.example.com", tv, 0))
 	r.Record(http(now.Add(-48*time.Hour), activity.HTTPBlocked, "ads.example.com", "10.0.0.4", 0)) // Not today.
 
-	if _, err := svc.GetDeviceActivity(t.Context()); fault.KindOf(err) != fault.Unauthorized {
+	if _, err := svc.GetDeviceActivity(t.Context(), &DeviceActivityInput{}); fault.KindOf(err) != fault.Unauthorized {
 		t.Errorf("GetDeviceActivity without a caller = %v, want an unauthorized error", err)
 	}
 
-	got, err := svc.GetDeviceActivity(adminContext(t))
+	got, err := svc.GetDeviceActivity(adminContext(t), &DeviceActivityInput{})
 	if err != nil || len(got) != 2 {
 		t.Fatalf("GetDeviceActivity() = %+v, %v, want the two devices there was activity for today", got, err)
 	}
@@ -126,5 +138,12 @@ func TestGetDeviceActivity(t *testing.T) {
 		if *got[i] != *want[i] {
 			t.Errorf("GetDeviceActivity()[%d] = %+v, want %+v", i, *got[i], *want[i])
 		}
+	}
+
+	// Today begins at the caller's midnight, so 22:30 UTC the day before is already today at UTC+9.
+	r.Record(http(now.Add(-12*time.Hour), activity.HTTPBlocked, "ads.example.com", "10.0.0.5", 0))
+	east, err := svc.GetDeviceActivity(adminContext(t), &DeviceActivityInput{Location: time.FixedZone("UTC+9", 9*3600)})
+	if err != nil || len(east) != 3 {
+		t.Errorf("GetDeviceActivity() at UTC+9 = %+v, %v, want the extra device that was active after local midnight", east, err)
 	}
 }

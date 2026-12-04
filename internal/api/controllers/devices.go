@@ -47,7 +47,14 @@ func (c *Devices) list(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	done, err := c.services.Metrics.GetDeviceActivity(req.Context())
+	location, err := locationFrom(req)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+
+		return
+	}
+
+	done, err := c.services.Metrics.GetDeviceActivity(req.Context(), &metrics.DeviceActivityInput{Location: location})
 	if err != nil {
 		fail(w, req, c.log, err, "could not list the devices")
 

@@ -3,8 +3,10 @@ package controllers
 
 import (
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
+	"time"
 
 	"github.com/technoamaniac/silencio/internal/fault"
 )
@@ -33,4 +35,19 @@ func fail(w http.ResponseWriter, req *http.Request, log *slog.Logger, err error,
 		log.Error(what, "path", req.URL.Path, "err", err)
 		http.Error(w, what, http.StatusInternalServerError)
 	}
+}
+
+// locationFrom returns the time zone named by the request's tz query, an IANA name such as Europe/Example, or nil if it names none.
+func locationFrom(req *http.Request) (*time.Location, error) {
+	name := req.URL.Query().Get("tz")
+	if name == "" {
+		return nil, nil
+	}
+
+	location, err := time.LoadLocation(name)
+	if err != nil {
+		return nil, fmt.Errorf("tz must be a time zone name such as Europe/Example: %w", err)
+	}
+
+	return location, nil
 }

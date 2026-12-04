@@ -46,6 +46,12 @@ func TestDevicesList(t *testing.T) {
 		t.Errorf("devices = %+v, want them in the order the service gave, the phone with its hostname and what was blocked", list)
 	}
 
+	w = httptest.NewRecorder()
+	mux.ServeHTTP(w, httptest.NewRequest("GET", "/api/devices?tz=Not/AZone", nil))
+	if w.Code != http.StatusBadRequest {
+		t.Errorf("GET /api/devices?tz=Not/AZone = %d, want 400", w.Code)
+	}
+
 	if list[1].IP != "192.168.1.21" || list[1].Hostname != "" || list[1].Today.Blocked != 0 {
 		t.Errorf("devices[1] = %+v, want a device with no hostname and nothing counted listed too", list[1])
 	}

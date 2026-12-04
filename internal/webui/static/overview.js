@@ -1,11 +1,14 @@
 // The overview (admin only): persistent totals and a chart, and the top hosts and devices.
-import { boot, getJSON, h, icon, number } from "/shared.js";
+import { boot, getJSON, h, icon, number, timeZone } from "/shared.js";
 
 const { status, ok } = await boot("overview", { admin: true });
 const days = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const series = ["blocked", "rewritten", "allowed"];
 let range = new URLSearchParams(location.search).get("range") ?? "7d";
 if (!["24h", "7d", "30d"].includes(range)) range = "7d";
+
+// hour says an hour of the day in 12-hour form, e.g. 2 PM.
+const hour = (date) => date.toLocaleTimeString("en-US", { hour: "numeric", hour12: true });
 
 const uptime = (since) => {
   const minutes = Math.max(0, Math.floor((Date.now() - new Date(since)) / 60000));
@@ -15,7 +18,7 @@ const uptime = (since) => {
   return d > 0 ? `${d}d ${hours}h` : hours > 0 ? `${hours}h ${minutes % 60}m` : `${minutes}m`;
 };
 
-if (status) {
+if (ok && status) {
   const fact = (text, good) => h("span", {}, good ? icon("ok") : h("span", { class: "dot", "aria-hidden": "true" }), text);
   const facts = [];
   if (status.upstreamOk != null) facts.push(fact(status.upstreamOk ? "Upstream DNS OK" : "Upstream DNS not answering", status.upstreamOk));
@@ -24,15 +27,17 @@ if (status) {
   document.getElementById("health").replaceChildren(...facts);
 }
 
-document.getElementById("legend").replaceChildren(
-  ...series.map((name) => h("span", {}, h("span", { class: `swatch ${name}`, "aria-hidden": "true" }), name[0].toUpperCase() + name.slice(1))),
-);
-for (const button of document.querySelectorAll("#ranges button")) {
-  button.addEventListener("click", () => {
-    range = button.dataset.range;
-    history.replaceState(null, "", `?range=${range}`);
-    load();
-  });
+if (ok) {
+  document.getElementById("legend").replaceChildren(
+    ...series.map((name) => h("span", {}, h("span", { class: `swatch ${name}`, "aria-hidden": "true" }), name[0].toUpperCase() + name.slice(1))),
+  );
+  for (const button of document.querySelectorAll("#ranges button")) {
+    button.addEventListener("click", () => {
+      range = button.dataset.range;
+      history.replaceState(null, "", `?range=${range}`);
+      load();
+    });
+  }
 }
 
 async function load() {
@@ -40,7 +45,7 @@ async function load() {
 
   let data;
   try {
-    data = await getJSON(`/api/metrics?range=${range}`);
+    data = await getJSON(`/api/metrics?range=${range}&tz=${encodeURIComponent(timeZone)}`);
   } catch {
     document.getElementById("tiles").replaceChildren(h("p", { class: "note warn" }, icon("warn"), h("p", {}, "Couldn't load the numbers.")));
 
@@ -71,13 +76,13 @@ function draw(data) {
     const start = new Date(bucket.start);
 
     return range === "24h"
-      ? `${String(start.getHours()).padStart(2, "0")}:00`
+      ? hour(start)
       : `${days[start.getDay()]} ${start.getDate()} ${start.toLocaleString([], { month: "short" })}`;
   };
   const tick = (bucket) => {
     const start = new Date(bucket.start);
 
-    return range === "24h" ? String(start.getHours()).padStart(2, "0") : range === "7d" ? `${days[start.getDay()]} ${start.getDate()}` : String(start.getDate());
+    return range === "24h" ? hour(start) : range === "7d" ? [days[start.getDay()], h("br"), start.getDate()] : String(start.getDate());
   };
   const describe = (bucket) => {
     const s = stack(bucket);
@@ -118,9 +123,9 @@ function draw(data) {
   );
   focus.textContent = buckets.length ? describe(buckets.at(-1)) : "";
 
-  const step = Math.ceil(buckets.length / 12);
+  const step = range === "24h" ? 4 : Math.ceil(buckets.length / 12);
   document.getElementById("ticks").replaceChildren(
-    ...buckets.map((bucket, index) => h("span", {}, (buckets.length - 1 - index) % step === 0 ? tick(bucket) : "")),
+    ...buckets.map((bucket, index) => h("span", {}, (buckets.length - 1 - index) % step === 0 ? tick(bucket) : null)),
   );
 
   const tops = document.getElementById("tops");
@@ -156,4 +161,14 @@ function draw(data) {
   }
 }
 
-if (ok) await load();
+if (ok) {
+  await load();
+
+  // Today's bar grows as the day goes on, so the numbers are read again while the page is open.
+  setInterval(() => {
+    if (!document.hidden) load();
+  }, 30000);
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) load();
+  });
+}

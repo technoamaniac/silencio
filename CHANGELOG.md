@@ -4,6 +4,21 @@ All notable changes to silencio. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-04
+
+### Changed
+
+- **Days follow your time zone:** the overview and the devices page ask for days in the browser's time zone (a `tz` query on `/api/metrics` and `/api/devices`), so today's bar is your today, not the server's UTC day. Without `tz` the server's zone is used as before.
+- **Overview:** today's bar updates every 30 seconds while the page is open, and the 24 h chart labels use am/pm.
+- **Times:** the live feed and its detail sheet show 12-hour times.
+- **Live feed:** DNS and HTTPS rows read alike, with a duration in the detail column and shorter DNS explanations in the detail sheet.
+- **Layout:** content is centred on wide screens, the phone tab bar is taller, and the devices list keeps its columns aligned.
+
+### Fixed
+
+- **Overview:** the 7 d chart's day labels no longer run together on phones, and signed-out visitors no longer hit a script error.
+- **Live feed:** a long device name no longer widens the page on phones.
+
 ## [0.6.0] - 2026-12-04
 
 ### Changed

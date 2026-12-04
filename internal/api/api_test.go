@@ -52,7 +52,7 @@ func (fakeServices) GetDevices(ctx context.Context) ([]*models.Device, error) {
 
 func (fakeServices) Delete(ctx context.Context, _ netip.Addr) error { return requireAdmin(ctx) }
 
-func (fakeServices) GetDeviceActivity(ctx context.Context) ([]*metrics.DeviceActivity, error) {
+func (fakeServices) GetDeviceActivity(ctx context.Context, _ *metrics.DeviceActivityInput) ([]*metrics.DeviceActivity, error) {
 	return nil, requireAdmin(ctx)
 }
 
