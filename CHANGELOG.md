@@ -4,15 +4,19 @@ All notable changes to silencio. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-04
+
 ### Changed
 
 - **Busy networks:** counting, rate limiting, naming devices and recording activity no longer make CPU cores wait for each other, so silencio uses every core it is given.
 - **DNS:** answers from the cache are kept as ready-made packets, served in about half the time with a third less memory, and a name many devices ask for at once is asked upstream only once.
 - **DNS on Linux:** silencio reads queries on one UDP socket for every two CPUs it may use, sharing the port, which raised the most lookups a second on six cores from about 150k to about 255k.
 - **Compose:** `deploy/compose.yaml` limits silencio to two CPUs, which Go and silencio size themselves to; raise `cpus` for a busier network.
+- **Captures:** `SILENCIO_CAPTURE_DIR` files are named after the host and the whole path, without the query, so each one says which endpoint it came from.
 
 ### Fixed
 
+- **Devices:** the Forget button no longer crowds the day's counts on wide screens.
 - **Live feed:** on a busy network a tab no longer falls behind and gets cut off; events arrive in batches at most every 10 ms, and opening the page replays the latest 2,000, as many as it keeps.
 
 ## [0.7.0] - 2026-12-04
@@ -96,7 +100,9 @@ Initial release.
 - **Counts, not history:** per-hour counts and each device's hostname and last-seen time are kept in SQLite for 30 days; the live feed stays in memory.
 - A container image that runs as an unprivileged user, and a compose file.
 
-[Unreleased]: https://github.com/technoamaniac/silencio/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/technoamaniac/silencio/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/technoamaniac/silencio/compare/v0.7.0...v0.8.0
+[0.7.0]: https://github.com/technoamaniac/silencio/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/technoamaniac/silencio/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/technoamaniac/silencio/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/technoamaniac/silencio/compare/v0.3.0...v0.4.0
