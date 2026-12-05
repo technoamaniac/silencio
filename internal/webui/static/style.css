@@ -1932,7 +1932,7 @@ body [data-state="error"] > [data-when~="error"] {
 @container (min-width: 38rem) {
   .device {
     grid-template-areas: "main seen today actions";
-    grid-template-columns: minmax(0, 1fr) 7rem 11.5rem 4.75rem;
+    grid-template-columns: minmax(0, 1fr) 7rem 14rem max-content;
   }
 }
 
