@@ -13,6 +13,8 @@ services:
     cap_drop: [ALL]
     cap_add: [NET_BIND_SERVICE]
     read_only: true
+    # Go (1.25 and later) sizes its threads, and silencio its DNS sockets, to this limit, so idle cores aren't kept spinning; raise it for a busier network.
+    cpus: 2
     healthcheck:
       test: ["CMD", "/silencio", "health"] # The image has no shell or wget; this dials the HTTPS, DNS and web listeners.
       interval: 30s

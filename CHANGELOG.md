@@ -9,6 +9,7 @@ All notable changes to silencio. The format follows [Keep a Changelog](https://k
 - **Busy networks:** counting, rate limiting, naming devices and recording activity no longer make CPU cores wait for each other, so silencio uses every core it is given.
 - **DNS:** answers from the cache are kept as ready-made packets, served in about half the time with a third less memory, and a name many devices ask for at once is asked upstream only once.
 - **DNS on Linux:** silencio reads queries on one UDP socket for every two CPUs it may use, sharing the port, which raised the most lookups a second on six cores from about 150k to about 255k.
+- **Compose:** `deploy/compose.yaml` limits silencio to two CPUs, which Go and silencio size themselves to; raise `cpus` for a busier network.
 
 ### Fixed
 
