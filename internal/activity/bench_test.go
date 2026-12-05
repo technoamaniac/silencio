@@ -6,14 +6,21 @@ import (
 	"testing"
 )
 
-// BenchmarkRecord times recording events from many goroutines at once while three live feeds are open.
+// BenchmarkRecord times recording events from many goroutines at once while three live feeds read them.
 func BenchmarkRecord(b *testing.B) {
 	l := New(nil)
 	var wg sync.WaitGroup
 	for range 3 {
-		stream := l.Subscribe(b.Context(), 0)
+		sub := l.Subscribe(b.Context(), 0)
 		wg.Go(func() {
-			for range stream {
+			var events []Event
+			for {
+				select {
+				case <-sub.Ready():
+					events = sub.Read(events[:0])
+				case <-b.Context().Done():
+					return
+				}
 			}
 		})
 	}

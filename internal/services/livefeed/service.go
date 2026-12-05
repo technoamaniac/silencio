@@ -10,13 +10,13 @@ import (
 
 // Source is the memory of recent activity that the service reads from.
 type Source interface {
-	Subscribe(ctx context.Context, after int64) <-chan activity.Event
+	Subscribe(ctx context.Context, after int64) *activity.Subscription
 }
 
 // Service is what the admin may see of the live feed.
 type Service interface {
-	// Subscribe returns the remembered events newer than after, oldest first, followed by live ones until ctx ends or the reader falls behind.
-	Subscribe(ctx context.Context, after int64) (<-chan activity.Event, error)
+	// Subscribe returns a subscription to the remembered events newer than after, oldest first, and then live ones until ctx ends.
+	Subscribe(ctx context.Context, after int64) (*activity.Subscription, error)
 }
 
 type service struct {
@@ -28,7 +28,7 @@ func New(source Source) Service {
 	return &service{source: source}
 }
 
-func (s *service) Subscribe(ctx context.Context, after int64) (<-chan activity.Event, error) {
+func (s *service) Subscribe(ctx context.Context, after int64) (*activity.Subscription, error) {
 	if err := auth.RequireAdmin(ctx); err != nil {
 		return nil, err
 	}

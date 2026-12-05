@@ -76,11 +76,12 @@ func (fakeServices) RefreshRemoteRulesets(ctx context.Context) (bool, error) {
 	return true, requireAdmin(ctx)
 }
 
-func (fakeServices) Subscribe(ctx context.Context, _ int64) (<-chan activity.Event, error) {
-	events := make(chan activity.Event)
-	close(events)
+func (fakeServices) Subscribe(ctx context.Context, _ int64) (*activity.Subscription, error) {
+	if err := requireAdmin(ctx); err != nil {
+		return nil, err
+	}
 
-	return events, requireAdmin(ctx)
+	return activity.New(nil).Subscribe(ctx, 0), nil
 }
 
 // newAPI returns an API over real sessions, with the admin saved, and services that answer nothing.
@@ -136,6 +137,28 @@ func request(a *API, method, path, body string, cookies []*http.Cookie) *http.Re
 	return w.Result()
 }
 
+// streamRequest is request for an endpoint that streams, over a real connection the client closes once the headers arrive.
+func streamRequest(t *testing.T, a *API, path string, cookies []*http.Cookie) *http.Response {
+	t.Helper()
+
+	server := httptest.NewServer(a)
+	t.Cleanup(server.Close)
+
+	req, _ := http.NewRequestWithContext(t.Context(), "GET", server.URL+path, nil)
+	for _, cookie := range cookies {
+		req.AddCookie(cookie)
+	}
+
+	resp, err := server.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	resp.Body.Close()
+
+	return resp
+}
+
 func TestAPIServicesRefuseVisitors(t *testing.T) {
 	a := newAPI(t)
 	signIn := request(a, "POST", "/api/session", `{"username":"`+username+`","password":"`+password+`"}`, nil)
@@ -144,9 +167,12 @@ func TestAPIServicesRefuseVisitors(t *testing.T) {
 	}
 
 	cookies := signIn.Cookies()
-	tests := []struct{ method, path string }{
-		{"GET", "/api/metrics"}, {"GET", "/api/rulesets"}, {"GET", "/api/check?host=example.com"}, {"GET", "/api/devices"}, {"DELETE", "/api/devices/192.168.1.20"},
-		{"GET", "/api/remote-rulesets"}, {"POST", "/api/remote-rulesets/refresh"}, {"GET", "/api/events"},
+	tests := []struct {
+		method, path string
+		stream       bool // Answered with a stream that lasts as long as the client stays.
+	}{
+		{"GET", "/api/metrics", false}, {"GET", "/api/rulesets", false}, {"GET", "/api/check?host=example.com", false}, {"GET", "/api/devices", false},
+		{"DELETE", "/api/devices/192.168.1.20", false}, {"GET", "/api/remote-rulesets", false}, {"POST", "/api/remote-rulesets/refresh", false}, {"GET", "/api/events", true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.method+" "+tt.path, func(t *testing.T) {
@@ -154,7 +180,14 @@ func TestAPIServicesRefuseVisitors(t *testing.T) {
 				t.Errorf("%s %s without signing in = %d, want 401", tt.method, tt.path, resp.StatusCode)
 			}
 
-			if resp := request(a, tt.method, tt.path, "", cookies); resp.StatusCode >= http.StatusBadRequest {
+			var resp *http.Response
+			if tt.stream {
+				resp = streamRequest(t, a, tt.path, cookies)
+			} else {
+				resp = request(a, tt.method, tt.path, "", cookies)
+			}
+
+			if resp.StatusCode >= http.StatusBadRequest {
 				t.Errorf("%s %s signed in = %d, want success", tt.method, tt.path, resp.StatusCode)
 			}
 		})

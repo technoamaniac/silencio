@@ -1,7 +1,9 @@
 package activity
 
 import (
+	"context"
 	"net/netip"
+	"slices"
 	"testing"
 	"time"
 )
@@ -29,54 +31,105 @@ func TestRecordNumbersNamesAndForwards(t *testing.T) {
 	}
 }
 
-func TestSubscribeReplaysThenStreams(t *testing.T) {
+func TestSubscribe(t *testing.T) {
+	tests := []struct {
+		name     string
+		before   int   // Events recorded before subscribing.
+		after    int64 // Where the subscriber resumes.
+		between  int   // Events recorded after subscribing, before the first read.
+		wantIDs  []int64
+		wantSize int // When set, how many events the read returns instead of wantIDs.
+	}{
+		{name: "replays then streams", before: 3, after: 1, between: 1, wantIDs: []int64{2, 3, 4}},
+		{name: "nothing new", before: 2, after: 2, wantIDs: nil},
+		{name: "backlog is bounded", before: backlogSize + 10, wantSize: backlogSize},
+		{name: "a reader far behind skips to the oldest kept", between: backlogSize + 5, wantSize: backlogSize},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			log := New(nil)
+			for range tt.before {
+				log.Record(Event{Host: "example.com"})
+			}
+
+			sub := log.Subscribe(t.Context(), tt.after)
+			for range tt.between {
+				log.Record(Event{Host: "example.com"})
+			}
+
+			waitReady(t, sub)
+			got := sub.Read(nil)
+			if tt.wantSize > 0 {
+				if len(got) != tt.wantSize || got[len(got)-1].ID != log.lastID.Load() {
+					t.Errorf("Read() returned %d events, want the latest %d", len(got), tt.wantSize)
+				}
+
+				return
+			}
+
+			var ids []int64
+			for _, event := range got {
+				ids = append(ids, event.ID)
+			}
+
+			if !slices.Equal(ids, tt.wantIDs) {
+				t.Errorf("Read() ids = %v, want %v", ids, tt.wantIDs)
+			}
+		})
+	}
+}
+
+func TestSubscriptionWakesOnceForABurst(t *testing.T) {
 	log := New(nil)
-	for range 3 {
-		log.Record(Event{Host: "example.com", Action: HTTPAllowed})
+	sub := log.Subscribe(t.Context(), 0)
+	waitReady(t, sub)
+
+	for range 100 {
+		log.Record(Event{Host: "example.com"})
 	}
 
-	stream := log.Subscribe(t.Context(), 1)
-	log.Record(Event{Host: "example.com", Action: HTTPBlocked})
+	waitReady(t, sub)
+	if got := len(sub.Read(nil)); got != 100 {
+		t.Fatalf("Read() after a burst returned %d events, want 100", got)
+	}
 
-	var ids []int64
-	for range 3 {
-		select {
-		case event := <-stream:
-			ids = append(ids, event.ID)
-		case <-time.After(time.Second):
-			t.Fatalf("got ids %v, want 2, 3, 4", ids)
+	select {
+	case <-sub.Ready():
+		if got := sub.Read(nil); len(got) != 0 {
+			t.Errorf("a second wake-up read %d events, want none", len(got))
 		}
-	}
-
-	if ids[0] != 2 || ids[1] != 3 || ids[2] != 4 {
-		t.Errorf("ids = %v, want [2 3 4]", ids)
+	default:
 	}
 }
 
-func TestBacklogIsBounded(t *testing.T) {
+func TestSubscriptionEndsWithItsContext(t *testing.T) {
 	log := New(nil)
-	for range backlogSize + 10 {
-		log.Record(Event{Host: "example.com"})
-	}
+	ctx, cancel := context.WithCancel(t.Context())
+	log.Subscribe(ctx, 0)
+	cancel()
 
-	if got := len(log.Subscribe(t.Context(), 0)); got != backlogSize {
-		t.Errorf("replayed %d events, want %d", got, backlogSize)
+	deadline := time.Now().Add(time.Second)
+	for {
+		n := len(*log.subscribers.Load())
+		if n == 0 {
+			return
+		}
+
+		if time.Now().After(deadline) {
+			t.Fatalf("%d subscribers left after their context ended, want 0", n)
+		}
+
+		time.Sleep(time.Millisecond)
 	}
 }
 
-func TestSlowSubscriberIsDropped(t *testing.T) {
-	log := New(nil)
-	stream := log.Subscribe(t.Context(), 0)
-	for range 300 {
-		log.Record(Event{Host: "example.com"})
-	}
+// waitReady waits for sub to be woken.
+func waitReady(t *testing.T, sub *Subscription) {
+	t.Helper()
 
-	n := 0
-	for range stream {
-		n++
-	}
-
-	if n == 0 || n >= 300 {
-		t.Errorf("drained %d events from a dropped stream, want some but not all", n)
+	select {
+	case <-sub.Ready():
+	case <-time.After(time.Second):
+		t.Fatal("subscription was not woken")
 	}
 }

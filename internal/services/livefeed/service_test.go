@@ -33,10 +33,10 @@ func TestSubscribe(t *testing.T) {
 			ctx, cancel := context.WithCancel(tt.ctx)
 			defer cancel()
 
-			stream, err := svc.Subscribe(ctx, 1)
+			sub, err := svc.Subscribe(ctx, 1)
 			if tt.want != 0 {
-				if fault.KindOf(err) != tt.want || stream != nil {
-					t.Errorf("Subscribe() = %v, %v, want a %v error", stream, err, tt.want)
+				if fault.KindOf(err) != tt.want || sub != nil {
+					t.Errorf("Subscribe() = %v, %v, want a %v error", sub, err, tt.want)
 				}
 
 				return
@@ -46,8 +46,9 @@ func TestSubscribe(t *testing.T) {
 				t.Fatalf("Subscribe() error = %v", err)
 			}
 
-			if event := <-stream; event.Host != "two.example.com" {
-				t.Errorf("first event = %q, want two.example.com, the one after id 1", event.Host)
+			<-sub.Ready()
+			if events := sub.Read(nil); len(events) != 1 || events[0].Host != "two.example.com" {
+				t.Errorf("Read() = %+v, want two.example.com, the one after id 1", events)
 			}
 		})
 	}

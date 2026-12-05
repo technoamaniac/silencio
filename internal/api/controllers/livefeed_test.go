@@ -18,14 +18,14 @@ import (
 // deniedFeed refuses everyone.
 type deniedFeed struct{}
 
-func (deniedFeed) Subscribe(context.Context, int64) (<-chan activity.Event, error) {
+func (deniedFeed) Subscribe(context.Context, int64) (*activity.Subscription, error) {
 	return nil, auth.ErrAdminRequired
 }
 
 // openFeed replays what an activity.Log remembers.
 type openFeed struct{ log *activity.Log }
 
-func (f openFeed) Subscribe(ctx context.Context, after int64) (<-chan activity.Event, error) {
+func (f openFeed) Subscribe(ctx context.Context, after int64) (*activity.Subscription, error) {
 	return f.log.Subscribe(ctx, after), nil
 }
 

@@ -4,12 +4,14 @@ package activity
 import (
 	"context"
 	"net/netip"
+	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
-// backlogSize is how many events a new subscriber can replay.
-const backlogSize = 500
+// backlogSize is how many events a subscriber can replay or fall behind by, as many as the live page keeps.
+const backlogSize = 2000
 
 // Event kinds.
 const (
@@ -84,23 +86,33 @@ type Namer interface {
 	Name(netip.Addr) string
 }
 
-// Log numbers events, keeps the latest in memory and fans them out; it is safe for concurrent use.
+// Log numbers events, keeps the latest and wakes subscribers to read them; it is safe for concurrent use, and recorders share no lock.
 type Log struct {
 	namer Namer
 	sinks []Sink
 
-	mu      sync.Mutex
-	nextID  int64
-	recent  []Event // Oldest first, at most backlogSize.
-	streams map[chan Event]struct{}
+	lastID      atomic.Int64 // The latest id given out; adding one claims the next, as the LMAX Disruptor claims ring slots.
+	recent      ring
+	subscribers atomic.Pointer[[]*Subscription] // Copied on write, so Record reads them without a lock.
+	subscribing sync.Mutex                      // Serialises those writes.
+}
+
+// Subscription reads a Log's events from where it last stopped, so a burst costs one wake-up; Read must not be called concurrently.
+type Subscription struct {
+	log   *Log
+	next  int64         // The id of the next event to read.
+	ready chan struct{} // Holds one signal when events may be waiting; more are dropped, as one read takes them all.
 }
 
 // New returns a Log that names clients with namer (which may be nil) and passes each event to sinks.
 func New(namer Namer, sinks ...Sink) *Log {
-	return &Log{namer: namer, sinks: sinks, nextID: 1, streams: map[chan Event]struct{}{}}
+	l := &Log{namer: namer, sinks: sinks}
+	l.subscribers.Store(&[]*Subscription{})
+
+	return l
 }
 
-// Record stamps event with an id, the time if unset and the client's name, then stores and publishes it.
+// Record stamps event with an id, the time if unset and the client's name, then stores it, wakes subscribers and passes it to the sinks.
 func (l *Log) Record(event Event) {
 	if event.Time.IsZero() {
 		event.Time = time.Now()
@@ -111,58 +123,69 @@ func (l *Log) Record(event Event) {
 		event.Client.Name = l.namer.Name(event.Client.IP)
 	}
 
-	l.mu.Lock()
-	event.ID = l.nextID
-	l.nextID++
-	l.recent = append(l.recent, event)
-	if len(l.recent) > backlogSize {
-		l.recent = l.recent[len(l.recent)-backlogSize:]
+	event.ID = l.lastID.Add(1)
+	l.recent.store(event)
+	for _, sub := range *l.subscribers.Load() {
+		sub.wake()
 	}
-
-	// A subscriber that can't keep up is dropped; its client reconnects and resumes from the last id it saw.
-	for stream := range l.streams {
-		select {
-		case stream <- event:
-		default:
-			delete(l.streams, stream)
-			close(stream)
-		}
-	}
-
-	l.mu.Unlock()
 
 	for _, sink := range l.sinks {
 		sink.Record(event)
 	}
 }
 
-// Subscribe returns a channel of the remembered events newer than after, oldest first, followed by live ones until ctx ends or the subscriber falls behind.
-func (l *Log) Subscribe(ctx context.Context, after int64) <-chan Event {
-	l.mu.Lock()
-	defer l.mu.Unlock()
+// Subscribe returns a Subscription that reads the remembered events newer than after and then each new one, until ctx ends.
+func (l *Log) Subscribe(ctx context.Context, after int64) *Subscription {
+	s := &Subscription{log: l, next: after + 1, ready: make(chan struct{}, 1)}
+	s.wake()
+	l.subscribe(s)
+	context.AfterFunc(ctx, func() { l.unsubscribe(s) })
 
-	var backlog []Event
-	for _, event := range l.recent {
-		if event.ID > after {
-			backlog = append(backlog, event)
+	return s
+}
+
+// Ready receives when events may be waiting to be read.
+func (s *Subscription) Ready() <-chan struct{} {
+	return s.ready
+}
+
+// Read appends the events not read yet to events, oldest first, without waiting; a reader more than backlogSize behind skips ahead.
+func (s *Subscription) Read(events []Event) []Event {
+	last := s.log.lastID.Load()
+	for s.next = max(s.next, last-backlogSize+1); s.next <= last; s.next++ {
+		event, ok := s.log.recent.load(s.next)
+		if !ok {
+			break // Not stored yet, so read after its recorder's wake-up, or overwritten, so skipped by the next read.
 		}
+
+		events = append(events, event)
 	}
 
-	stream := make(chan Event, len(backlog)+256)
-	for _, event := range backlog {
-		stream <- event
+	return events
+}
+
+// subscribe adds s to the subscribers Record wakes.
+func (l *Log) subscribe(s *Subscription) {
+	l.subscribing.Lock()
+	defer l.subscribing.Unlock()
+
+	subs := append(slices.Clone(*l.subscribers.Load()), s)
+	l.subscribers.Store(&subs)
+}
+
+// unsubscribe removes s from the subscribers.
+func (l *Log) unsubscribe(s *Subscription) {
+	l.subscribing.Lock()
+	defer l.subscribing.Unlock()
+
+	subs := slices.DeleteFunc(slices.Clone(*l.subscribers.Load()), func(other *Subscription) bool { return other == s })
+	l.subscribers.Store(&subs)
+}
+
+// wake signals that events may be waiting, unless a signal already is.
+func (s *Subscription) wake() {
+	select {
+	case s.ready <- struct{}{}:
+	default:
 	}
-
-	l.streams[stream] = struct{}{}
-	context.AfterFunc(ctx, func() {
-		l.mu.Lock()
-		defer l.mu.Unlock()
-
-		if _, live := l.streams[stream]; live {
-			delete(l.streams, stream)
-			close(stream)
-		}
-	})
-
-	return stream
 }
