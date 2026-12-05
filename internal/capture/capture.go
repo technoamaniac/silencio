@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
-	"path"
 	"regexp"
 	"strings"
 	"time"
@@ -17,6 +16,9 @@ import (
 
 // maxBody is the largest response saved; bigger ones pass through unrecorded.
 const maxBody = 16 << 20
+
+// maxName is the most characters of the path kept in a file name, so it stays under file system limits.
+const maxName = 120
 
 var unsafeName = regexp.MustCompile(`[^a-zA-Z0-9._-]+`)
 
@@ -35,7 +37,7 @@ func New(dir string, log *slog.Logger) (*Recorder, error) {
 	return &Recorder{dir: dir, log: log}, nil
 }
 
-// Capture saves resp's body, gunzipped when it was gzipped, as <unix ms>-<host>-<last path segment>.bin, and leaves resp readable as before.
+// Capture saves resp's body, gunzipped when it was gzipped, as <unix ms>-<host>-<path, slashes as underscores>.bin, and leaves resp readable as before.
 // Media, failed and oversized responses are skipped.
 func (r *Recorder) Capture(resp *http.Response) {
 	contentType := resp.Header.Get("Content-Type")
@@ -68,12 +70,7 @@ func (r *Recorder) Capture(resp *http.Response) {
 		suffix = "-" + unsafeName.ReplaceAllString(encoding, "_") // Not decodable here, so saved as received.
 	}
 
-	segment := path.Base(resp.Request.URL.Path)
-	if segment == "/" || segment == "." {
-		segment = "index"
-	}
-
-	name := fmt.Sprintf("%d-%s-%s%s.bin", time.Now().UnixMilli(), unsafeName.ReplaceAllString(resp.Request.Host, "_"), unsafeName.ReplaceAllString(segment, "_"), suffix)
+	name := fmt.Sprintf("%d-%s-%s%s.bin", time.Now().UnixMilli(), unsafeName.ReplaceAllString(resp.Request.Host, "_"), pathName(resp.Request.URL.Path), suffix)
 	if err := r.save(name, body); err != nil {
 		r.log.Warn("could not save captured response", "file", name, "err", err)
 	}
@@ -89,6 +86,16 @@ func (r *Recorder) save(name string, body []byte) error {
 	defer root.Close()
 
 	return root.WriteFile(name, body, 0o600)
+}
+
+// pathName turns a URL path into a file name part, without the query, so the file says which endpoint it came from.
+func pathName(urlPath string) string {
+	name := strings.Trim(unsafeName.ReplaceAllString(urlPath, "_"), "_")
+	if name == "" {
+		return "index"
+	}
+
+	return name[:min(len(name), maxName)]
 }
 
 // readCloser reads from one reader and closes another, so the body replacing resp.Body still closes the original.

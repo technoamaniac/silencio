@@ -64,7 +64,7 @@ func TestCaptureSavesDecodedBodiesAndLeavesTheResponseReadable(t *testing.T) {
 		got[name[strings.Index(name, "-")+1:]] = string(data)
 	}
 
-	want := map[string]string{"api.example.com-browse.bin": "hello", "api.example.com-other.bin": "plain", "api.example.com-zstd-zstd.bin": "packed"}
+	want := map[string]string{"api.example.com-v1_browse.bin": "hello", "api.example.com-v1_other.bin": "plain", "api.example.com-v1_zstd-zstd.bin": "packed"}
 	if len(got) != len(want) {
 		t.Fatalf("saved %v, want %v (media must be skipped)", got, want)
 	}
@@ -73,5 +73,24 @@ func TestCaptureSavesDecodedBodiesAndLeavesTheResponseReadable(t *testing.T) {
 		if got[name] != body {
 			t.Errorf("%s = %q, want %q", name, got[name], body)
 		}
+	}
+}
+
+func TestPathName(t *testing.T) {
+	tests := []struct {
+		name, path, want string
+	}{
+		{"nested", "/v1/browse", "v1_browse"},
+		{"root", "/", "index"},
+		{"empty", "", "index"},
+		{"unsafe characters", "/a b/c%2Fd", "a_b_c_2Fd"},
+		{"long", "/" + strings.Repeat("x", 300), strings.Repeat("x", maxName)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := pathName(tt.path); got != tt.want {
+				t.Errorf("pathName(%q) = %q, want %q", tt.path, got, tt.want)
+			}
+		})
 	}
 }
