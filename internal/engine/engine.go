@@ -48,28 +48,34 @@ func New(rules []rule.Rule, namer Namer, log *slog.Logger) *Engine {
 	return e
 }
 
-// ActionFor returns Allow, Block or Abort for req, and the rule that decided it, nil when no rule matched; as in filter lists, an exception beats any blocking rule.
-func (e *Engine) ActionFor(ctx context.Context, req *http.Request) (rule.Action, *rule.Rule) {
+// Decision is what the engine decided for one request, once, so a reload can't change it halfway.
+type Decision struct {
+	Action   rule.Action
+	Rule     *rule.Rule  // The rule that decided Action, nil when none matched.
+	rewrites []rule.Rule // The rewrite rules matching an allowed request, in ruleset order.
+	log      *slog.Logger
+}
+
+// Decide returns Allow, Block or Abort for req, the rule that decided it, and the rewrite rules for its response; as in filter lists, an exception beats any blocking rule.
+func (e *Engine) Decide(ctx context.Context, req *http.Request) Decision {
 	host, url, client := rule.RequestHost(req), rule.RequestURL(req), e.clientOf(req)
 	if r, ok := e.allowRules.first(req.Method, host, url, client); ok {
-		return rule.Allow, &r
+		return Decision{Action: rule.Allow, Rule: &r, rewrites: e.rewriteRules.all(req.Method, host, url, client), log: e.log}
 	}
 
 	r, ok := e.blockRules.first(req.Method, host, url, client)
 	if !ok {
-		return rule.Allow, nil
+		return Decision{Action: rule.Allow, rewrites: e.rewriteRules.all(req.Method, host, url, client), log: e.log}
 	}
 
 	e.log.InfoContext(ctx, "request blocked", "ruleset", r.Ruleset, "rule", r.Text, "action", r.Action)
 
-	return r.Action, &r
+	return Decision{Action: r.Action, Rule: &r, log: e.log}
 }
 
-// IsRewritable reports whether a rewrite rule matches req, so the proxy only buffers bodies it must.
-func (e *Engine) IsRewritable(req *http.Request) bool {
-	_, ok := e.rewriteRules.first(req.Method, rule.RequestHost(req), rule.RequestURL(req), e.clientOf(req))
-
-	return ok
+// IsRewritable reports whether a rewrite rule matches the request, so the proxy only buffers bodies it must.
+func (d Decision) IsRewritable() bool {
+	return len(d.rewrites) > 0
 }
 
 // Applied is a rewrite rule that removed something, and how much.
@@ -86,29 +92,24 @@ type Rewrite struct {
 	SizeAfter  int
 }
 
-// RewriteResponse applies every matching rewrite rule in order and leaves the original response untouched if any step fails.
-func (e *Engine) RewriteResponse(ctx context.Context, req *http.Request, resp *http.Response) Rewrite {
-	if resp.StatusCode != http.StatusOK || req.Method == http.MethodHead {
-		return Rewrite{}
-	}
-
-	matching := e.rewriteRules.all(req.Method, rule.RequestHost(req), rule.RequestURL(req), e.clientOf(req))
-	if len(matching) == 0 {
+// RewriteResponse applies the request's rewrite rules to resp in order and leaves the original response untouched if any step fails.
+func (d Decision) RewriteResponse(ctx context.Context, req *http.Request, resp *http.Response) Rewrite {
+	if len(d.rewrites) == 0 || resp.StatusCode != http.StatusOK || req.Method == http.MethodHead {
 		return Rewrite{}
 	}
 
 	body, err := readDecodedBody(resp)
 	if err != nil {
-		e.log.WarnContext(ctx, "could not read response body", "path", req.URL.Path, "err", err)
+		d.log.WarnContext(ctx, "could not read response body", "path", req.URL.Path, "err", err)
 
 		return Rewrite{}
 	}
 
 	result := Rewrite{SizeBefore: len(body)}
-	for _, r := range matching {
+	for _, r := range d.rewrites {
 		applied, err := r.Transform.Apply(ctx, req, body)
 		if err != nil {
-			e.log.WarnContext(ctx, "transform failed, forwarding original body", "ruleset", r.Ruleset, "rule", r.Text, "err", err)
+			d.log.WarnContext(ctx, "transform failed, forwarding original body", "ruleset", r.Ruleset, "rule", r.Text, "err", err)
 
 			return Rewrite{}
 		}
@@ -129,7 +130,7 @@ func (e *Engine) RewriteResponse(ctx context.Context, req *http.Request, resp *h
 		texts[i] = a.Rule.Text
 	}
 
-	e.log.InfoContext(ctx, "response rewritten", "path", req.URL.Path, "rules", texts, "removed", result.Removed)
+	d.log.InfoContext(ctx, "response rewritten", "path", req.URL.Path, "rules", texts, "removed", result.Removed)
 	setBody(resp, body)
 	result.SizeAfter = len(body)
 
@@ -228,6 +229,10 @@ func (ix *ruleIndex) all(method, host, url string, client rule.Client) []rule.Ru
 				matched = append(matched, p)
 			}
 		}
+	}
+
+	if len(matched) == 0 {
+		return nil
 	}
 
 	slices.Sort(matched)

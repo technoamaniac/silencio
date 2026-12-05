@@ -53,7 +53,7 @@ func newEngine(rules ...rule.Rule) *Engine {
 	return New(rules, names, slog.New(slog.DiscardHandler))
 }
 
-func TestActionFor(t *testing.T) {
+func TestDecide(t *testing.T) {
 	byName := newRule(`example\.com/kids/`, rule.Abort, nil)
 	byName.Match.Clients = rule.ClientSet{Names: []string{"alice-phone"}}
 	byRange := newRule(`example\.com/lan/`, rule.Abort, nil)
@@ -89,25 +89,25 @@ func TestActionFor(t *testing.T) {
 				req.RemoteAddr = tt.from
 			}
 
-			got, matched := e.ActionFor(t.Context(), req)
-			if got != tt.want {
-				t.Errorf("ActionFor(%s) = %s, want %s", tt.url, got, tt.want)
+			d := e.Decide(t.Context(), req)
+			if d.Action != tt.want {
+				t.Errorf("Decide(%s) = %s, want %s", tt.url, d.Action, tt.want)
 			}
 
-			if (matched == nil) != (tt.rule == "") || matched != nil && matched.Text != tt.rule {
-				t.Errorf("ActionFor(%s) rule = %v, want %q", tt.url, matched, tt.rule)
+			if (d.Rule == nil) != (tt.rule == "") || d.Rule != nil && d.Rule.Text != tt.rule {
+				t.Errorf("Decide(%s) rule = %v, want %q", tt.url, d.Rule, tt.rule)
 			}
 		})
 	}
 }
 
-func TestActionForUsesHostHeaderOfServerRequests(t *testing.T) {
+func TestDecideUsesHostHeaderOfServerRequests(t *testing.T) {
 	e := newEngine(newRule(`^https://api\.example\.com/v1/item$`, rule.Abort, nil))
 	req := httptest.NewRequest("GET", "/v1/item", nil)
 	req.Host = "API.example.com:443"
 
-	if got, _ := e.ActionFor(t.Context(), req); got != rule.Abort {
-		t.Errorf("ActionFor(Host: API.example.com:443, /v1/item) = %s, want %s", got, rule.Abort)
+	if got := e.Decide(t.Context(), req).Action; got != rule.Abort {
+		t.Errorf("Decide(Host: API.example.com:443, /v1/item) = %s, want %s", got, rule.Abort)
 	}
 }
 
@@ -130,7 +130,8 @@ func TestRewriteResponse(t *testing.T) {
 			e := newEngine(tt.rules...)
 			resp := newResponse(t, "hello", tt.encoding)
 
-			e.RewriteResponse(t.Context(), httptest.NewRequest("GET", "https://example.com/x", nil), resp)
+			req := httptest.NewRequest("GET", "https://example.com/x", nil)
+			e.Decide(t.Context(), req).RewriteResponse(t.Context(), req, resp)
 
 			if got := resp.Header.Get("Content-Encoding"); got != tt.wantEncoding {
 				t.Errorf("Content-Encoding = %q, want %q", got, tt.wantEncoding)

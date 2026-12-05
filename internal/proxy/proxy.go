@@ -25,11 +25,9 @@ const (
 	dialTimeout      = 10 * time.Second
 )
 
-// Engine decides what happens to each request and rewrites responses.
+// Engine decides what happens to each request and its response.
 type Engine interface {
-	ActionFor(ctx context.Context, req *http.Request) (rule.Action, *rule.Rule)
-	IsRewritable(req *http.Request) bool
-	RewriteResponse(ctx context.Context, req *http.Request, resp *http.Response) engine.Rewrite
+	Decide(ctx context.Context, req *http.Request) engine.Decision
 }
 
 // Recorder is told what the proxy did for each request; it must not block.
@@ -109,7 +107,7 @@ func New(cfg *Config) *Proxy {
 			pr.Out.URL.Host = host
 			pr.Out.Host = host
 			// The engine and the capturer decode only gzip, so they ask for gzip if the client accepts it and for an unencoded body otherwise, since an untouched body is forwarded as received.
-			if cfg.Capturer != nil || cfg.Engine.IsRewritable(pr.In) {
+			if cfg.Capturer != nil || replyTo(pr.In).decision.IsRewritable() {
 				if strings.Contains(strings.ToLower(pr.In.Header.Get("Accept-Encoding")), "gzip") {
 					pr.Out.Header.Set("Accept-Encoding", "gzip")
 				} else {
@@ -125,16 +123,9 @@ func New(cfg *Config) *Proxy {
 				cfg.Capturer.Capture(resp)
 			}
 
-			result, _ := resp.Request.Context().Value(resultKey{}).(*reply)
-			if result != nil {
-				result.status, result.contentType, result.headersAt = resp.StatusCode, resp.Header.Get("Content-Type"), time.Now()
-			}
-
-			if cfg.Engine.IsRewritable(resp.Request) {
-				if rewrite := cfg.Engine.RewriteResponse(resp.Request.Context(), resp.Request, resp); result != nil {
-					result.rewrite = rewrite
-				}
-			}
+			result := replyTo(resp.Request)
+			result.status, result.contentType, result.headersAt = resp.StatusCode, resp.Header.Get("Content-Type"), time.Now()
+			result.rewrite = result.decision.RewriteResponse(resp.Request.Context(), resp.Request, resp)
 
 			return nil
 		},
@@ -293,12 +284,12 @@ func (p *Proxy) serveHTTP(w http.ResponseWriter, req *http.Request) {
 		event.Client.IP = addr.Addr()
 	}
 
-	action, matched := p.cfg.Engine.ActionFor(req.Context(), req)
-	if matched != nil {
-		event.Rule, event.Ruleset = matched.Text, matched.Ruleset
+	decision := p.cfg.Engine.Decide(req.Context(), req)
+	if decision.Rule != nil {
+		event.Rule, event.Ruleset = decision.Rule.Text, decision.Rule.Ruleset
 	}
 
-	switch action {
+	switch decision.Action {
 	case rule.Abort:
 		event.Action = activity.HTTPAborted
 		p.record(event)
@@ -312,7 +303,7 @@ func (p *Proxy) serveHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	answer := &reply{}
+	answer := &reply{decision: decision}
 	p.upstream.ServeHTTP(w, req.WithContext(context.WithValue(req.Context(), resultKey{}, answer)))
 
 	event.Action = activity.HTTPAllowed
@@ -335,15 +326,25 @@ func (p *Proxy) serveHTTP(w http.ResponseWriter, req *http.Request) {
 	p.record(event)
 }
 
-// resultKey carries a reply from serveHTTP to the response hook that fills it.
+// resultKey carries a reply from serveHTTP to the hooks that read its decision and fill in the rest.
 type resultKey struct{}
 
-// reply is what the upstream answered and what rewriting it did.
+// reply is what was decided for a request, what the upstream answered and what rewriting it did.
 type reply struct {
+	decision    engine.Decision
 	status      int
 	contentType string
 	headersAt   time.Time
 	rewrite     engine.Rewrite
+}
+
+// replyTo returns the reply serveHTTP made for req, or an empty one for a request it didn't.
+func replyTo(req *http.Request) *reply {
+	if r, ok := req.Context().Value(resultKey{}).(*reply); ok {
+		return r
+	}
+
+	return &reply{}
 }
 
 func (p *Proxy) record(event activity.Event) {

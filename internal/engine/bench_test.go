@@ -11,7 +11,7 @@ import (
 	"github.com/technoamaniac/silencio/internal/transform"
 )
 
-// BenchmarkDecide times what the proxy asks of the engine for each request, as rulesets grow; rules come from the real parser so their patterns are realistic.
+// BenchmarkDecide times the one decision the proxy asks of the engine for each request, as rulesets grow; rules come from the real parser so their patterns are realistic.
 func BenchmarkDecide(b *testing.B) {
 	for _, hosts := range []int{10, 100, 1000, 10000} {
 		var list strings.Builder
@@ -36,8 +36,7 @@ func BenchmarkDecide(b *testing.B) {
 			req := httptest.NewRequest("GET", r.url, nil)
 			b.Run(fmt.Sprintf("rules=%d/%s", len(rs.Rules), r.name), func(b *testing.B) {
 				for b.Loop() {
-					e.ActionFor(b.Context(), req)
-					e.IsRewritable(req)
+					e.Decide(b.Context(), req)
 				}
 			})
 		}

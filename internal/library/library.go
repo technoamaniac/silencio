@@ -158,17 +158,7 @@ func (l *Library) WasIntercepted(host string) bool {
 	return false
 }
 
-// ActionFor returns what to do with req; see engine.Engine.
-func (l *Library) ActionFor(ctx context.Context, req *http.Request) (rule.Action, *rule.Rule) {
-	return l.current.Load().engine.ActionFor(ctx, req)
-}
-
-// IsRewritable reports whether a rewrite rule matches req; see engine.Engine.
-func (l *Library) IsRewritable(req *http.Request) bool {
-	return l.current.Load().engine.IsRewritable(req)
-}
-
-// RewriteResponse applies the matching rewrite rules to resp; see engine.Engine.
-func (l *Library) RewriteResponse(ctx context.Context, req *http.Request, resp *http.Response) engine.Rewrite {
-	return l.current.Load().engine.RewriteResponse(ctx, req, resp)
+// Decide returns what to do with req and its response, by the rules loaded now; see engine.Engine.
+func (l *Library) Decide(ctx context.Context, req *http.Request) engine.Decision {
+	return l.current.Load().engine.Decide(ctx, req)
 }

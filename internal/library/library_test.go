@@ -45,8 +45,8 @@ func TestReloadSwapsRulesetsAndKeepsOldOnError(t *testing.T) {
 	}
 
 	req, _ := http.NewRequest("GET", "https://ads.example.com/x", nil)
-	if action, _ := book.ActionFor(t.Context(), req); action != rule.Abort {
-		t.Errorf("ActionFor(blocked host) = %v, want Abort", action)
+	if got := book.Decide(t.Context(), req).Action; got != rule.Abort {
+		t.Errorf("Decide(blocked host) = %v, want Abort", got)
 	}
 
 	write(t, second, "b.txt", "||other.example.org^\n")
