@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/technoamaniac/silencio/internal/activity"
@@ -30,10 +31,17 @@ type Roster struct {
 	log    *slog.Logger
 	now    func() time.Time
 
-	mu      sync.Mutex
-	devices map[netip.Addr]*models.Device // Every device known, saved or not.
-	dirty   map[netip.Addr]struct{}       // Devices changed since they were saved.
-	lookups chan netip.Addr               // New devices waiting for a hostname.
+	// devices maps every device known, saved or not, to its *device: added once, then read for every event, as sync.Map suits.
+	devices sync.Map
+	mu      sync.Mutex              // Guards dirty.
+	dirty   map[netip.Addr]struct{} // Devices changed since they were saved.
+	lookups chan netip.Addr         // New devices waiting for a hostname.
+}
+
+// device is what the roster knows of one device, in atomic fields so that events read and update it without a lock.
+type device struct {
+	hostname atomic.Pointer[string] // Nil until looked up.
+	lastSeen atomic.Int64           // Unix seconds, as it is saved; 0 if never seen.
 }
 
 // New returns a Roster saving through dbClient, which resolves hostnames with a reverse DNS lookup; it makes no database call until Run.
@@ -42,16 +50,13 @@ func New(dbClient *db.Client, log *slog.Logger) *Roster {
 		log = slog.New(slog.DiscardHandler)
 	}
 
-	return &Roster{db: dbClient, lookup: reverseLookup, log: log, now: time.Now, devices: map[netip.Addr]*models.Device{}, dirty: map[netip.Addr]struct{}{}, lookups: make(chan netip.Addr, 64)}
+	return &Roster{db: dbClient, lookup: reverseLookup, log: log, now: time.Now, dirty: map[netip.Addr]struct{}{}, lookups: make(chan netip.Addr, 64)}
 }
 
 // Name returns the hostname saved for ip, or "" if it has none or is not known; it never waits.
 func (r *Roster) Name(ip netip.Addr) string {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-
-	if device := r.devices[ip]; device != nil {
-		return device.Hostname
+	if d, known := r.devices.Load(ip); known {
+		return d.(*device).name()
 	}
 
 	return ""
@@ -64,25 +69,30 @@ func (r *Roster) Record(event activity.Event) {
 		return
 	}
 
-	r.mu.Lock()
-	defer r.mu.Unlock()
-
-	device := r.devices[ip]
-	if device == nil {
-		device = &models.Device{IP: ip}
-		r.devices[ip] = device
-
-		select {
-		case r.lookups <- ip:
-		default: // Too many at once; the refresh looks it up within the hour.
+	value, known := r.devices.Load(ip)
+	if !known {
+		if value, known = r.devices.LoadOrStore(ip, &device{}); !known {
+			select {
+			case r.lookups <- ip:
+			default: // Too many at once; the refresh looks it up within the hour.
+			}
 		}
 	}
 
-	if device.LastSeen == nil || event.Time.After(*device.LastSeen) {
-		seen := event.Time.UTC()
-		device.LastSeen = &seen
-		r.dirty[ip] = struct{}{}
+	// Last seen is saved to the second, so only the first event of each second has anything to change.
+	d, seen := value.(*device), event.Time.Unix()
+	for {
+		last := d.lastSeen.Load()
+		if seen <= last {
+			return
+		}
+
+		if d.lastSeen.CompareAndSwap(last, seen) {
+			break
+		}
 	}
+
+	r.markDirty(ip)
 }
 
 // Run loads the saved devices, then looks up new hostnames, saves changes every few seconds and looks every hostname up again each hour, until ctx ends and it saves once more.
@@ -127,14 +137,15 @@ func (r *Roster) load(ctx context.Context) {
 		return
 	}
 
-	r.mu.Lock()
-	defer r.mu.Unlock()
+	for _, model := range saved {
+		loaded := &device{}
+		loaded.hostname.Store(&model.Hostname)
+		if model.LastSeen != nil {
+			loaded.lastSeen.Store(model.LastSeen.Unix())
+		}
 
-	for _, device := range saved {
-		if known := r.devices[device.IP]; known == nil {
-			r.devices[device.IP] = device
-		} else if known.Hostname == "" {
-			known.Hostname = device.Hostname
+		if value, known := r.devices.LoadOrStore(model.IP, loaded); known {
+			value.(*device).hostname.CompareAndSwap(nil, &model.Hostname)
 		}
 	}
 }
@@ -145,12 +156,9 @@ func (r *Roster) resolve(ctx context.Context, ip netip.Addr) {
 	name := r.lookup(lookupCtx, ip)
 	cancel()
 
-	r.mu.Lock()
-	defer r.mu.Unlock()
-
-	if device := r.devices[ip]; device != nil && device.Hostname != name {
-		device.Hostname = name
-		r.dirty[ip] = struct{}{}
+	if value, known := r.devices.Load(ip); known && value.(*device).name() != name {
+		value.(*device).hostname.Store(&name)
+		r.markDirty(ip)
 	}
 }
 
@@ -177,15 +185,19 @@ func (r *Roster) refresh(ctx context.Context) {
 		}
 	}
 
+	// Holding mu keeps devices from being marked changed while those not changed are forgotten.
 	r.mu.Lock()
 	var ips []netip.Addr
-	for ip := range r.devices {
+	r.devices.Range(func(key, value any) bool {
+		ip := key.(netip.Addr)
 		if _, ok := kept[ip]; ok {
 			ips = append(ips, ip)
 		} else if _, unsaved := r.dirty[ip]; !unsaved {
-			delete(r.devices, ip)
+			r.devices.CompareAndDelete(ip, value)
 		}
-	}
+
+		return true
+	})
 	r.mu.Unlock()
 
 	for _, ip := range ips {
@@ -200,14 +212,17 @@ func (r *Roster) refresh(ctx context.Context) {
 // flush saves the devices that changed since the last flush; on failure they stay for the next.
 func (r *Roster) flush(ctx context.Context) {
 	r.mu.Lock()
-	changed := make([]*models.Device, 0, len(r.dirty))
-	for ip := range r.dirty {
-		copied := *r.devices[ip]
-		changed = append(changed, &copied)
-	}
-
+	dirty := r.dirty
 	r.dirty = map[netip.Addr]struct{}{}
 	r.mu.Unlock()
+
+	changed := make([]*models.Device, 0, len(dirty))
+	for ip := range dirty {
+		// A device forgotten by a refresh as it was seen again is added back by its next event.
+		if value, known := r.devices.Load(ip); known {
+			changed = append(changed, value.(*device).model(ip))
+		}
+	}
 
 	if len(changed) == 0 {
 		return
@@ -216,13 +231,37 @@ func (r *Roster) flush(ctx context.Context) {
 	if _, err := r.db.Devices.Update(ctx, changed); err != nil {
 		r.log.Warn("could not save the devices", "err", err)
 
-		r.mu.Lock()
-		defer r.mu.Unlock()
-
 		for _, device := range changed {
-			r.dirty[device.IP] = struct{}{}
+			r.markDirty(device.IP)
 		}
 	}
+}
+
+// markDirty notes that the device at ip has changed since it was saved.
+func (r *Roster) markDirty(ip netip.Addr) {
+	r.mu.Lock()
+	r.dirty[ip] = struct{}{}
+	r.mu.Unlock()
+}
+
+// name returns the device's hostname, or "" if it has none or wasn't looked up yet.
+func (d *device) name() string {
+	if name := d.hostname.Load(); name != nil {
+		return *name
+	}
+
+	return ""
+}
+
+// model returns the device at ip as it is saved.
+func (d *device) model(ip netip.Addr) *models.Device {
+	m := &models.Device{IP: ip, Hostname: d.name()}
+	if seen := d.lastSeen.Load(); seen != 0 {
+		lastSeen := time.Unix(seen, 0).UTC()
+		m.LastSeen = &lastSeen
+	}
+
+	return m
 }
 
 // reverseLookup resolves a hostname from the network's own reverse DNS.
