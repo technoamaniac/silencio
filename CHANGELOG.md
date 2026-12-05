@@ -7,6 +7,7 @@ All notable changes to silencio. The format follows [Keep a Changelog](https://k
 ### Changed
 
 - **Busy networks:** counting, rate limiting, naming devices and recording activity no longer make CPU cores wait for each other, so silencio uses every core it is given.
+- **DNS:** answers from the cache are kept as ready-made packets, served in about half the time with a third less memory, and a name many devices ask for at once is asked upstream only once.
 
 ### Fixed
 

@@ -69,7 +69,8 @@ type Config struct {
 // Server is the DNS server devices are pointed at; it is safe for concurrent use.
 type Server struct {
 	cfg       *Config
-	cache     cache
+	cache     *cache
+	flights   flights        // Questions being asked of the upstreams.
 	refreshes sync.WaitGroup // Background refreshes and lookups ahead, waited for when Serve returns.
 	ahead     chan struct{}  // Limits how many lookups ahead run at once.
 	preferred atomic.Int64   // The upstream that answered last, in cfg.Upstream, which is asked first.
@@ -82,7 +83,7 @@ type Server struct {
 func New(cfg *Config) *Server {
 	probe := strings.ToLower(rand.Text() + "." + rand.Text() + ".")
 
-	return &Server{cfg: cfg, ahead: make(chan struct{}, maxLookupsAhead), probe: probe, looped: make(chan struct{})}
+	return &Server{cfg: cfg, cache: newCache(), ahead: make(chan struct{}, maxLookupsAhead), probe: probe, looped: make(chan struct{})}
 }
 
 // Serve answers queries on packetConn (UDP) and listener (TCP) until ctx is cancelled.
@@ -148,12 +149,8 @@ func (s *Server) answer(ctx context.Context, w dns.ResponseWriter, query *dns.Ms
 		return
 	}
 
-	reply := new(dns.Msg)
-	reply.SetReply(query)
-
 	if len(query.Question) != 1 {
-		reply.Rcode = dns.RcodeFormatError
-		_ = w.WriteMsg(reply)
+		_ = w.WriteMsg(new(dns.Msg).SetRcode(query, dns.RcodeFormatError))
 
 		return
 	}
@@ -162,40 +159,17 @@ func (s *Server) answer(ctx context.Context, w dns.ResponseWriter, query *dns.Ms
 	question := query.Question[0]
 	name := strings.TrimSuffix(strings.ToLower(question.Name), ".")
 	action := activity.DNSForwarded
+	var wire []byte
 	switch {
 	case question.Qclass == dns.ClassINET && s.cfg.Domains.IsIntercepted(name):
-		action = activity.DNSSteered
-		reply.Authoritative = true
-		header := dns.RR_Header{Name: question.Name, Rrtype: question.Qtype, Class: dns.ClassINET, Ttl: answerTTL}
-		// The client connects next, so finding the real server now takes that lookup off the first request's path; when too many are running, the proxy looks up itself.
-		if s.cfg.Resolver != nil && (question.Qtype == dns.TypeA || question.Qtype == dns.TypeAAAA) {
-			select {
-			case s.ahead <- struct{}{}:
-				s.refreshes.Go(func() {
-					defer func() { <-s.ahead }()
-
-					lookupCtx, cancel := context.WithTimeout(ctx, lookupAheadLimit)
-					defer cancel()
-
-					_, _ = s.cfg.Resolver.LookupHost(lookupCtx, name)
-				})
-			default:
-			}
-		}
-
-		switch {
-		case question.Qtype == dns.TypeA && s.cfg.IPv4.IsValid():
-			reply.Answer = append(reply.Answer, &dns.A{Hdr: header, A: net.IP(s.cfg.IPv4.AsSlice())})
-		case question.Qtype == dns.TypeAAAA && s.cfg.IPv6.IsValid():
-			reply.Answer = append(reply.Answer, &dns.AAAA{Hdr: header, AAAA: net.IP(s.cfg.IPv6.AsSlice())})
-		}
+		action, wire = activity.DNSSteered, pack(s.steer(ctx, query, name))
 
 	case len(s.cfg.Upstream) == 0:
-		reply.Rcode = dns.RcodeRefused
+		wire = pack(new(dns.Msg).SetRcode(query, dns.RcodeRefused))
 
 	default:
 		_, overTCP := w.RemoteAddr().(*net.TCPAddr)
-		reply = s.lookup(ctx, query, overTCP)
+		wire = s.lookup(ctx, query, overTCP)
 		// A UDP client gets a truncated answer and retries over TCP itself, as CoreDNS's forward plugin does.
 		if !overTCP {
 			size := dns.MinMsgSize
@@ -203,11 +177,11 @@ func (s *Server) answer(ctx context.Context, w dns.ResponseWriter, query *dns.Ms
 				size = int(opt.UDPSize())
 			}
 
-			reply.Truncate(size)
+			wire = truncate(wire, size)
 		}
 	}
 
-	if err := w.WriteMsg(reply); err != nil && !errors.Is(err, net.ErrClosed) {
+	if _, err := w.Write(wire); err != nil && !errors.Is(err, net.ErrClosed) {
 		s.cfg.Log.Debug("could not write dns reply", "name", name, "err", err)
 	}
 
@@ -215,7 +189,7 @@ func (s *Server) answer(ctx context.Context, w dns.ResponseWriter, query *dns.Ms
 		return
 	}
 
-	if reply.Rcode == dns.RcodeServerFailure || reply.Rcode == dns.RcodeRefused {
+	if rcode := rcodeOf(wire); rcode == dns.RcodeServerFailure || rcode == dns.RcodeRefused {
 		action = activity.DNSFailed
 	}
 
@@ -227,6 +201,38 @@ func (s *Server) answer(ctx context.Context, w dns.ResponseWriter, query *dns.Ms
 	s.cfg.Recorder.Record(event)
 }
 
+// steer returns silencio's own address for name, an intercepted host, and starts looking up its real one for the proxy.
+func (s *Server) steer(ctx context.Context, query *dns.Msg, name string) *dns.Msg {
+	question := query.Question[0]
+	reply := new(dns.Msg).SetReply(query)
+	reply.Authoritative = true
+	// The client connects next, so finding the real server now takes that lookup off the first request's path; when too many are running, the proxy looks up itself.
+	if s.cfg.Resolver != nil && (question.Qtype == dns.TypeA || question.Qtype == dns.TypeAAAA) {
+		select {
+		case s.ahead <- struct{}{}:
+			s.refreshes.Go(func() {
+				defer func() { <-s.ahead }()
+
+				lookupCtx, cancel := context.WithTimeout(ctx, lookupAheadLimit)
+				defer cancel()
+
+				_, _ = s.cfg.Resolver.LookupHost(lookupCtx, name)
+			})
+		default:
+		}
+	}
+
+	header := dns.RR_Header{Name: question.Name, Rrtype: question.Qtype, Class: dns.ClassINET, Ttl: answerTTL}
+	switch {
+	case question.Qtype == dns.TypeA && s.cfg.IPv4.IsValid():
+		reply.Answer = append(reply.Answer, &dns.A{Hdr: header, A: net.IP(s.cfg.IPv4.AsSlice())})
+	case question.Qtype == dns.TypeAAAA && s.cfg.IPv6.IsValid():
+		reply.Answer = append(reply.Answer, &dns.AAAA{Hdr: header, AAAA: net.IP(s.cfg.IPv6.AsSlice())})
+	}
+
+	return reply
+}
+
 // sendProbe asks every upstream for the probe name, as CoreDNS's loop plugin does, so an upstream that forwards to silencio sends it back to answer.
 func (s *Server) sendProbe(ctx context.Context) {
 	client := &dns.Client{Net: "udp", Timeout: forwardTimeout}
@@ -236,36 +242,52 @@ func (s *Server) sendProbe(ctx context.Context) {
 	}
 }
 
-// lookup answers from the cache, refreshing answers about to expire in the background, and otherwise asks upstream, falling back to an expired answer when no upstream answers (RFC 8767).
-func (s *Server) lookup(ctx context.Context, query *dns.Msg, overTCP bool) *dns.Msg {
+// lookup answers query in wire format from the cache, refreshing answers about to expire in the background, and otherwise asks upstream, falling back to an expired answer when no upstream answers (RFC 8767).
+func (s *Server) lookup(ctx context.Context, query *dns.Msg, overTCP bool) []byte {
 	cached, fresh, refresh := s.cache.get(query, time.Now())
 	if refresh {
 		query := query.Copy()
-		s.refreshes.Go(func() {
-			if reply, err := s.forward(ctx, query, overTCP); err == nil {
-				s.cache.put(query, reply, time.Now())
-			}
-		})
+		s.refreshes.Go(func() { s.ask(ctx, query, overTCP) })
 	}
 
 	if fresh {
 		return cached
 	}
 
-	reply, err := s.forward(ctx, query, overTCP)
-	if err == nil {
-		s.cache.put(query, reply, time.Now())
+	got := s.ask(ctx, query, overTCP)
+	if got.err == nil {
+		// A reply that is cached is answered as a cached one is, so every answer is made the same way.
+		if got.entry != nil {
+			if wire := got.entry.replyTo(query, got.entry.ttlLeft(time.Now())); wire != nil {
+				return wire
+			}
+		}
 
-		return reply
+		reply := got.reply.Copy()
+		reply.Id, reply.RecursionDesired, reply.Question = query.Id, query.RecursionDesired, query.Question
+
+		return pack(reply)
 	}
 
 	if cached != nil {
 		return cached
 	}
 
-	s.cfg.Log.Debug("no upstream dns server answered", "name", query.Question[0].Name, "err", err)
+	s.cfg.Log.Debug("no upstream dns server answered", "name", query.Question[0].Name, "err", got.err)
 
-	return new(dns.Msg).SetRcode(query, dns.RcodeServerFailure)
+	return pack(new(dns.Msg).SetRcode(query, dns.RcodeServerFailure))
+}
+
+// ask asks the upstreams query, or joins the same question already being asked, and caches the answer.
+func (s *Server) ask(ctx context.Context, query *dns.Msg, overTCP bool) upstreamAnswer {
+	return s.flights.do(flightKey{keyFor(query), overTCP}, func() upstreamAnswer {
+		reply, err := s.forward(ctx, query, overTCP)
+		if err != nil {
+			return upstreamAnswer{err: err}
+		}
+
+		return upstreamAnswer{reply: reply, entry: s.cache.put(query, reply, time.Now())}
+	})
 }
 
 // forward asks the upstream that answered last and, each time an attempt fails or hedgeDelay passes without a reply, the next one too, so a dead upstream or a lost packet costs a fraction of a second, as hedged requests do in "The Tail at Scale".
@@ -342,4 +364,36 @@ func (s *Server) forward(ctx context.Context, query *dns.Msg, overTCP bool) (*dn
 	}
 
 	return nil, errors.Join(errs...)
+}
+
+// pack returns reply in wire format, or a server failure in its place if it can't be packed.
+func pack(reply *dns.Msg) []byte {
+	if wire, err := reply.Pack(); err == nil {
+		return wire
+	}
+
+	wire, _ := new(dns.Msg).SetRcode(reply, dns.RcodeServerFailure).Pack()
+
+	return wire
+}
+
+// truncate returns the wire-format reply cut to fit size, marked truncated, for a UDP client to retry over TCP.
+func truncate(wire []byte, size int) []byte {
+	if len(wire) <= size {
+		return wire
+	}
+
+	reply := new(dns.Msg)
+	if reply.Unpack(wire) != nil {
+		return wire
+	}
+
+	reply.Truncate(size)
+
+	return pack(reply)
+}
+
+// rcodeOf returns the response code of the wire-format reply, the low four bits of its fourth byte (RFC 1035 §4.1.1).
+func rcodeOf(wire []byte) int {
+	return int(wire[3] & 0x0F)
 }

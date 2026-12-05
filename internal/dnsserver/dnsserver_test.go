@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/netip"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -137,6 +138,7 @@ type upstream struct {
 	addr    netip.AddrPort
 	queries atomic.Int64
 	lost    atomic.Int64 // How many of the next queries go unanswered, as if the packets were lost.
+	delay   atomic.Int64 // How long each answer takes, in nanoseconds.
 }
 
 // startUpstream runs an upstream on local UDP and TCP ports that answers every A query with count addresses, each with a TTL of 60.
@@ -157,6 +159,8 @@ func startUpstream(t testing.TB, count int) *upstream {
 		if u.lost.Add(-1) >= 0 {
 			return
 		}
+
+		time.Sleep(time.Duration(u.delay.Load()))
 
 		reply := new(dns.Msg).SetReply(query)
 		for i := range count {
@@ -327,7 +331,7 @@ func TestLookup(t *testing.T) {
 				server.cache.put(query, upstreamReply(dns.RcodeSuccess, aRecord(60)), time.Now().Add(-tt.cachedAge))
 			}
 
-			got := server.lookup(t.Context(), query, false)
+			got := unpack(t, server.lookup(t.Context(), query, false))
 			server.lookup(t.Context(), query, false)
 			server.refreshes.Wait()
 
@@ -341,10 +345,38 @@ func TestLookup(t *testing.T) {
 					dns.RcodeToString[got.Rcode], ttl, up.queries.Load(), dns.RcodeToString[tt.wantRcode], tt.wantTTL, tt.wantQueries)
 			}
 
-			if cached, _, _ := server.cache.get(query, time.Now()); tt.wantRefreshed && cached.Answer[0].Header().Ttl != 60 {
-				t.Errorf("cached TTL after refresh = %d, want 60", cached.Answer[0].Header().Ttl)
+			if cached, _, _ := server.cache.get(query, time.Now()); tt.wantRefreshed && unpack(t, cached).Answer[0].Header().Ttl != 60 {
+				t.Errorf("cached TTL after refresh = %s, want 60", unpack(t, cached).Answer[0])
 			}
 		})
+	}
+}
+
+func TestLookupsOfTheSameNameAskUpstreamOnce(t *testing.T) {
+	up := startUpstream(t, 1)
+	up.delay.Store(int64(100 * time.Millisecond))
+	server := New(&Config{Upstream: []netip.AddrPort{up.addr}, Log: slog.New(slog.DiscardHandler)})
+
+	queries, replies := make([]*dns.Msg, 20), make([][]byte, 20)
+	var asking sync.WaitGroup
+	for i := range queries {
+		// Each client writes the name in its own case and uses its own id, as DNS 0x20 and every stub resolver do.
+		queries[i] = new(dns.Msg).SetQuestion([]string{"example.net.", "EXAMPLE.net."}[i%2], dns.TypeA)
+		queries[i].Id = uint16(i + 1)
+		asking.Go(func() { replies[i] = server.lookup(t.Context(), queries[i], false) })
+	}
+
+	asking.Wait()
+
+	for i, query := range queries {
+		got := unpack(t, replies[i])
+		if got.Id != query.Id || got.Question[0].Name != query.Question[0].Name || len(got.Answer) != 1 {
+			t.Errorf("reply = id %d, question %s, %d answers, want the query's id %d and question %s, 1 answer", got.Id, got.Question[0].Name, len(got.Answer), query.Id, query.Question[0].Name)
+		}
+	}
+
+	if n := up.queries.Load(); n != 1 {
+		t.Errorf("upstream asked %d times by %d clients asking at once, want 1", n, len(queries))
 	}
 }
 

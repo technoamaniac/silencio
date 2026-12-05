@@ -1,6 +1,7 @@
 package dnsserver
 
 import (
+	"encoding/binary"
 	"fmt"
 	"net"
 	"slices"
@@ -69,18 +70,20 @@ func TestCache(t *testing.T) {
 				query = new(dns.Msg).SetQuestion("example.net.", dns.TypeA)
 			}
 
-			query.Id = 4242
-			var c cache
+			query.Id, query.RecursionDesired = 4242, !query.RecursionDesired
+			c := newCache()
 			c.put(new(dns.Msg).SetQuestion("example.net.", dns.TypeA), tt.reply, stored)
 
-			got, fresh, refresh := c.get(query, stored.Add(tt.age))
-			if (got != nil) != tt.wantCached || fresh != tt.wantFresh || refresh != tt.wantRefresh {
-				t.Fatalf("get = cached %t, fresh %t, refresh %t, want %t, %t, %t", got != nil, fresh, refresh, tt.wantCached, tt.wantFresh, tt.wantRefresh)
+			wire, fresh, refresh := c.get(query, stored.Add(tt.age))
+			if (wire != nil) != tt.wantCached || fresh != tt.wantFresh || refresh != tt.wantRefresh {
+				t.Fatalf("get = cached %t, fresh %t, refresh %t, want %t, %t, %t", wire != nil, fresh, refresh, tt.wantCached, tt.wantFresh, tt.wantRefresh)
 			}
 
-			if got == nil {
+			if wire == nil {
 				return
 			}
+
+			got := unpack(t, wire)
 
 			for _, rr := range slices.Concat(got.Answer, got.Ns) {
 				if rr.Header().Ttl != tt.wantTTL {
@@ -88,8 +91,9 @@ func TestCache(t *testing.T) {
 				}
 			}
 
-			if got.Id != query.Id || !slices.Equal(got.Question, query.Question) || (got.IsEdns0() == nil) != (query.IsEdns0() == nil) {
-				t.Errorf("reply id %d, question %v, OPT %v, want the query's %d, %v, OPT only if it sent one", got.Id, got.Question, got.IsEdns0(), query.Id, query.Question)
+			if got.Id != query.Id || got.RecursionDesired != query.RecursionDesired || !slices.Equal(got.Question, query.Question) || (got.IsEdns0() == nil) != (query.IsEdns0() == nil) {
+				t.Errorf("reply id %d, RD %t, question %v, OPT %v, want the query's %d, %t, %v, OPT only if it sent one",
+					got.Id, got.RecursionDesired, got.Question, got.IsEdns0(), query.Id, query.RecursionDesired, query.Question)
 			}
 
 			if _, _, again := c.get(query, stored.Add(tt.age)); again {
@@ -99,14 +103,70 @@ func TestCache(t *testing.T) {
 	}
 
 	t.Run("full cache makes room", func(t *testing.T) {
-		var c cache
-		for i := range cacheCapacity + 1 {
+		c := newCache()
+		for i := range 4 * cacheCapacity { // Enough that every shard fills.
 			name := fmt.Sprintf("n%d.example.net.", i)
 			c.put(new(dns.Msg).SetQuestion(name, dns.TypeA), upstreamReply(dns.RcodeSuccess, aRecord(60)), time.Now())
 		}
 
-		if len(c.entries) != cacheCapacity {
-			t.Errorf("entries = %d, want %d", len(c.entries), cacheCapacity)
+		total := 0
+		for i := range c.shards {
+			if n := len(*c.shards[i].entries.Load()); n > cacheCapacity/cacheShards {
+				t.Fatalf("shard %d holds %d entries, want at most %d", i, n, cacheCapacity/cacheShards)
+			}
+
+			total += len(*c.shards[i].entries.Load())
+		}
+
+		if total != cacheCapacity/cacheShards*cacheShards {
+			t.Errorf("entries = %d, want every shard full, %d", total, cacheCapacity/cacheShards*cacheShards)
 		}
 	})
+}
+
+func TestTTLOffsets(t *testing.T) {
+	reply := upstreamReply(dns.RcodeSuccess, aRecord(60), aRecord(60))
+	reply.Compress = true
+	wire, err := reply.Pack()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		name     string
+		msg      []byte
+		wantTTLs int
+		wantErr  bool
+	}{
+		{name: "compressed answers", msg: wire, wantTTLs: 2},
+		{name: "short header", msg: wire[:5], wantErr: true},
+		{name: "cut in a record", msg: wire[:len(wire)-2], wantErr: true},
+		{name: "trailing bytes", msg: append(slices.Clone(wire), 0), wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, ttls, err := ttlOffsets(tt.msg)
+			if (err != nil) != tt.wantErr || len(ttls) != tt.wantTTLs {
+				t.Fatalf("ttlOffsets() = %d TTLs, error %v, want %d, error %t", len(ttls), err, tt.wantTTLs, tt.wantErr)
+			}
+
+			for _, at := range ttls {
+				if ttl := binary.BigEndian.Uint32(tt.msg[at:]); ttl != 60 {
+					t.Errorf("TTL at %d = %d, want 60", at, ttl)
+				}
+			}
+		})
+	}
+}
+
+// unpack returns the wire-format msg parsed.
+func unpack(t *testing.T, wire []byte) *dns.Msg {
+	t.Helper()
+
+	msg := new(dns.Msg)
+	if err := msg.Unpack(wire); err != nil {
+		t.Fatalf("unpacking reply: %v", err)
+	}
+
+	return msg
 }
