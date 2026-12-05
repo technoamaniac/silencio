@@ -4,6 +4,10 @@ All notable changes to silencio. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Changed
+
+- **Busy networks:** counting, rate limiting, naming devices and recording activity no longer make CPU cores wait for each other, so silencio uses every core it is given.
+
 ### Fixed
 
 - **Live feed:** on a busy network a tab no longer falls behind and gets cut off; events arrive in batches at most every 10 ms, and opening the page replays the latest 2,000, as many as it keeps.

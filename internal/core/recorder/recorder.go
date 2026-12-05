@@ -3,6 +3,7 @@ package recorder
 
 import (
 	"context"
+	"hash/maphash"
 	"log/slog"
 	"net/netip"
 	"sync"
@@ -16,6 +17,7 @@ import (
 const (
 	retention     = 30 * 24 * time.Hour
 	flushInterval = 10 * time.Second
+	stripes       = 16 // Parts the counts are split into by device, so devices don't wait for each other.
 )
 
 // counts is what has been counted of each kind, for one hour or one device in an hour.
@@ -39,6 +41,18 @@ type hour struct {
 	devices map[netip.Addr]*counts
 }
 
+// add adds what o counted to h.
+func (h *hour) add(o *hour) {
+	h.counts.add(&o.counts)
+	for host, n := range o.hosts {
+		h.hosts[host] += n
+	}
+
+	for ip, device := range o.devices {
+		h.device(ip).add(device)
+	}
+}
+
 // device returns the counts for the device at ip, or nil if ip is not an address.
 func (h *hour) device(ip netip.Addr) *counts {
 	if !ip.IsValid() {
@@ -52,6 +66,24 @@ func (h *hour) device(ip netip.Addr) *counts {
 	return h.devices[ip]
 }
 
+// stripe holds the counts of some of the devices, behind its own lock.
+type stripe struct {
+	mu      sync.Mutex      // Never held while the database is written, so Record never waits on the disk.
+	pending map[int64]*hour // Keyed by Unix hour.
+	_       [128]byte       // Keeps the next stripe's lock off this one's cache line, 128 bytes at most.
+}
+
+// hour returns the counts for the Unix hour key, adding them if they are new; it must be called with s.mu held.
+func (s *stripe) hour(key int64) *hour {
+	h := s.pending[key]
+	if h == nil {
+		h = &hour{hosts: map[string]int64{}, devices: map[netip.Addr]*counts{}}
+		s.pending[key] = h
+	}
+
+	return h
+}
+
 // Recorder counts events in memory and writes them to the database every few seconds; it is safe for concurrent use.
 type Recorder struct {
 	db  *db.Client
@@ -60,26 +92,27 @@ type Recorder struct {
 
 	flushing sync.Mutex // Serialises flushes, so a Flush waits for one already writing.
 
-	mu      sync.Mutex      // Guards pending only, and is never held while the database is written, so Record never waits on the disk.
-	pending map[int64]*hour // Keyed by Unix hour.
+	seed    maphash.Seed
+	stripes [stripes]stripe // A device's events always go to the same stripe, chosen by its address.
 }
 
 // New returns a Recorder writing to dbClient.
 func New(dbClient *db.Client, log *slog.Logger) *Recorder {
-	return &Recorder{db: dbClient, log: log, now: time.Now, pending: map[int64]*hour{}}
+	r := &Recorder{db: dbClient, log: log, now: time.Now, seed: maphash.MakeSeed()}
+	for i := range r.stripes {
+		r.stripes[i].pending = map[int64]*hour{}
+	}
+
+	return r
 }
 
 // Record counts event; it never waits on the database.
 func (r *Recorder) Record(event activity.Event) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
+	s := &r.stripes[maphash.Comparable(r.seed, event.Client.IP)%stripes]
+	s.mu.Lock()
+	defer s.mu.Unlock()
 
-	key := event.Time.Unix() / 3600
-	h := r.pending[key]
-	if h == nil {
-		h = &hour{hosts: map[string]int64{}, devices: map[netip.Addr]*counts{}}
-		r.pending[key] = h
-	}
+	h := s.hour(event.Time.Unix() / 3600)
 
 	if event.Kind == activity.KindDNS {
 		h.dnsQueries++
@@ -115,10 +148,22 @@ func (r *Recorder) Flush(ctx context.Context) error {
 	r.flushing.Lock()
 	defer r.flushing.Unlock()
 
-	r.mu.Lock()
-	pending := r.pending
-	r.pending = map[int64]*hour{}
-	r.mu.Unlock()
+	pending := map[int64]*hour{}
+	for i := range r.stripes {
+		s := &r.stripes[i]
+		s.mu.Lock()
+		taken := s.pending
+		s.pending = map[int64]*hour{}
+		s.mu.Unlock()
+
+		for key, h := range taken {
+			if total := pending[key]; total != nil {
+				total.add(h)
+			} else {
+				pending[key] = h
+			}
+		}
+	}
 
 	if len(pending) == 0 {
 		return nil
@@ -129,29 +174,13 @@ func (r *Recorder) Flush(ctx context.Context) error {
 		return nil
 	}
 
-	r.mu.Lock()
-	defer r.mu.Unlock()
+	// Any stripe can hold them, as they are added together again on the next flush.
+	s := &r.stripes[0]
+	s.mu.Lock()
+	defer s.mu.Unlock()
 
 	for key, h := range pending {
-		current := r.pending[key]
-		if current == nil {
-			r.pending[key] = h
-
-			continue
-		}
-
-		current.add(&h.counts)
-		for host, n := range h.hosts {
-			current.hosts[host] += n
-		}
-
-		for ip, device := range h.devices {
-			if current.devices[ip] == nil {
-				current.devices[ip] = &counts{}
-			}
-
-			current.devices[ip].add(device)
-		}
+		s.hour(key).add(h)
 	}
 
 	return err
