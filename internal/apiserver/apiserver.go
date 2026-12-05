@@ -139,7 +139,7 @@ func New(ctx context.Context, cfg *config.Config, log *slog.Logger, version stri
 	}
 
 	log.Info("silencio started",
-		"version", version, "env_file", cfg.EnvFile, "https", sock.proxy.Addr(), "dns", sock.dnsUDP.LocalAddr(), "web", sock.web.Addr(), "answer", cfg.IPv4, "upstream", cfg.UpstreamDNS,
+		"version", version, "env_file", cfg.EnvFile, "https", sock.proxy.Addr(), "dns", sock.dnsUDP[0].LocalAddr(), "dns_sockets", len(sock.dnsUDP), "web", sock.web.Addr(), "answer", cfg.IPv4, "upstream", cfg.UpstreamDNS,
 		"rulesets", len(lib.Rulesets()), "remote", len(cfg.RemoteRulesets)+len(cfg.TrustedRemoteRulesets), "hosts", len(zones))
 
 	serve := []func(ctx context.Context) error{
@@ -245,7 +245,7 @@ func (s *Server) Run(ctx context.Context) error {
 // sockets are the listening sockets every service serves on.
 type sockets struct {
 	proxy, dnsTCP, web net.Listener
-	dnsUDP             net.PacketConn
+	dnsUDP             []net.PacketConn // All on one port.
 }
 
 // listen opens every socket, closing those already open if one fails.
@@ -264,11 +264,14 @@ func listen(cfg *config.Config, webCert tls.Certificate) (s sockets, err error) 
 	}
 
 	opened = append(opened, s.proxy)
-	if s.dnsUDP, err = net.ListenPacket("udp", cfg.DNSAddr); err != nil {
+	if s.dnsUDP, err = listenUDP(cfg.DNSAddr); err != nil {
 		return s, err
 	}
 
-	opened = append(opened, s.dnsUDP)
+	for _, conn := range s.dnsUDP {
+		opened = append(opened, conn)
+	}
+
 	if s.dnsTCP, err = net.Listen("tcp", cfg.DNSAddr); err != nil {
 		return s, err
 	}

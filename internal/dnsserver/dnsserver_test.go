@@ -67,7 +67,7 @@ func serveConfig(t testing.TB, cfg *Config) string {
 	server := New(cfg)
 	ctx, cancel := context.WithCancel(context.Background())
 	served := make(chan error)
-	go func() { served <- server.Serve(ctx, packetConn, listener) }()
+	go func() { served <- server.Serve(ctx, []net.PacketConn{packetConn}, listener) }()
 	t.Cleanup(func() {
 		cancel()
 		if err := <-served; err != nil {
@@ -291,6 +291,30 @@ func TestLookupsAreRecorded(t *testing.T) {
 	}
 }
 
+func TestServeAnswersOnEverySocket(t *testing.T) {
+	packetConn, listener := listenBoth(t)
+	another, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	server := New(&Config{Domains: domains.NewSet([]string{"example.com"}), IPv4: netip.MustParseAddr("192.0.2.10"), Log: slog.New(slog.DiscardHandler)})
+	ctx, cancel := context.WithCancel(t.Context())
+	served := make(chan error)
+	go func() { served <- server.Serve(ctx, []net.PacketConn{packetConn, another}, listener) }()
+	t.Cleanup(func() {
+		cancel()
+		<-served
+	})
+
+	for _, conn := range []net.PacketConn{packetConn, another} {
+		client := &dns.Client{Timeout: time.Second}
+		if reply, _, err := client.Exchange(new(dns.Msg).SetQuestion("example.com.", dns.TypeA), conn.LocalAddr().String()); err != nil || len(reply.Answer) != 1 {
+			t.Errorf("query to %s = %v, %v, want an answer", conn.LocalAddr(), reply, err)
+		}
+	}
+}
+
 func TestClientsOutsideTheAllowedRangesGetNoAnswer(t *testing.T) {
 	addr := serveConfig(t, &Config{AllowedClients: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}})
 	for _, network := range []string{"udp", "tcp"} {
@@ -446,7 +470,7 @@ func TestServeStopsWhenTheUpstreamLoopsBack(t *testing.T) {
 		Log:      slog.New(slog.DiscardHandler),
 	})
 	served := make(chan error, 1)
-	go func() { served <- server.Serve(t.Context(), packetConn, listener) }()
+	go func() { served <- server.Serve(t.Context(), []net.PacketConn{packetConn}, listener) }()
 
 	select {
 	case err := <-served:

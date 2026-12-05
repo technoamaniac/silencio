@@ -37,7 +37,7 @@ func startUpstream(t *testing.T) (addr netip.AddrPort, stop func()) {
 	})
 	ctx, cancel := context.WithCancel(context.Background())
 	served := make(chan error)
-	go func() { served <- server.Serve(ctx, packetConn, listener) }()
+	go func() { served <- server.Serve(ctx, []net.PacketConn{packetConn}, listener) }()
 	stop = sync.OnceFunc(func() {
 		cancel()
 		<-served

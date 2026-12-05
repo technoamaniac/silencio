@@ -86,12 +86,12 @@ func New(cfg *Config) *Server {
 	return &Server{cfg: cfg, cache: newCache(), ahead: make(chan struct{}, maxLookupsAhead), probe: probe, looped: make(chan struct{})}
 }
 
-// Serve answers queries on packetConn (UDP) and listener (TCP) until ctx is cancelled.
-func (s *Server) Serve(ctx context.Context, packetConn net.PacketConn, listener net.Listener) error {
+// Serve answers queries on packetConns (UDP sockets, which may share a port) and listener (TCP) until ctx is cancelled.
+func (s *Server) Serve(ctx context.Context, packetConns []net.PacketConn, listener net.Listener) error {
 	handler := dns.HandlerFunc(func(w dns.ResponseWriter, query *dns.Msg) { s.answer(ctx, w, query) })
-	servers := []*dns.Server{
-		{PacketConn: packetConn, Handler: handler},
-		{Listener: listener, Handler: handler, ReadTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second},
+	servers := []*dns.Server{{Listener: listener, Handler: handler, ReadTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second}}
+	for _, packetConn := range packetConns {
+		servers = append(servers, &dns.Server{PacketConn: packetConn, Handler: handler})
 	}
 
 	errs := make(chan error, len(servers))
@@ -111,8 +111,11 @@ func (s *Server) Serve(ctx context.Context, packetConn net.PacketConn, listener 
 		err = ErrLoop
 	}
 
-	// Closing the sockets stops both servers, even one that hasn't finished starting.
-	packetConn.Close()
+	// Closing the sockets stops every server, even one that hasn't finished starting.
+	for _, packetConn := range packetConns {
+		packetConn.Close()
+	}
+
 	listener.Close()
 	for ; stopped < len(servers); stopped++ {
 		<-errs
