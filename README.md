@@ -58,7 +58,11 @@ DNS is the part of browsing you notice when it's slow, so silencio is built to a
 | A dead upstream DNS server or lost packet | about 0.25 s instead of a 2 s timeout                                                       |
 | An unreachable server address             | 0.3 s before the next is tried, instead of a 5 s timeout                                    |
 
+Under load, on a 12-core Linux server with silencio held to some of its cores, it answers up to about 140,000 DNS lookups a second on two cores and 250,000 on six, far more than a home network asks.
+
 - **Answers come from memory.** Forwarded answers are cached for their TTL and refreshed before they expire, so popular names never wait on the upstream. If every upstream is down, recently expired answers keep working.
+- **Identical lookups share one question.** When several devices ask for the same uncached name at once, silencio asks the upstream once and answers them all.
+- **Cores don't wait for each other.** Counting, rate limiting, naming devices and the live feed take no lock that every request shares, and on Linux every two cores read their own DNS socket.
 - **Rules are indexed by host.** A request runs only the rules for its own host, so large filter lists cost nothing extra.
 - **Slow paths are raced, not waited on.** A silent upstream or server address gets a short head start before the next is tried too, and the first answer wins.
 - **The next step starts early.** When a device looks up an intercepted host, silencio finds the real server right away, so the first request doesn't wait for it.
