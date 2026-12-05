@@ -4,6 +4,7 @@ package limiter
 import (
 	"net/netip"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/time/rate"
@@ -33,18 +34,19 @@ type Limiter struct {
 	burst int
 	now   func() time.Time
 
-	mu      sync.Mutex // Guards clients.
-	clients map[netip.Addr]*client
+	clients    sync.Map     // Each client's key to its *client, written once and then only read, as sync.Map suits.
+	count      atomic.Int64 // How many clients are kept.
+	forgetting sync.Mutex   // Held by the one caller forgetting idle clients.
 }
 
 type client struct {
 	bucket *rate.Limiter
-	seen   time.Time
+	seen   atomic.Int64 // Unix nanoseconds of the last request.
 }
 
 // New returns a Limiter for cfg, which allows everything when cfg.Rate is not positive.
 func New(cfg *Config) *Limiter {
-	l := &Limiter{rate: rate.Limit(cfg.Rate), burst: max(cfg.Burst, 1), now: cfg.Now, clients: make(map[netip.Addr]*client)}
+	l := &Limiter{rate: rate.Limit(cfg.Rate), burst: max(cfg.Burst, 1), now: cfg.Now}
 	if l.now == nil {
 		l.now = time.Now
 	}
@@ -61,38 +63,54 @@ func (l *Limiter) Allow(addr netip.Addr) bool {
 	key := keyFor(addr)
 	now := l.now()
 
-	l.mu.Lock()
-	defer l.mu.Unlock()
-
-	c, known := l.clients[key]
-	if !known {
-		if len(l.clients) >= maxClients {
-			l.forgetIdle(now)
-		}
-
-		c = &client{bucket: rate.NewLimiter(l.rate, l.burst)}
-		l.clients[key] = c
-	}
-
-	c.seen = now
+	c := l.clientFor(key, now)
+	c.seen.Store(now.UnixNano())
 
 	return c.bucket.AllowN(now, 1)
 }
 
 // Forget gives the client at addr a full allowance again, such as after it proves who it is.
 func (l *Limiter) Forget(addr netip.Addr) {
-	l.mu.Lock()
-	delete(l.clients, keyFor(addr))
-	l.mu.Unlock()
+	if _, known := l.clients.LoadAndDelete(keyFor(addr)); known {
+		l.count.Add(-1)
+	}
 }
 
-// forgetIdle drops every client that has been quiet for idleAfter; it must be called with mu held.
-func (l *Limiter) forgetIdle(now time.Time) {
-	for key, c := range l.clients {
-		if now.Sub(c.seen) > idleAfter {
-			delete(l.clients, key)
-		}
+// clientFor returns the client for key, adding a new one, and first forgetting idle ones when the table is full.
+func (l *Limiter) clientFor(key netip.Addr, now time.Time) *client {
+	if c, known := l.clients.Load(key); known {
+		return c.(*client)
 	}
+
+	if l.count.Load() >= maxClients {
+		l.forgetIdle(now)
+	}
+
+	c, known := l.clients.LoadOrStore(key, &client{bucket: rate.NewLimiter(l.rate, l.burst)})
+	if !known {
+		l.count.Add(1)
+	}
+
+	return c.(*client)
+}
+
+// forgetIdle drops every client that has been quiet for idleAfter, unless another caller already is.
+func (l *Limiter) forgetIdle(now time.Time) {
+	if !l.forgetting.TryLock() {
+		return
+	}
+
+	defer l.forgetting.Unlock()
+
+	cutoff := now.Add(-idleAfter).UnixNano()
+	l.clients.Range(func(key, value any) bool {
+		// CompareAndDelete leaves a client that another caller has just replaced.
+		if value.(*client).seen.Load() < cutoff && l.clients.CompareAndDelete(key, value) {
+			l.count.Add(-1)
+		}
+
+		return true
+	})
 }
 
 // keyFor is the address that names addr's client: an IPv4 address as it is, an IPv6 one as its /64.

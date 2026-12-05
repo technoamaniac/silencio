@@ -73,8 +73,8 @@ func TestNewWithoutARateAllowsEveryone(t *testing.T) {
 		}
 	}
 
-	if len(l.clients) != 0 {
-		t.Errorf("clients of a limiter without a rate = %d, want none kept", len(l.clients))
+	if n := l.count.Load(); n != 0 {
+		t.Errorf("clients of a limiter without a rate = %d, want none kept", n)
 	}
 }
 
@@ -89,8 +89,8 @@ func TestAllowForgetsIdleClientsWhenFull(t *testing.T) {
 	clock = clock.Add(2 * idleAfter)
 	l.Allow(netip.MustParseAddr("192.168.1.20"))
 
-	if len(l.clients) != 1 {
-		t.Errorf("clients after the table filled and went quiet = %d, want 1", len(l.clients))
+	if n := l.count.Load(); n != 1 {
+		t.Errorf("clients after the table filled and went quiet = %d, want 1", n)
 	}
 }
 
