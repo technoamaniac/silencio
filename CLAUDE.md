@@ -111,6 +111,7 @@ Principles:
 - **Go, standard library first.** Third-party modules are rare, justified and confined to one package: `miekg/dns` in `dnsserver`, `modernc.org/sqlite` and `goqu` in `db`, `caarlos0/env` in `config`, `x/net/publicsuffix` in `domains`, `x/time/rate` in `limiter`, `x/sys/unix` in `apiserver` for the socket option the standard library lacks (`SO_REUSEPORT`), `google/uuid` for the IDs of models others refer to (users so far, as strings from `uuid.NewString()`).
 - **Follow established practice for networking and TLS** (CoreDNS, dnsmasq, Caddy, mitmproxy, the RFCs) and cite it in the commit.
 - **Remote rulesets are untrusted by default:** they may block, but only local rulesets and `SILENCIO_TRUSTED_REMOTE_RULESETS` may edit bodies (as uBlock Origin and AdGuard allow `$replace` only from trusted lists), and every reload logs the hosts it starts intercepting.
+- **CI builds each artifact once and releases what it checked:** a release runs `ci.yml` on the tagged commit, which must be on main, and publishes the image that run started; third-party actions are kept to zizmor, which audits the workflows, and gitleaks, since any action can read the job's token (as `trivy-action`'s hijacked tags showed in 2026).
 - **Least privilege in the container:** the image runs as distroless `nonroot` and the binary carries only `cap_net_bind_service` as a file capability; CI starts the image to prove it binds its ports.
 - **Keep the upstream DNS's blocks:** an intercepted host the upstream answers with no such name or only addresses silencio never dials gets that answer, looked up before answering, and the proxy hangs up on connections for it before the handshake (as a forwarding resolver passes the upstream's answer on).
 - **Refuse a DNS loop:** the DNS server probes its upstream at startup, as CoreDNS's `loop` plugin does, and stops if the probe comes back.
@@ -128,7 +129,7 @@ Principles:
 - **Every foreign key has an index,** in the same migration that adds it.
 - **`models` holds only types stored in the database,** each with `Validate()`, one file per model (as Gitea's `models`); whoever builds a model validates it when it needs to.
 - **Errors carry a `fault.Kind`** (as Upspin's `errors`, named differently so it never shadows the standard library); the code that makes an error chooses its kind, `db` included, and the web layer maps kinds to HTTP statuses in one place.
-- **Developer tools are `tool` lines in `go.mod`,** run with `go tool` (as Go 1.24 introduced), so their versions are pinned by `go.sum` and nothing is installed globally; `staticcheck` is the only one.
+- **Developer tools are `tool` lines in `go.mod`,** run with `go tool` (as Go 1.24 introduced), so their versions are pinned by `go.sum` and nothing is installed globally; `staticcheck` and `govulncheck` so far.
 - **Layout follows go.dev's server layout:** `cmd/` + `internal/`, no `pkg/`, since silencio is an application, not a library.
 
 ## Layout
@@ -197,6 +198,7 @@ A new body edit's file holds an unexported type implementing `rule.Transform` an
 make test    # go test -race ./..., then the web UI's node --test
 make bench   # benchmarks only, -count 10 for benchstat; BENCH=<regexp> picks some
 make lint    # go vet, staticcheck, gofmt, go mod tidy and prettier checks
+make vuln    # govulncheck: known vulnerabilities in the code silencio calls
 make fmt     # gofmt + prettier on every .md file
 make build   # bin/silencio
 make run     # build and serve
@@ -214,7 +216,7 @@ Everything is pinned: GitHub Actions by commit SHA, container base images by dig
 
 ## Releases
 
-Pushing a tag like `v1.2.3` runs `.github/workflows/release.yml`, which tests, builds the archives and a multi-platform image, pushes the image to ghcr.io, attests provenance for both and creates the release with its `CHANGELOG.md` section; every stable version needs a changelog entry. Keep workflows on `permissions: {}` with read access granted per job.
+Pushing a tag like `v1.2.3` runs `.github/workflows/release.yml`, which runs `ci.yml` on the tagged commit (it must be on main), builds the archives, pushes the image CI built to ghcr.io, attests provenance for both and creates the release with its `CHANGELOG.md` section; every stable version needs a changelog entry. Keep workflows on `permissions: {}` with read access granted per job.
 
 ## Private notes
 

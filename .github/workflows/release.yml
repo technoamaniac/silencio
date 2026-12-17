@@ -9,8 +9,16 @@ on:
 permissions: {}
 
 jobs:
-  # Runs the tests, the Go toolchain and every dependency, without a token that can write
-  build:
+  # Every check a commit on main passes, and the multi-platform image, built without a token that can write
+  ci:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
+    with:
+      tag: ${{ github.ref_name }}
+
+  # The archives and release notes, also without a token that can write
+  archives:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -18,7 +26,13 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # The whole history, to find the tagged commit on main
+          fetch-depth: 0
           persist-credentials: false
+
+      # Only what reached main is released, never a commit pushed to another branch and tagged
+      - name: Check the tag is on main
+        run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -26,17 +40,11 @@ jobs:
           # Build the release from a clean slate, not from caches other workflows wrote
           cache: false
 
-      - run: go mod verify
-
-      - run: go test ./...
-
-      # Fails the release when a stable version has no CHANGELOG.md entry; the publish job only receives the finished text
-      - name: Extract release notes
-        run: scripts/release-notes.sh "$GITHUB_REF_NAME" > release-notes.md
-
       - name: Build
         run: |
           mkdir dist
+          # Fails the release when a stable version has no CHANGELOG.md entry; the publish job only receives the finished text
+          scripts/release-notes.sh "$GITHUB_REF_NAME" > dist/release-notes.md
           for target in linux/amd64 linux/arm64 darwin/arm64 darwin/amd64; do
             os=${target%/*}; arch=${target#*/}
             name="silencio-${GITHUB_REF_NAME}-$os-$arch"
@@ -50,53 +58,13 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: archives
-          path: dist/*.tar.gz
-          if-no-files-found: error
-          retention-days: 1
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: release-notes
-          path: release-notes.md
-          if-no-files-found: error
-          retention-days: 1
-
-  # Builds the container image for every platform into an OCI archive, also without a token that can write
-  image:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      # The default builder can't export several platforms; provenance comes from actions/attest in publish instead
-      - name: Build
-        run: |
-          docker buildx create --use --driver docker-container
-          source="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
-          docker buildx build . --platform linux/amd64,linux/arm64 --provenance=false \
-            --build-arg VERSION="${GITHUB_REF_NAME#v}" \
-            --label org.opencontainers.image.source="$source" \
-            --label org.opencontainers.image.version="${GITHUB_REF_NAME#v}" \
-            --label org.opencontainers.image.revision="$GITHUB_SHA" \
-            --label org.opencontainers.image.licenses=MIT \
-            --annotation index:org.opencontainers.image.source="$source" \
-            --annotation index:org.opencontainers.image.description="A TLS content filter steered by DNS" \
-            --output type=oci,dest=image.tar
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: image
-          path: image.tar
+          path: dist/
           if-no-files-found: error
           retention-days: 1
 
   # Checks out no code and runs no build, so repository code never sees the token that can write
   publish:
-    needs: [build, image]
+    needs: [ci, archives]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment: release
@@ -111,10 +79,6 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: archives
-
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: release-notes
 
       # Lets anyone check an archive came from this workflow and commit: gh attestation verify
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2

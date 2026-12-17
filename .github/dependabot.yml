@@ -7,15 +7,28 @@ updates:
     # Fresh releases wait a week, here and below: a hijacked release is usually caught and pulled within days
     cooldown:
       default-days: 7
+    # Minor and patch updates come as one pull request per ecosystem, here and below; a major update gets its own, as it may need changes
+    groups:
+      github-actions:
+        patterns: ["*"]
+        update-types: [minor, patch]
   - package-ecosystem: gomod
     directory: /
     schedule:
       interval: weekly
     cooldown:
       default-days: 7
+    groups:
+      gomod:
+        patterns: ["*"]
+        update-types: [minor, patch]
   - package-ecosystem: docker
     directory: /
     schedule:
       interval: weekly
     cooldown:
       default-days: 7
+    groups:
+      docker:
+        patterns: ["*"]
+        update-types: [minor, patch]

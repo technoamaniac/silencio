@@ -4,11 +4,22 @@ on:
   push:
     branches: [main]
   pull_request:
+  # New vulnerabilities are published without a commit
+  schedule:
+    - cron: "17 5 * * 1"
+  # release.yml runs the same checks on the tagged commit and publishes the image built here
+  workflow_call:
+    inputs:
+      tag:
+        description: The release tag, such as v1.2.3; empty outside a release
+        type: string
+        default: ""
 
 permissions: {}
 
+# A new push to a pull request cancels its older run; every other run gets its own group, so every commit on main keeps its result
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
 jobs:
@@ -24,6 +35,8 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+          # A release is checked from a clean slate, not from caches other runs wrote
+          cache: ${{ inputs.tag == '' }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: lts/*
@@ -31,10 +44,33 @@ jobs:
       - run: go mod verify
       - run: make lint
       - run: make test
+      - run: make vuln
       - run: make bench COUNT=1 BENCHTIME=1x # Each benchmark runs once, so they keep working; timings on CI runners are too noisy to compare.
       - run: scripts/test-release-notes.sh
+      # Audits these workflows for injection, excess permissions and unpinned actions; offline, so it needs no token
+      - uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
+        with:
+          online-audits: false
+          token: ""
+          advanced-security: false
+          annotations: true
 
-  docker:
+  # Fails on a committed token or key, including the generic ones GitHub's push protection doesn't know
+  secrets:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  image:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -43,11 +79,34 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: make docker VERSION=ci
-      # The image runs as an unprivileged user, so starting it proves the binary's capability survived the build and every port could be bound.
+
+      # Every platform the release publishes, built once into an OCI archive; provenance comes from actions/attest in release.yml instead
+      - name: Build
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          version="${TAG#v}"
+          version="${version:-ci}"
+          source="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          # The default builder can't export several platforms
+          docker buildx create --use --driver docker-container
+          docker buildx build . --platform linux/amd64,linux/arm64 --provenance=false \
+            --build-arg VERSION="$version" \
+            --label org.opencontainers.image.source="$source" \
+            --label org.opencontainers.image.version="$version" \
+            --label org.opencontainers.image.revision="$GITHUB_SHA" \
+            --label org.opencontainers.image.licenses=MIT \
+            --annotation index:org.opencontainers.image.source="$source" \
+            --annotation index:org.opencontainers.image.description="A TLS content filter steered by DNS" \
+            --output type=oci,dest=image.tar
+
+      # Starts the archive's own amd64 image, so a release publishes exactly what started here; it runs as an unprivileged user, so starting proves the binary's capability survived the build and every port could be bound
       - name: Start the image
         run: |
-          # Mounted as deploy/compose.yaml does: rulesets read-only, and remote/ writable by the image's user.
+          # Through a docker-archive file, as the runner's skopeo speaks a Docker API version too old for the daemon
+          skopeo copy oci-archive:image.tar docker-archive:"$RUNNER_TEMP/amd64.tar":silencio:ci
+          docker load --input "$RUNNER_TEMP/amd64.tar"
+          # Mounted as deploy/compose.yaml does: rulesets read-only, and remote/ writable by the image's user
           rulesets="$RUNNER_TEMP/rulesets"
           mkdir -p "$rulesets/remote" && cp examples/rulesets/*.txt "$rulesets/" && sudo chown 65532:65532 "$rulesets/remote"
           docker run -d --name silencio -v "$rulesets:/rulesets:ro" -v "$rulesets/remote:/rulesets/remote" \
@@ -61,8 +120,11 @@ jobs:
           done
           docker logs silencio
           exit 1
-      # Builds every platform the release publishes, so a tag never finds a broken build; release tags can't be moved or deleted.
-      - name: Build every platform
-        run: |
-          docker buildx create --use --driver docker-container
-          docker buildx build . --platform linux/amd64,linux/arm64
+
+      - if: inputs.tag != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image
+          path: image.tar
+          if-no-files-found: error
+          retention-days: 1

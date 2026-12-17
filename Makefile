@@ -1,4 +1,4 @@
-.PHONY: build test bench lint fmt run ui docker
+.PHONY: build test bench lint vuln fmt run ui docker
 
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 
@@ -39,6 +39,10 @@ ifdef HAVE_NPX
 else
 	@echo "npx not found, skipping markdown check"
 endif
+
+# vuln reports known vulnerabilities in the modules and standard library the code calls; it downloads the Go vulnerability database.
+vuln:
+	go tool govulncheck ./...
 
 fmt:
 	gofmt -w $(GO_FILES)
