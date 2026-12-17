@@ -47,11 +47,10 @@ jobs:
       - run: make vuln
       - run: make bench COUNT=1 BENCHTIME=1x # Each benchmark runs once, so they keep working; timings on CI runners are too noisy to compare.
       - run: scripts/test-release-notes.sh
-      # Audits these workflows for injection, excess permissions and unpinned actions; offline, so it needs no token
+      # Audits these workflows for injection, excess permissions and unpinned actions, offline
       - uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
         with:
           online-audits: false
-          token: ""
           advanced-security: false
           annotations: true
 
