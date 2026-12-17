@@ -9,7 +9,7 @@ require (
 	github.com/doug-martin/goqu/v9 v9.27.0
 	github.com/google/uuid v1.6.0
 	github.com/miekg/dns v1.1.74
-	golang.org/x/net v0.64.0
+	golang.org/x/net v0.65.0
 	golang.org/x/sys v0.51.0
 	golang.org/x/time v0.16.0
 	modernc.org/sqlite v1.64.0
