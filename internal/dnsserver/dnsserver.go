@@ -1,4 +1,4 @@
-// Package dnsserver answers DNS for intercepted hosts with silencio's own address and forwards every other query upstream, caching the answers.
+// Package dnsserver answers DNS for intercepted hosts with silencio's own address, or with the upstream's answer when it blocks them, and forwards every other query upstream, caching the answers.
 package dnsserver
 
 import (
@@ -25,9 +25,6 @@ const (
 	forwardTimeout = 2 * time.Second
 	// hedgeDelay is how long an upstream has to answer before the next is asked too, as RFC 8305 waits before racing another address.
 	hedgeDelay = 250 * time.Millisecond
-
-	maxLookupsAhead  = 16
-	lookupAheadLimit = 5 * time.Second
 )
 
 // ErrLoop is what Serve returns when its probe comes back from upstream, so the upstream forwards to silencio and every forwarded query would circle until it timed out.
@@ -48,9 +45,9 @@ type Limiter interface {
 	Allow(client netip.Addr) bool
 }
 
-// Resolver finds the real addresses of intercepted hosts and caches them, for the proxy to use.
+// Resolver finds the real addresses of intercepted hosts and caches them for the proxy, reporting the hosts the upstream blocks with the addresses it gave.
 type Resolver interface {
-	LookupHost(ctx context.Context, host string) ([]netip.Addr, error)
+	LookupSinkhole(ctx context.Context, host string) ([]netip.Addr, bool)
 }
 
 // Config holds the addresses silencio answers with, where IPv6 may be invalid to leave AAAA answers empty, and the servers other queries go to, where none means refusing them; Recorder may be nil.
@@ -60,7 +57,7 @@ type Config struct {
 	IPv6           netip.Addr
 	Upstream       []netip.AddrPort
 	Recorder       Recorder
-	Resolver       Resolver    // When set, asked for an intercepted host's real addresses as the client is told silencio's, so the proxy finds them cached.
+	Resolver       Resolver    // When set, asked for an intercepted host's real addresses before answering, so a host the upstream blocks gets the upstream's answer and the proxy finds the rest cached.
 	AllowedClients iprange.Set // The only source addresses answered; empty answers everyone.
 	Limiter        Limiter     // When set, a client over its limit gets no reply.
 	Log            *slog.Logger
@@ -71,8 +68,7 @@ type Server struct {
 	cfg       *Config
 	cache     *cache
 	flights   flights        // Questions being asked of the upstreams.
-	refreshes sync.WaitGroup // Background refreshes and lookups ahead, waited for when Serve returns.
-	ahead     chan struct{}  // Limits how many lookups ahead run at once.
+	refreshes sync.WaitGroup // Background refreshes, waited for when Serve returns.
 	preferred atomic.Int64   // The upstream that answered last, in cfg.Upstream, which is asked first.
 	probe     string         // A random name only silencio asks for, so seeing it asked of silencio means a loop.
 	looped    chan struct{}  // Closed when the probe comes back.
@@ -83,7 +79,7 @@ type Server struct {
 func New(cfg *Config) *Server {
 	probe := strings.ToLower(rand.Text() + "." + rand.Text() + ".")
 
-	return &Server{cfg: cfg, cache: newCache(), ahead: make(chan struct{}, maxLookupsAhead), probe: probe, looped: make(chan struct{})}
+	return &Server{cfg: cfg, cache: newCache(), probe: probe, looped: make(chan struct{})}
 }
 
 // Serve answers queries on packetConns (UDP sockets, which may share a port) and listener (TCP) until ctx is cancelled.
@@ -165,7 +161,11 @@ func (s *Server) answer(ctx context.Context, w dns.ResponseWriter, query *dns.Ms
 	var wire []byte
 	switch {
 	case question.Qclass == dns.ClassINET && s.cfg.Domains.IsIntercepted(name):
-		action, wire = activity.DNSSteered, pack(s.steer(ctx, query, name))
+		reply, steered := s.steer(ctx, query, name)
+		action, wire = activity.DNSForwarded, pack(reply)
+		if steered {
+			action = activity.DNSSteered
+		}
 
 	case len(s.cfg.Upstream) == 0:
 		wire = pack(new(dns.Msg).SetRcode(query, dns.RcodeRefused))
@@ -204,27 +204,22 @@ func (s *Server) answer(ctx context.Context, w dns.ResponseWriter, query *dns.Ms
 	s.cfg.Recorder.Record(event)
 }
 
-// steer returns silencio's own address for name, an intercepted host, and starts looking up its real one for the proxy.
-func (s *Server) steer(ctx context.Context, query *dns.Msg, name string) *dns.Msg {
+// steer returns silencio's own address for name, an intercepted host, once its real one is known, or the upstream's answer and false when the upstream blocks it, as a forwarding resolver would.
+func (s *Server) steer(ctx context.Context, query *dns.Msg, name string) (*dns.Msg, bool) {
 	question := query.Question[0]
 	reply := new(dns.Msg).SetReply(query)
-	reply.Authoritative = true
-	// The client connects next, so finding the real server now takes that lookup off the first request's path; when too many are running, the proxy looks up itself.
+	// The client connects next, so finding the real server now also takes that lookup off the first request's path.
 	if s.cfg.Resolver != nil && (question.Qtype == dns.TypeA || question.Qtype == dns.TypeAAAA) {
-		select {
-		case s.ahead <- struct{}{}:
-			s.refreshes.Go(func() {
-				defer func() { <-s.ahead }()
+		lookupCtx, cancel := context.WithTimeout(ctx, forwardTimeout)
+		blocked, isBlocked := s.cfg.Resolver.LookupSinkhole(lookupCtx, name)
+		cancel()
 
-				lookupCtx, cancel := context.WithTimeout(ctx, lookupAheadLimit)
-				defer cancel()
-
-				_, _ = s.cfg.Resolver.LookupHost(lookupCtx, name)
-			})
-		default:
+		if isBlocked {
+			return passBlock(reply, blocked), false
 		}
 	}
 
+	reply.Authoritative = true
 	header := dns.RR_Header{Name: question.Name, Rrtype: question.Qtype, Class: dns.ClassINET, Ttl: answerTTL}
 	switch {
 	case question.Qtype == dns.TypeA && s.cfg.IPv4.IsValid():
@@ -233,7 +228,7 @@ func (s *Server) steer(ctx context.Context, query *dns.Msg, name string) *dns.Ms
 		reply.Answer = append(reply.Answer, &dns.AAAA{Hdr: header, AAAA: net.IP(s.cfg.IPv6.AsSlice())})
 	}
 
-	return reply
+	return reply, true
 }
 
 // sendProbe asks every upstream for the probe name, as CoreDNS's loop plugin does, so an upstream that forwards to silencio sends it back to answer.
@@ -367,6 +362,28 @@ func (s *Server) forward(ctx context.Context, query *dns.Msg, overTCP bool) (*dn
 	}
 
 	return nil, errors.Join(errs...)
+}
+
+// passBlock fills reply with what the upstream answered for a host it blocks: no such name without addresses, otherwise those of the question's family.
+func passBlock(reply *dns.Msg, addrs []netip.Addr) *dns.Msg {
+	if len(addrs) == 0 {
+		reply.Rcode = dns.RcodeNameError
+
+		return reply
+	}
+
+	question := reply.Question[0]
+	header := dns.RR_Header{Name: question.Name, Rrtype: question.Qtype, Class: dns.ClassINET, Ttl: answerTTL}
+	for _, addr := range addrs {
+		switch {
+		case question.Qtype == dns.TypeA && addr.Is4():
+			reply.Answer = append(reply.Answer, &dns.A{Hdr: header, A: net.IP(addr.AsSlice())})
+		case question.Qtype == dns.TypeAAAA && addr.Is6():
+			reply.Answer = append(reply.Answer, &dns.AAAA{Hdr: header, AAAA: net.IP(addr.AsSlice())})
+		}
+	}
+
+	return reply
 }
 
 // pack returns reply in wire format, or a server failure in its place if it can't be packed.

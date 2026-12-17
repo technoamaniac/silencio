@@ -51,6 +51,11 @@ type Dialer interface {
 	DialContext(ctx context.Context, network, address string) (net.Conn, error)
 }
 
+// Resolver reports whether the upstream DNS blocks a host.
+type Resolver interface {
+	LookupSinkhole(ctx context.Context, host string) ([]netip.Addr, bool)
+}
+
 // Capturer saves responses for debugging rulesets, and must leave resp readable.
 type Capturer interface {
 	Capture(resp *http.Response)
@@ -61,7 +66,7 @@ type Limiter interface {
 	Allow(client netip.Addr) bool
 }
 
-// Config holds what a Proxy needs; Recorder, Capturer, CheckHost, CheckAnswer, AllowedClients and Proxies may be empty, and Transport defaults to HTTPS through Dialer.
+// Config holds what a Proxy needs; Recorder, Capturer, Resolver, CheckHost, CheckAnswer, AllowedClients and Proxies may be empty, and Transport defaults to HTTPS through Dialer.
 type Config struct {
 	CheckHost      string // A host the proxy always intercepts and answers itself, so the setup page can test whether a device trusts the root.
 	CheckAnswer    string // What CheckHost answers with, so the page can tell this silencio from another one the device uses.
@@ -71,6 +76,7 @@ type Config struct {
 	Recorder       Recorder
 	Capturer       Capturer
 	Dialer         Dialer
+	Resolver       Resolver // When set, a connection for a host the upstream DNS blocks is hung up on before the handshake, as the block itself would fail it.
 	Transport      http.RoundTripper
 	AllowedClients iprange.Set // The only source addresses served; empty serves everyone.
 	Limiter        Limiter     // When set, a client over its limit of new connections is hung up on.
@@ -241,6 +247,20 @@ func (p *Proxy) handleConn(ctx context.Context, conn net.Conn, intercepted *conn
 		p.splice(ctx, replay, host)
 
 		return
+	}
+
+	// A device still holding silencio's address for a host the upstream has since blocked gets the failure the block would give it.
+	if host != p.cfg.CheckHost && p.cfg.Resolver != nil {
+		lookupCtx, cancel := context.WithTimeout(ctx, handshakeTimeout)
+		_, blocked := p.cfg.Resolver.LookupSinkhole(lookupCtx, host)
+		cancel()
+
+		if blocked {
+			p.cfg.Log.DebugContext(ctx, "closing connection for a host the upstream DNS blocks", "client", client.Addr(), "host", host)
+			conn.Close()
+
+			return
+		}
 	}
 
 	tlsConn := tls.Server(replay, p.tlsConfig)

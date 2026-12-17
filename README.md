@@ -33,7 +33,7 @@ The two work well together: the blocker drops whole ad domains, and silencio han
 
 - **silencio first (simplest):** point devices at silencio and set `SILENCIO_UPSTREAM_DNS` to the blocker. silencio answers for its ruleset hosts and sends every other lookup to the blocker, caching the answers. The blocker then sees every lookup as coming from silencio, so it shows one device.
 - **Blocker first:** keep devices on the blocker, have it forward to silencio, and set `SILENCIO_UPSTREAM_DNS` to the resolver the blocker used before, never the blocker itself, or lookups go round in a loop. silencio then sees the blocker as its only device, so its device list and `SILENCIO_ALLOWED_CLIENTS` see the blocker's address.
-- **Allow in the blocker every host silencio rewrites.** A blocked host never reaches silencio, or silencio is given the blocker's empty address for the real server and the request fails instead of being rewritten.
+- **The blocker wins.** When the blocker answers a ruleset host with `0.0.0.0`, `::` or no such name, silencio gives devices that answer instead of its own address, so they never connect; allow in the blocker every host silencio should rewrite.
 
 ## Quick start
 
@@ -65,7 +65,7 @@ Under load, on a 12-core Linux server with silencio held to some of its cores, i
 - **Cores don't wait for each other.** Counting, rate limiting, naming devices and the live feed take no lock that every request shares, and on Linux every two cores read their own DNS socket.
 - **Rules are indexed by host.** A request runs only the rules for its own host, so large filter lists cost nothing extra.
 - **Slow paths are raced, not waited on.** A silent upstream or server address gets a short head start before the next is tried too, and the first answer wins.
-- **The next step starts early.** When a device looks up an intercepted host, silencio finds the real server right away, so the first request doesn't wait for it.
+- **The next step starts early.** When a device looks up an intercepted host, silencio finds the real server before answering, so the first request doesn't wait for it, and a host the upstream blocks stays blocked.
 
 ## Configuration
 

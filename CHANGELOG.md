@@ -4,6 +4,10 @@ All notable changes to silencio. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Changed
+
+- **Hosts your upstream DNS blocks stay blocked:** when the upstream answers a ruleset host with `0.0.0.0`, `::` or no such name, devices get that answer instead of silencio's address, and a device still holding silencio's address is hung up on before the TLS handshake, instead of getting a 502 and a warning for every request. silencio now looks up an intercepted host before answering for it, so on a cache miss the answer waits one upstream round trip.
+
 ## [0.8.0] - 2026-12-04
 
 ### Changed

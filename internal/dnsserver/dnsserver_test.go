@@ -404,29 +404,70 @@ func TestLookupsOfTheSameNameAskUpstreamOnce(t *testing.T) {
 	}
 }
 
-// lookups records the hosts a Resolver was asked about.
-type lookups chan string
-
-func (l lookups) LookupHost(_ context.Context, host string) ([]netip.Addr, error) {
-	l <- host
-
-	return nil, nil
+// blocks is a Resolver whose upstream blocks the hosts it holds, answering them with their addresses, and that records every host it is asked about.
+type blocks struct {
+	hosts map[string][]netip.Addr
+	asked chan string
 }
 
-func TestInterceptedHostsAreLookedUpAhead(t *testing.T) {
-	asked := make(lookups, 2)
-	addr := serveConfig(t, &Config{Resolver: asked})
-	for _, q := range []struct {
-		name  string
-		qtype uint16
-	}{{"www.example.com.", dns.TypeHTTPS}, {"API.example.com.", dns.TypeA}} {
-		if _, _, err := new(dns.Client).ExchangeContext(t.Context(), new(dns.Msg).SetQuestion(q.name, q.qtype), addr); err != nil {
-			t.Fatal(err)
-		}
-	}
+func (b blocks) LookupSinkhole(_ context.Context, host string) ([]netip.Addr, bool) {
+	b.asked <- host
+	addrs, ok := b.hosts[host]
 
-	if got := <-asked; got != "api.example.com" {
-		t.Errorf("looked up %q ahead, want api.example.com: only A and AAAA queries, in lower case", got)
+	return addrs, ok
+}
+
+func TestSteer(t *testing.T) {
+	resolver := blocks{
+		hosts: map[string][]netip.Addr{
+			"ads.example.com":  {netip.MustParseAddr("0.0.0.0"), netip.MustParseAddr("::")},
+			"gone.example.com": nil,
+		},
+		asked: make(chan string, 1),
+	}
+	addr := serveConfig(t, &Config{Resolver: resolver})
+	tests := []struct {
+		name      string
+		qname     string
+		qtype     uint16
+		wantAsked string
+		wantRcode int
+		wantIP    string
+	}{
+		{name: "HTTPS is empty without a lookup", qname: "www.example.com.", qtype: dns.TypeHTTPS, wantRcode: dns.RcodeSuccess},
+		{name: "silencio's address once the real one is known", qname: "API.example.com.", qtype: dns.TypeA, wantAsked: "api.example.com", wantRcode: dns.RcodeSuccess, wantIP: "192.0.2.10"},
+		{name: "the upstream's sinkhole", qname: "ads.example.com.", qtype: dns.TypeA, wantAsked: "ads.example.com", wantRcode: dns.RcodeSuccess, wantIP: "0.0.0.0"},
+		{name: "the upstream's sinkhole of the asked family", qname: "ads.example.com.", qtype: dns.TypeAAAA, wantAsked: "ads.example.com", wantRcode: dns.RcodeSuccess, wantIP: "::"},
+		{name: "the upstream's no such name", qname: "gone.example.com.", qtype: dns.TypeA, wantAsked: "gone.example.com", wantRcode: dns.RcodeNameError},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			reply, _, err := new(dns.Client).ExchangeContext(t.Context(), new(dns.Msg).SetQuestion(tt.qname, tt.qtype), addr)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			var asked string
+			select {
+			case asked = <-resolver.asked:
+			default:
+			}
+
+			var gotIP string
+			for _, rr := range reply.Answer {
+				switch rr := rr.(type) {
+				case *dns.A:
+					gotIP += rr.A.String()
+				case *dns.AAAA:
+					gotIP += rr.AAAA.String()
+				}
+			}
+
+			if asked != tt.wantAsked || reply.Rcode != tt.wantRcode || gotIP != tt.wantIP {
+				t.Errorf("%s %s = %s %q after looking up %q, want %s %q after looking up %q", tt.qname, dns.TypeToString[tt.qtype],
+					dns.RcodeToString[reply.Rcode], gotIP, asked, dns.RcodeToString[tt.wantRcode], tt.wantIP, tt.wantAsked)
+			}
+		})
 	}
 }
 

@@ -43,6 +43,7 @@ type Resolver struct {
 
 type cachedAddrs struct {
 	addrs   []netip.Addr
+	err     error // A no-such-host answer, kept like addresses (RFC 2308) so a host the upstream blocks isn't asked about on every connection.
 	expires time.Time
 }
 
@@ -96,13 +97,13 @@ func (r *Resolver) Check(ctx context.Context, host string, log *slog.Logger) {
 	defer cancel()
 
 	addrs, err := r.LookupHost(ctx, host)
-	var notFound *net.DNSError
 	switch {
-	case errors.As(err, &notFound) && notFound.IsNotFound:
+	case isNotFound(err):
 	case err != nil:
 		log.Warn("upstream DNS isn't answering; set SILENCIO_UPSTREAM_DNS to your network's DNS server", "upstream", r.cfg.Servers, "err", err)
-	case slices.ContainsFunc(addrs, r.cfg.NeverDial.HasAddr):
-		log.Warn("upstream DNS answers an intercepted host with silencio's own address, a local address or a sinkhole; stop forwarding these hosts to silencio on your network resolver",
+	// 0.0.0.0 and :: are how blockers answer, which devices are given as they are; any other address silencio never dials means a misconfiguration.
+	case slices.ContainsFunc(addrs, func(addr netip.Addr) bool { return !addr.IsUnspecified() && r.cfg.NeverDial.HasAddr(addr) }):
+		log.Warn("upstream DNS answers an intercepted host with silencio's own address or a local one; stop forwarding these hosts to silencio on your network resolver",
 			"upstream", r.cfg.Servers, "host", host, "answer", addrs)
 	}
 }
@@ -206,13 +207,18 @@ func (r *Resolver) LookupHost(ctx context.Context, host string) ([]netip.Addr, e
 	r.mu.Unlock()
 
 	if ok && r.now().Before(cached.expires) {
-		return cached.addrs, nil
+		return cached.addrs, cached.err
 	}
 
 	// The trailing dot makes the name absolute, so the system's search domains are never appended.
 	addrs, err := r.lookup.LookupNetIP(ctx, "ip", host+".")
 	if err != nil {
-		return nil, fmt.Errorf("looking up %s: %w", host, err)
+		err = fmt.Errorf("looking up %s: %w", host, err)
+		if isNotFound(err) {
+			r.remember(host, cachedAddrs{err: err})
+		}
+
+		return nil, err
 	}
 
 	for i := range addrs {
@@ -230,13 +236,40 @@ func (r *Resolver) LookupHost(ctx context.Context, host string) ([]netip.Addr, e
 		}
 	})
 
+	r.remember(host, cachedAddrs{addrs: addrs})
+
+	return addrs, nil
+}
+
+// LookupSinkhole looks host up as LookupHost does and reports whether the upstream blocks it, answering no such host or only addresses silencio never dials, which it returns.
+func (r *Resolver) LookupSinkhole(ctx context.Context, host string) ([]netip.Addr, bool) {
+	addrs, err := r.LookupHost(ctx, host)
+	if err != nil {
+		return nil, isNotFound(err)
+	}
+
+	if slices.ContainsFunc(addrs, func(addr netip.Addr) bool { return !r.cfg.NeverDial.HasAddr(addr) }) {
+		return nil, false
+	}
+
+	return addrs, true
+}
+
+// remember caches entry as host's answer for cacheTTL, emptying the cache first when it is full.
+func (r *Resolver) remember(host string, entry cachedAddrs) {
+	entry.expires = r.now().Add(cacheTTL)
 	r.mu.Lock()
 	if len(r.cache) >= maxCacheHosts {
 		clear(r.cache)
 	}
 
-	r.cache[host] = cachedAddrs{addrs: addrs, expires: r.now().Add(cacheTTL)}
+	r.cache[host] = entry
 	r.mu.Unlock()
+}
 
-	return addrs, nil
+// isNotFound reports whether err says the host has no addresses, rather than that the upstream couldn't be asked.
+func isNotFound(err error) bool {
+	dnsErr, ok := errors.AsType[*net.DNSError](err)
+
+	return ok && dnsErr.IsNotFound
 }

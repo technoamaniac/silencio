@@ -153,6 +153,7 @@ func New(ctx context.Context, cfg *config.Config, log *slog.Logger, version stri
 				Recorder:       feed,
 				Capturer:       capturer,
 				Dialer:         dialer,
+				Resolver:       dialer,
 				AllowedClients: cfg.AllowedClients,
 				Limiter:        perClient(cfg.HTTPSRate),
 				Proxies:        cfg.HTTPSProxies,

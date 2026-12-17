@@ -19,6 +19,13 @@ import (
 // startUpstream runs silencio's DNS server as a stand-in upstream, answering example.com with 192.0.2.10 and 2001:db8::10.
 func startUpstream(t *testing.T) (addr netip.AddrPort, stop func()) {
 	t.Helper()
+
+	return startUpstreamAnswering(t, netip.MustParseAddr("192.0.2.10"), netip.MustParseAddr("2001:db8::10"))
+}
+
+// startUpstreamAnswering is startUpstream answering with ipv4 and ipv6, where an invalid one leaves that family without addresses.
+func startUpstreamAnswering(t *testing.T, ipv4, ipv6 netip.Addr) (addr netip.AddrPort, stop func()) {
+	t.Helper()
 	packetConn, err := net.ListenPacket("udp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -31,8 +38,8 @@ func startUpstream(t *testing.T) (addr netip.AddrPort, stop func()) {
 
 	server := dnsserver.New(&dnsserver.Config{
 		Domains: domains.NewSet([]string{"example.com"}),
-		IPv4:    netip.MustParseAddr("192.0.2.10"),
-		IPv6:    netip.MustParseAddr("2001:db8::10"),
+		IPv4:    ipv4,
+		IPv6:    ipv6,
 		Log:     slog.New(slog.DiscardHandler),
 	})
 	ctx, cancel := context.WithCancel(context.Background())
@@ -71,24 +78,71 @@ func TestLookupHost(t *testing.T) {
 }
 
 func TestLookupHostCachesForAMinute(t *testing.T) {
-	server, stopServer := startUpstream(t)
-	r, err := New(&Config{Servers: []netip.AddrPort{server}})
-	if err != nil {
-		t.Fatal(err)
+	tests := []struct {
+		name       string
+		ipv4, ipv6 netip.Addr
+		wantFound  bool
+	}{
+		{name: "addresses", ipv4: netip.MustParseAddr("192.0.2.10"), wantFound: true},
+		{name: "no such host", wantFound: false},
 	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server, stopServer := startUpstreamAnswering(t, tt.ipv4, tt.ipv6)
+			r, err := New(&Config{Servers: []netip.AddrPort{server}})
+			if err != nil {
+				t.Fatal(err)
+			}
 
-	if _, err := r.LookupHost(t.Context(), "example.com"); err != nil {
-		t.Fatal(err)
+			if _, err := r.LookupHost(t.Context(), "example.com"); (err == nil) != tt.wantFound {
+				t.Fatalf("LookupHost(example.com) = %v, want found %t", err, tt.wantFound)
+			}
+
+			stopServer()
+			if _, err := r.LookupHost(t.Context(), "example.com"); (err == nil) != tt.wantFound || !tt.wantFound && !isNotFound(err) {
+				t.Errorf("LookupHost within a minute with the server gone = %v, want the cached answer", err)
+			}
+
+			r.now = func() time.Time { return time.Now().Add(2 * time.Minute) }
+			if _, err := r.LookupHost(t.Context(), "example.com"); err == nil || isNotFound(err) {
+				t.Errorf("LookupHost after the cache expired with the server gone = %v, want the server's absence as the error", err)
+			}
+		})
 	}
+}
 
-	stopServer()
-	if _, err := r.LookupHost(t.Context(), "example.com"); err != nil {
-		t.Errorf("LookupHost within a minute with the server gone = %v, want the cached answer", err)
+func TestLookupSinkhole(t *testing.T) {
+	unspecified4, unspecified6, public6 := netip.MustParseAddr("0.0.0.0"), netip.MustParseAddr("::"), netip.MustParseAddr("2001:db8::10")
+	tests := []struct {
+		name        string
+		ipv4, ipv6  netip.Addr
+		stop        bool
+		want        []netip.Addr
+		wantBlocked bool
+	}{
+		{name: "public addresses", ipv4: netip.MustParseAddr("192.0.2.10"), ipv6: public6},
+		{name: "sinkhole addresses", ipv4: unspecified4, ipv6: unspecified6, want: []netip.Addr{unspecified4, unspecified6}, wantBlocked: true},
+		{name: "a sinkhole and a public address", ipv4: unspecified4, ipv6: public6},
+		{name: "no such host", wantBlocked: true},
+		{name: "upstream not answering", ipv4: unspecified4, stop: true},
 	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server, stop := startUpstreamAnswering(t, tt.ipv4, tt.ipv6)
+			r, err := New(&Config{Servers: []netip.AddrPort{server}, NeverDial: NeverDial()})
+			if err != nil {
+				t.Fatal(err)
+			}
 
-	r.now = func() time.Time { return time.Now().Add(2 * time.Minute) }
-	if _, err := r.LookupHost(t.Context(), "example.com"); err == nil {
-		t.Error("LookupHost after the cache expired with the server gone succeeded, want an error")
+			if tt.stop {
+				stop()
+			}
+
+			got, blocked := r.LookupSinkhole(t.Context(), "example.com")
+			if !slices.Equal(got, tt.want) || blocked != tt.wantBlocked {
+				t.Errorf("LookupSinkhole(example.com) = %v, %t, want %v, %t", got, blocked, tt.want, tt.wantBlocked)
+			}
+		})
 	}
 }
 
@@ -162,17 +216,23 @@ func TestNeverDial(t *testing.T) {
 func TestCheck(t *testing.T) {
 	tests := []struct {
 		name      string
+		ipv4      string
 		neverDial string
 		stop      bool
 		wantLog   string
 	}{
 		{name: "healthy upstream is silent"},
 		{name: "upstream answering with a never-dial address", neverDial: "192.0.2.0/24", wantLog: "silencio's own address"},
+		{name: "upstream answering with a sinkhole is silent", ipv4: "0.0.0.0", neverDial: "0.0.0.0/8"},
 		{name: "upstream not answering", stop: true, wantLog: "isn't answering"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			server, stop := startUpstream(t)
+			if tt.ipv4 != "" {
+				server, stop = startUpstreamAnswering(t, netip.MustParseAddr(tt.ipv4), netip.Addr{})
+			}
+
 			cfg := &Config{Servers: []netip.AddrPort{server}}
 			if tt.neverDial != "" {
 				cfg.NeverDial = []netip.Prefix{netip.MustParsePrefix(tt.neverDial)}

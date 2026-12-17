@@ -405,6 +405,24 @@ func TestTrustedProxiesNameTheClient(t *testing.T) {
 	}
 }
 
+// sinkholes is a Resolver whose upstream blocks the hosts it holds.
+type sinkholes map[string]bool
+
+func (s sinkholes) LookupSinkhole(_ context.Context, host string) ([]netip.Addr, bool) {
+	return nil, s[host]
+}
+
+func TestHostsTheUpstreamBlocksAreHungUpOn(t *testing.T) {
+	s := startProxyWith(t, func(cfg *Config) { cfg.Resolver = sinkholes{"ads.example.com": true} })
+	if _, _, err := get(t, s.client(s.roots, false), "https://ads.example.com/hello", nil); err == nil {
+		t.Error("GET for a host the upstream blocks succeeded, want the connection closed")
+	}
+
+	if _, body, err := get(t, s.client(s.roots, false), "https://api.example.com/hello", nil); err != nil || body != "hello" {
+		t.Errorf("GET for a host the upstream answers = (%q, %v), want hello", body, err)
+	}
+}
+
 func TestClientsOverTheirLimitAreHungUpOn(t *testing.T) {
 	s := startProxyWith(t, func(cfg *Config) { cfg.Limiter = limiter.New(&limiter.Config{Rate: 0.001, Burst: 2}) }) // Two connections in a burst.
 	for i := range 2 {
