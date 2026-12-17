@@ -15,6 +15,10 @@ services:
     read_only: true
     # Go (1.25 and later) sizes its threads, and silencio its DNS sockets, to this limit, so idle cores aren't kept spinning; raise it for a busier network.
     cpus: 2
+    # Docker rotates the log at this size, keeping three files, so it can't fill the disk whatever the host's defaults.
+    logging:
+      driver: json-file
+      options: { max-size: 10m, max-file: "3" }
     healthcheck:
       test: ["CMD", "/silencio", "health"] # The image has no shell or wget; this dials the HTTPS, DNS and web listeners.
       interval: 30s

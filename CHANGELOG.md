@@ -8,6 +8,7 @@ All notable changes to silencio. The format follows [Keep a Changelog](https://k
 
 - **Hosts your upstream DNS blocks stay blocked:** when the upstream answers a ruleset host with `0.0.0.0`, `::` or no such name, devices get that answer instead of silencio's address, and a device still holding silencio's address is hung up on before the TLS handshake, instead of getting a 502 and a warning for every request. silencio now looks up an intercepted host before answering for it, so on a cache miss the answer waits one upstream round trip.
 - **Captures:** each start saves into its own folder in `SILENCIO_CAPTURE_DIR`, named for when it started, and deletes folders more than a week old; when silencio runs as root, the folders and files go to the directory's owner, so you can open them.
+- **Compose:** `deploy/compose.yaml` caps the container's log at three 10 MB files.
 
 ### Fixed
 
