@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -104,7 +105,7 @@ func TestCapture(t *testing.T) {
 				}
 			}
 
-			files, _ := filepath.Glob(filepath.Join(dir, "*"))
+			files, _ := filepath.Glob(filepath.Join(r.Dir(), "*"))
 			got := map[string]string{}
 			for _, f := range files {
 				data, _ := os.ReadFile(f)
@@ -116,6 +117,39 @@ func TestCapture(t *testing.T) {
 				t.Errorf("saved %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestNew(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Now()
+	old, recent := now.Add(-keepRuns-time.Hour).Format(runLayout), now.Add(-time.Hour).Format(runLayout)
+	for _, folder := range []string{old, recent, "notes"} {
+		if err := os.MkdirAll(filepath.Join(dir, folder), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := os.WriteFile(filepath.Join(dir, old+".bin"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	r, err := New(dir, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	entries, _ := os.ReadDir(dir)
+	var got []string
+	for _, entry := range entries {
+		got = append(got, entry.Name())
+	}
+
+	want := []string{filepath.Base(r.Dir()), old + ".bin", recent, "notes"}
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Errorf("after New, %s holds %v, want %v: only runs older than %s deleted, and a folder for this run", dir, got, want, keepRuns)
 	}
 }
 

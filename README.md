@@ -110,7 +110,7 @@ Settings are `SILENCIO_*` variables, read from the environment or a `.env` file.
 - `kill -HUP` reloads them without a restart. An invalid change keeps the old ones.
 - A remote ruleset may only block. Editing response bodies changes what sites show, so, as in uBlock Origin and AdGuard, only local rulesets and those in `SILENCIO_TRUSTED_REMOTE_RULESETS` may; other lists' body edits are skipped and reported.
 - Remote rulesets are saved in `rulesets/remote/`, and how each check went in the database; removing one deletes its saved copy at the next start.
-- To find what a rule should match, set `SILENCIO_CAPTURE_DIR` for a while. The saved bodies hold account data: keep the directory private and delete them afterwards.
+- To find what a rule should match, set `SILENCIO_CAPTURE_DIR` for a while. Each start saves into its own folder, named for when it started, and deletes folders older than a week. The saved bodies hold account data: keep the directory private and delete them when you're done.
 
 ## Security
 
