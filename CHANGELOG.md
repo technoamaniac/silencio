@@ -4,6 +4,12 @@ All notable changes to silencio. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+## [0.8.2] - 2026-12-16
+
+### Security
+
+- **Go 1.27.5 and golang.org/x/net 0.64.0:** fixes CVE-2026-97044, CVE-2026-97047, CVE-2026-97048, CVE-2026-97049 and CVE-2026-97053 in the standard library and x/net that 0.8.1 was built with.
+
 ## [0.8.1] - 2026-12-16
 
 ### Changed
@@ -113,7 +119,8 @@ Initial release.
 - **Counts, not history:** per-hour counts and each device's hostname and last-seen time are kept in SQLite for 30 days; the live feed stays in memory.
 - A container image that runs as an unprivileged user, and a compose file.
 
-[Unreleased]: https://github.com/technoamaniac/silencio/compare/v0.8.1...HEAD
+[Unreleased]: https://github.com/technoamaniac/silencio/compare/v0.8.2...HEAD
+[0.8.2]: https://github.com/technoamaniac/silencio/compare/v0.8.1...v0.8.2
 [0.8.1]: https://github.com/technoamaniac/silencio/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/technoamaniac/silencio/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/technoamaniac/silencio/compare/v0.6.0...v0.7.0
