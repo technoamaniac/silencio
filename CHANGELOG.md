@@ -4,6 +4,8 @@ All notable changes to silencio. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-16
+
 ### Changed
 
 - **Hosts your upstream DNS blocks stay blocked:** when the upstream answers a ruleset host with `0.0.0.0`, `::` or no such name, devices get that answer instead of silencio's address, and a device still holding silencio's address is hung up on before the TLS handshake, instead of getting a 502 and a warning for every request. silencio now looks up an intercepted host before answering for it, so on a cache miss the answer waits one upstream round trip.
@@ -111,7 +113,8 @@ Initial release.
 - **Counts, not history:** per-hour counts and each device's hostname and last-seen time are kept in SQLite for 30 days; the live feed stays in memory.
 - A container image that runs as an unprivileged user, and a compose file.
 
-[Unreleased]: https://github.com/technoamaniac/silencio/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/technoamaniac/silencio/compare/v0.8.1...HEAD
+[0.8.1]: https://github.com/technoamaniac/silencio/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/technoamaniac/silencio/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/technoamaniac/silencio/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/technoamaniac/silencio/compare/v0.5.0...v0.6.0
