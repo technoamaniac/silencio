@@ -4,6 +4,8 @@ All notable changes to silencio. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+## [0.8.3] - 2026-12-16
+
 ### Changed
 
 - **Releases:** published only from commits on main, after every check a commit on main passes, and the container image published is the one those checks started.
@@ -123,7 +125,8 @@ Initial release.
 - **Counts, not history:** per-hour counts and each device's hostname and last-seen time are kept in SQLite for 30 days; the live feed stays in memory.
 - A container image that runs as an unprivileged user, and a compose file.
 
-[Unreleased]: https://github.com/technoamaniac/silencio/compare/v0.8.2...HEAD
+[Unreleased]: https://github.com/technoamaniac/silencio/compare/v0.8.3...HEAD
+[0.8.3]: https://github.com/technoamaniac/silencio/compare/v0.8.2...v0.8.3
 [0.8.2]: https://github.com/technoamaniac/silencio/compare/v0.8.1...v0.8.2
 [0.8.1]: https://github.com/technoamaniac/silencio/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/technoamaniac/silencio/compare/v0.7.0...v0.8.0
