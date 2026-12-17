@@ -4,6 +4,10 @@ All notable changes to silencio. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Changed
+
+- **Releases:** published only from commits on main, after every check a commit on main passes, and the container image published is the one those checks started.
+
 ## [0.8.2] - 2026-12-16
 
 ### Security
