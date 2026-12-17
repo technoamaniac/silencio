@@ -4,6 +4,9 @@ VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 
 # Markdown is formatted with a pinned prettier via npx, and skipped where npx isn't installed.
 PRETTIER = npx --yes prettier@3.3.3
+# Formatting covers the files git would commit, so ignored folders such as data/ are never read.
+GO_FILES = $$(git ls-files --cached --others --exclude-standard '*.go')
+MD_FILES = $$(git ls-files --cached --others --exclude-standard '*.md')
 HAVE_NPX := $(shell command -v npx 2>/dev/null)
 HAVE_NODE := $(shell command -v node 2>/dev/null)
 
@@ -29,18 +32,18 @@ bench:
 lint:
 	go vet ./...
 	go tool staticcheck ./...
-	test -z "$$(gofmt -l .)"
+	test -z "$$(gofmt -l $(GO_FILES))"
 	go mod tidy -diff
 ifdef HAVE_NPX
-	$(PRETTIER) --check '**/*.md'
+	$(PRETTIER) --check $(MD_FILES)
 else
 	@echo "npx not found, skipping markdown check"
 endif
 
 fmt:
-	gofmt -w .
+	gofmt -w $(GO_FILES)
 ifdef HAVE_NPX
-	$(PRETTIER) --write '**/*.md'
+	$(PRETTIER) --write $(MD_FILES)
 else
 	@echo "npx not found, skipping markdown formatting"
 endif
