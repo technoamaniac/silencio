@@ -11,6 +11,7 @@ All notable changes to silencio. The format follows [Keep a Changelog](https://k
 
 ### Fixed
 
+- **Logs:** a request the device cancels, as a video player does when seeking, is no longer logged as `upstream request failed … context canceled`.
 - **Captures:** with `SILENCIO_CAPTURE_DIR` set, responses stream to devices as they arrive instead of after silencio has read them whole, so video no longer stalls; a copy is saved once the response ends, and two identical responses in the same millisecond are both kept, the second as `-2`, instead of one failing to save.
 
 ## [0.8.0] - 2026-12-04

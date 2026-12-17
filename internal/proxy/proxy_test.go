@@ -14,8 +14,10 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"regexp"
+	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/technoamaniac/silencio/internal/activity"
 	"github.com/technoamaniac/silencio/internal/certauthority"
@@ -420,6 +422,57 @@ func TestHostsTheUpstreamBlocksAreHungUpOn(t *testing.T) {
 
 	if _, body, err := get(t, s.client(s.roots, false), "https://api.example.com/hello", nil); err != nil || body != "hello" {
 		t.Errorf("GET for a host the upstream answers = (%q, %v), want hello", body, err)
+	}
+}
+
+// roundTripFunc is an http.RoundTripper made from a function.
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+// lockedBuffer is a bytes.Buffer that a logger and a test may use at once.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	return b.buf.String()
+}
+
+func TestRequestsTheClientCancelsAreNotLogged(t *testing.T) {
+	var logged lockedBuffer
+	s := startProxyWith(t, func(cfg *Config) {
+		cfg.Log = slog.New(slog.NewTextHandler(&logged, nil))
+		cfg.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			<-req.Context().Done()
+
+			return nil, req.Context().Err()
+		})
+	})
+
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+
+	req, _ := http.NewRequestWithContext(ctx, "GET", "https://api.example.com/slow", nil)
+	if resp, err := s.client(s.roots, false).Do(req); err == nil {
+		resp.Body.Close()
+		t.Fatal("GET with a cancelled context succeeded, want it cancelled")
+	}
+
+	<-s.events // Recorded once the proxy has finished with the request.
+	if strings.Contains(logged.String(), "upstream request failed") {
+		t.Errorf("proxy logged %q for a request the client cancelled, want nothing", logged.String())
 	}
 }
 

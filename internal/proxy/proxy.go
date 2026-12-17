@@ -4,6 +4,7 @@ package proxy
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"io"
 	"log/slog"
 	"net"
@@ -136,6 +137,11 @@ func New(cfg *Config) *Proxy {
 			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, req *http.Request, err error) {
+			// A client that gave up on its request, as players do when seeking, hasn't seen anything fail, as Caddy's reverse proxy treats it.
+			if errors.Is(err, context.Canceled) {
+				return
+			}
+
 			cfg.Log.WarnContext(req.Context(), "upstream request failed", "host", req.Host, "path", req.URL.Path, "err", err)
 			w.WriteHeader(http.StatusBadGateway)
 		},
@@ -382,7 +388,10 @@ func (p *Proxy) splice(ctx context.Context, conn net.Conn, host string) {
 	cancel()
 
 	if err != nil {
-		p.cfg.Log.WarnContext(ctx, "could not reach server for pass-through", "host", host, "err", err)
+		// Shutting down cancels a dial on purpose, which is nothing to warn about.
+		if !errors.Is(err, context.Canceled) {
+			p.cfg.Log.WarnContext(ctx, "could not reach server for pass-through", "host", host, "err", err)
+		}
 
 		return
 	}
