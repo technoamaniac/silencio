@@ -5,12 +5,14 @@ import (
 	"compress/gzip"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func response(t *testing.T, url, contentType, encoding string, body []byte) *http.Response {
@@ -39,40 +41,81 @@ func gzipped(t *testing.T, s string) []byte {
 	return buf.Bytes()
 }
 
-func TestCaptureSavesDecodedBodiesAndLeavesTheResponseReadable(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "captures")
-	r, err := New(dir, slog.New(slog.DiscardHandler))
-	if err != nil {
-		t.Fatal(err)
+// watched is a body that notes whether it has been read.
+type watched struct {
+	io.ReadCloser
+	read bool
+}
+
+func (w *watched) Read(p []byte) (int, error) {
+	w.read = true
+
+	return w.ReadCloser.Read(p)
+}
+
+func TestCapture(t *testing.T) {
+	tests := []struct {
+		name        string
+		url         string
+		contentType string
+		encoding    string
+		body        []byte
+		times       int  // How many such responses arrive in the same millisecond.
+		stopEarly   bool // The client hangs up after the first byte.
+		want        map[string]string
+	}{
+		{name: "gzip saved decoded", url: "https://api.example.com/v1/browse?token=secret", contentType: "application/x-protobuf", encoding: "gzip", body: gzipped(t, "hello"), want: map[string]string{"api.example.com-v1_browse.bin": "hello"}},
+		{name: "plain", url: "https://api.example.com/v1/other", contentType: "application/json", body: []byte("plain"), want: map[string]string{"api.example.com-v1_other.bin": "plain"}},
+		{name: "undecodable saved as received", url: "https://api.example.com/v1/zstd", contentType: "application/json", encoding: "zstd", body: []byte("packed"), want: map[string]string{"api.example.com-v1_zstd-zstd.bin": "packed"}},
+		{name: "media skipped", url: "https://api.example.com/v1/other", contentType: "video/mp4", body: []byte("media"), want: map[string]string{}},
+		{name: "same name numbered", url: "https://api.example.com/v1/other", contentType: "application/json", body: []byte("plain"), times: 2, want: map[string]string{"api.example.com-v1_other.bin": "plain", "api.example.com-v1_other-2.bin": "plain"}},
+		{name: "unfinished body skipped", url: "https://api.example.com/v1/other", contentType: "application/json", body: []byte("plain"), stopEarly: true, want: map[string]string{}},
+		{name: "oversized body skipped", url: "https://media.example.com/stream", contentType: "application/vnd.example", body: make([]byte, maxBody+1), want: map[string]string{}},
 	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "captures")
+			r, err := New(dir, slog.New(slog.DiscardHandler))
+			if err != nil {
+				t.Fatal(err)
+			}
 
-	gz := response(t, "https://api.example.com/v1/browse?token=secret", "application/x-protobuf", "gzip", gzipped(t, "hello"))
-	r.Capture(gz)
-	if forwarded, _ := io.ReadAll(gz.Body); !bytes.Equal(forwarded, gzipped(t, "hello")) {
-		t.Errorf("forwarded body changed after capture: %q", forwarded)
-	}
+			r.now = func() time.Time { return time.UnixMilli(1) }
+			for range max(tt.times, 1) {
+				resp := response(t, tt.url, tt.contentType, tt.encoding, tt.body)
+				resp.ContentLength = -1 // As a streamed response, whose size is known only at its end.
+				body := &watched{ReadCloser: resp.Body}
+				resp.Body = body
+				r.Capture(resp)
+				if body.read {
+					t.Fatal("Capture read the body before it was forwarded, want it streamed")
+				}
 
-	r.Capture(response(t, "https://api.example.com/v1/other", "application/json", "", []byte("plain")))
-	r.Capture(response(t, "https://api.example.com/v1/other", "video/mp4", "", []byte("media")))
-	r.Capture(response(t, "https://api.example.com/v1/zstd", "application/json", "zstd", []byte("packed")))
+				forwarded := make([]byte, 1)
+				if !tt.stopEarly {
+					forwarded, _ = io.ReadAll(resp.Body)
+				} else {
+					_, _ = io.ReadFull(resp.Body, forwarded)
+				}
 
-	files, _ := filepath.Glob(filepath.Join(dir, "*"))
-	got := map[string]string{}
-	for _, f := range files {
-		data, _ := os.ReadFile(f)
-		name := filepath.Base(f)
-		got[name[strings.Index(name, "-")+1:]] = string(data)
-	}
+				resp.Body.Close()
+				if !tt.stopEarly && !bytes.Equal(forwarded, tt.body) {
+					t.Errorf("forwarded body changed by capture: %d bytes, want %d", len(forwarded), len(tt.body))
+				}
+			}
 
-	want := map[string]string{"api.example.com-v1_browse.bin": "hello", "api.example.com-v1_other.bin": "plain", "api.example.com-v1_zstd-zstd.bin": "packed"}
-	if len(got) != len(want) {
-		t.Fatalf("saved %v, want %v (media must be skipped)", got, want)
-	}
+			files, _ := filepath.Glob(filepath.Join(dir, "*"))
+			got := map[string]string{}
+			for _, f := range files {
+				data, _ := os.ReadFile(f)
+				name := filepath.Base(f)
+				got[name[strings.Index(name, "-")+1:]] = string(data)
+			}
 
-	for name, body := range want {
-		if got[name] != body {
-			t.Errorf("%s = %q, want %q", name, got[name], body)
-		}
+			if !maps.Equal(got, tt.want) {
+				t.Errorf("saved %v, want %v", got, tt.want)
+			}
+		})
 	}
 }
 
