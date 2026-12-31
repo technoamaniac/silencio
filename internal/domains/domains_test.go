@@ -1,7 +1,9 @@
 package domains
 
 import (
+	"cmp"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -12,7 +14,9 @@ func TestSet(t *testing.T) {
 		t.Errorf("List() = %v, want %v", got, want)
 	}
 
+	longest := strings.Repeat("a.", 121) + "example.com"
 	tests := []struct {
+		name string // When empty, host.
 		host string
 		want bool
 	}{
@@ -20,11 +24,14 @@ func TestSet(t *testing.T) {
 		{host: "api.example.com", want: true},
 		{host: "a.cdn.example.net", want: true},
 		{host: "example.net", want: false},
+		{name: "longest name DNS carries", host: longest, want: true},
+		{name: "longest name with a trailing dot", host: longest + ".", want: true},
+		{name: "longer than DNS carries", host: "a" + longest, want: false},
 	}
 	for _, tt := range tests {
-		t.Run(tt.host, func(t *testing.T) {
+		t.Run(cmp.Or(tt.name, tt.host), func(t *testing.T) {
 			if got := set.IsIntercepted(tt.host); got != tt.want {
-				t.Errorf("Contains(%q) = %v, want %v", tt.host, got, tt.want)
+				t.Errorf("IsIntercepted(%q) = %v, want %v", tt.host, got, tt.want)
 			}
 		})
 	}

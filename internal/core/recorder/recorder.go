@@ -15,9 +15,10 @@ import (
 )
 
 const (
-	retention     = 30 * 24 * time.Hour
-	flushInterval = 10 * time.Second
-	stripes       = 16 // Parts the counts are split into by device, so devices don't wait for each other.
+	retention      = 30 * 24 * time.Hour
+	flushInterval  = 10 * time.Second
+	stripes        = 16   // Parts the counts are split into by device, so devices don't wait for each other.
+	maxKeysPerHour = 1000 // The most hosts, and the most devices, an hour stores, since clients choose them: the first seen, as AdGuard Home stores only 100 of each an hour.
 )
 
 // counts is what has been counted of each kind, for one hour or one device in an hour.
@@ -49,21 +50,27 @@ func (h *hour) add(o *hour) {
 	}
 
 	for ip, device := range o.devices {
-		h.device(ip).add(device)
+		if h.devices[ip] == nil {
+			h.devices[ip] = &counts{}
+		}
+
+		h.devices[ip].add(device)
 	}
 }
 
-// device returns the counts for the device at ip, or nil if ip is not an address.
+// device returns the counts for the device at ip, or nil if ip is not an address or the hour has no room for another device.
 func (h *hour) device(ip netip.Addr) *counts {
 	if !ip.IsValid() {
 		return nil
 	}
 
-	if h.devices[ip] == nil {
-		h.devices[ip] = &counts{}
+	device := h.devices[ip]
+	if device == nil && len(h.devices) < maxKeysPerHour {
+		device = &counts{}
+		h.devices[ip] = device
 	}
 
-	return h.devices[ip]
+	return device
 }
 
 // stripe holds the counts of some of the devices, behind its own lock.
@@ -84,13 +91,20 @@ func (s *stripe) hour(key int64) *hour {
 	return h
 }
 
+// keys are the hosts and devices one hour stores.
+type keys struct {
+	hosts   map[string]struct{}
+	devices map[netip.Addr]struct{}
+}
+
 // Recorder counts events in memory and writes them to the database every few seconds; it is safe for concurrent use.
 type Recorder struct {
 	db  *db.Client
 	log *slog.Logger
 	now func() time.Time
 
-	flushing sync.Mutex // Serialises flushes, so a Flush waits for one already writing.
+	flushing sync.Mutex      // Serialises flushes, so a Flush waits for one already writing.
+	kept     map[int64]*keys // The hosts and devices each recent hour stores, guarded by flushing.
 
 	seed    maphash.Seed
 	stripes [stripes]stripe // A device's events always go to the same stripe, chosen by its address.
@@ -98,7 +112,7 @@ type Recorder struct {
 
 // New returns a Recorder writing to dbClient.
 func New(dbClient *db.Client, log *slog.Logger) *Recorder {
-	r := &Recorder{db: dbClient, log: log, now: time.Now, seed: maphash.MakeSeed()}
+	r := &Recorder{db: dbClient, log: log, now: time.Now, kept: map[int64]*keys{}, seed: maphash.MakeSeed()}
 	for i := range r.stripes {
 		r.stripes[i].pending = map[int64]*hour{}
 	}
@@ -129,7 +143,10 @@ func (r *Recorder) Record(event activity.Event) {
 			h.aborted++
 		}
 
-		h.hosts[event.Host]++
+		if hasRoom(h.hosts, event.Host) {
+			h.hosts[event.Host]++
+		}
+
 		if device := h.device(event.Client.IP); device != nil {
 			device.blocked++
 		}
@@ -218,10 +235,23 @@ func (r *Recorder) prune(ctx context.Context) error {
 	return r.db.Metrics.Delete(ctx, &db.DeleteMetricsInput{Before: r.now().Add(-retention).Unix() / 3600})
 }
 
-// write adds pending to the database.
+// write adds pending to the database, first dropping from it the hosts and devices their hour has no room for.
 func (r *Recorder) write(ctx context.Context, pending map[int64]*hour) error {
+	thisHour := r.now().Unix() / 3600
+	for key := range r.kept {
+		if key < thisHour-1 {
+			delete(r.kept, key)
+		}
+	}
+
 	var metrics []*models.Metric
 	for key, h := range pending {
+		kept := r.kept[key]
+		if kept == nil {
+			kept = &keys{hosts: map[string]struct{}{}, devices: map[netip.Addr]struct{}{}}
+			r.kept[key] = kept
+		}
+
 		for name, value := range map[string]int64{
 			models.MetricBlocked: h.blocked, models.MetricAborted: h.aborted, models.MetricRewritten: h.rewritten,
 			models.MetricAllowed: h.allowed, models.MetricRemoved: h.removed, models.MetricDNSQueries: h.dnsQueries,
@@ -232,10 +262,22 @@ func (r *Recorder) write(ctx context.Context, pending map[int64]*hour) error {
 		}
 
 		for host, value := range h.hosts {
+			if !keep(kept.hosts, host) {
+				delete(h.hosts, host)
+
+				continue
+			}
+
 			metrics = append(metrics, &models.Metric{Hour: key, Name: models.MetricHostBlocked, Key: host, Value: value})
 		}
 
 		for ip, device := range h.devices {
+			if !keep(kept.devices, ip) {
+				delete(h.devices, ip)
+
+				continue
+			}
+
 			for name, value := range map[string]int64{models.MetricDeviceBlocked: device.blocked, models.MetricDeviceRewritten: device.rewritten} {
 				if value != 0 {
 					metrics = append(metrics, &models.Metric{Hour: key, Name: name, Key: ip.String(), Value: value})
@@ -251,4 +293,26 @@ func (r *Recorder) write(ctx context.Context, pending map[int64]*hour) error {
 	}
 
 	return r.db.Metrics.Update(ctx, metrics)
+}
+
+// hasRoom reports whether counts has room for another key or already has key, looking it up only when full.
+func hasRoom[K comparable, V any](counts map[K]V, key K) bool {
+	if len(counts) < maxKeysPerHour {
+		return true
+	}
+
+	_, found := counts[key]
+
+	return found
+}
+
+// keep reports whether kept has key, adding it if there is room for another.
+func keep[K comparable](kept map[K]struct{}, key K) bool {
+	if !hasRoom(kept, key) {
+		return false
+	}
+
+	kept[key] = struct{}{}
+
+	return true
 }

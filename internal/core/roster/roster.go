@@ -1,4 +1,4 @@
-// Package roster keeps the devices silencio has seen: their hostnames, looked up when first seen and again every hour, and when each was last seen, forgetting those unseen for 30 days.
+// Package roster keeps the devices silencio has seen: their hostnames, looked up when first seen and again every hour, and when each was last seen, forgetting those unseen for 30 days or, when full, the least recently seen half.
 package roster
 
 import (
@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -22,6 +23,7 @@ const (
 	refreshInterval = time.Hour // How often every hostname is looked up again and old devices are forgotten.
 	retention       = 30 * 24 * time.Hour
 	flushInterval   = 10 * time.Second
+	maxDevices      = 10000 // How many devices are kept before new ones wait for a refresh to forget the least recently seen half, so a flood of forged source addresses can't use up memory and disk.
 )
 
 // Roster is the set of devices seen, saved as they change; it is safe for concurrent use.
@@ -33,6 +35,7 @@ type Roster struct {
 
 	// devices maps every device known, saved or not, to its *device: added once, then read for every event, as sync.Map suits.
 	devices sync.Map
+	count   atomic.Int64            // How many entries devices holds.
 	mu      sync.Mutex              // Guards dirty.
 	dirty   map[netip.Addr]struct{} // Devices changed since they were saved.
 	lookups chan netip.Addr         // New devices waiting for a hostname.
@@ -71,7 +74,12 @@ func (r *Roster) Record(event activity.Event) {
 
 	value, known := r.devices.Load(ip)
 	if !known {
+		if r.count.Load() >= maxDevices {
+			return
+		}
+
 		if value, known = r.devices.LoadOrStore(ip, &device{}); !known {
+			r.count.Add(1)
 			select {
 			case r.lookups <- ip:
 			default: // Too many at once; the refresh looks it up within the hour.
@@ -146,6 +154,8 @@ func (r *Roster) load(ctx context.Context) {
 
 		if value, known := r.devices.LoadOrStore(model.IP, loaded); known {
 			value.(*device).hostname.CompareAndSwap(nil, &model.Hostname)
+		} else {
+			r.count.Add(1)
 		}
 	}
 }
@@ -162,7 +172,7 @@ func (r *Roster) resolve(ctx context.Context, ip netip.Addr) {
 	}
 }
 
-// refresh forgets the devices unseen for the retention period or deleted by the admin, and looks the hostname of the rest up again.
+// refresh forgets the devices unseen for the retention period, or all but the most recently seen half when full, or deleted by the admin, and looks the hostname of the rest up again.
 func (r *Roster) refresh(ctx context.Context) {
 	saved, err := r.db.Devices.GetDevices(ctx, &db.GetDevicesInput{})
 	if err != nil {
@@ -172,6 +182,13 @@ func (r *Roster) refresh(ctx context.Context) {
 	}
 
 	cutoff := r.now().Add(-retention)
+	if r.count.Load() >= maxDevices && len(saved) > maxDevices/2 {
+		slices.SortFunc(saved, func(a, b *models.Device) int { return seenAt(b).Compare(seenAt(a)) })
+		if half := seenAt(saved[maxDevices/2]); half.After(cutoff) {
+			cutoff = half
+		}
+	}
+
 	kept := make(map[netip.Addr]struct{}, len(saved))
 	for _, device := range saved {
 		if device.LastSeen != nil && device.LastSeen.After(cutoff) {
@@ -192,8 +209,8 @@ func (r *Roster) refresh(ctx context.Context) {
 		ip := key.(netip.Addr)
 		if _, ok := kept[ip]; ok {
 			ips = append(ips, ip)
-		} else if _, unsaved := r.dirty[ip]; !unsaved {
-			r.devices.CompareAndDelete(ip, value)
+		} else if _, unsaved := r.dirty[ip]; !unsaved && r.devices.CompareAndDelete(ip, value) {
+			r.count.Add(-1)
 		}
 
 		return true
@@ -262,6 +279,15 @@ func (d *device) model(ip netip.Addr) *models.Device {
 	}
 
 	return m
+}
+
+// seenAt returns when device was last seen, or the zero time if never.
+func seenAt(device *models.Device) time.Time {
+	if device.LastSeen == nil {
+		return time.Time{}
+	}
+
+	return *device.LastSeen
 }
 
 // reverseLookup resolves a hostname from the network's own reverse DNS.

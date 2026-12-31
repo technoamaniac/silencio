@@ -4,6 +4,10 @@ All notable changes to silencio. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Security
+
+- **Storage a device can't fill:** a device on the network could make silencio store without limit: every new host name it sent for a blocked site, over a single connection, became a row in `silencio.db`, names of up to 1 MB were kept whole there and in the live feed, and every source address a DNS query claimed became a saved device. Now host names longer than DNS allows (253 bytes) are never intercepted, the live feed keeps at most 1 KB of each host, method, path, user agent and content type, each hour stores at most 1,000 blocked hosts and 1,000 devices, the first seen, while totals still count everything, and silencio keeps at most 10,000 devices, forgetting the least recently seen half at the hourly refresh when full.
+
 ## [0.8.3] - 2026-12-16
 
 ### Changed

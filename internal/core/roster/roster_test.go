@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/netip"
 	"path/filepath"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -123,26 +124,63 @@ func TestRefreshLooksEveryHostnameUpAgain(t *testing.T) {
 	}
 }
 
-func TestRefreshForgetsDevicesUnseenForThirtyDays(t *testing.T) {
-	var name atomic.Value
-	var lookups atomic.Int32
-	name.Store("")
-	r := newRoster(t, &name, &lookups)
-
+func TestRefreshForgetsOldDevices(t *testing.T) {
 	now := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
-	r.now = func() time.Time { return now }
 	old, recent := now.Add(-retention-time.Hour), now.Add(-time.Hour)
-	tablet := netip.MustParseAddr("10.0.0.24")
-	if _, err := r.db.Devices.Update(t.Context(), []*models.Device{{IP: phone, LastSeen: &old}, {IP: tablet, LastSeen: &recent}}); err != nil {
-		t.Fatal(err)
+	tablet, stranger := netip.MustParseAddr("10.0.0.24"), netip.MustParseAddr("10.0.0.99")
+	full := make([]*models.Device, maxDevices)
+	for i := range full {
+		seen := recent.Add(-time.Duration(i) * time.Second)
+		full[i] = &models.Device{IP: netip.AddrFrom4([4]byte{10, 1, byte(i >> 8), byte(i)}), LastSeen: &seen}
 	}
 
-	r.load(t.Context())
-	r.refresh(t.Context())
+	tests := []struct {
+		name  string
+		saved []*models.Device
+		full  bool             // Whether a new device must wait for the refresh.
+		want  []*models.Device // The saved devices kept.
+	}{
+		{name: "unseen for thirty days", saved: []*models.Device{{IP: phone, LastSeen: &old}, {IP: tablet, LastSeen: &recent}}, want: []*models.Device{{IP: tablet}}},
+		{name: "full, so the most recently seen half stays", saved: full, full: true, want: full[:maxDevices/2]},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var name atomic.Value
+			var lookups atomic.Int32
+			name.Store("")
+			r := newRoster(t, &name, &lookups)
+			r.now = func() time.Time { return now }
+			if _, err := r.db.Devices.Update(t.Context(), tt.saved); err != nil {
+				t.Fatal(err)
+			}
 
-	got, err := r.db.Devices.GetDevices(t.Context(), &db.GetDevicesInput{})
-	if err != nil || len(got) != 1 || got[0].IP != tablet {
-		t.Errorf("devices after a refresh = %+v, %v, want only the one seen recently", got, err)
+			r.load(t.Context())
+			r.Record(seenFrom(stranger, now))
+			if _, known := r.devices.Load(stranger); known == tt.full {
+				t.Errorf("new device kept before the refresh = %v, want %v", known, !tt.full)
+			}
+
+			r.refresh(t.Context())
+			got, err := r.db.Devices.GetDevices(t.Context(), &db.GetDevicesInput{})
+			byIP := func(a, b *models.Device) int { return a.IP.Compare(b.IP) }
+			slices.SortFunc(got, byIP)
+			want := slices.SortedFunc(slices.Values(tt.want), byIP)
+			if err != nil || !slices.EqualFunc(got, want, func(a, b *models.Device) bool { return a.IP == b.IP }) {
+				t.Errorf("devices after a refresh = %d (%v), want the %d seen most recently", len(got), err, len(want))
+			}
+
+			r.Record(seenFrom(stranger, now))
+			held := 0
+			r.devices.Range(func(any, any) bool {
+				held++
+
+				return true
+			})
+
+			if _, known := r.devices.Load(stranger); !known || r.count.Load() != int64(held) {
+				t.Errorf("after the refresh, new device kept = %v and count = %d, want it kept and count %d", known, r.count.Load(), held)
+			}
+		})
 	}
 }
 

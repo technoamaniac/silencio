@@ -4,8 +4,10 @@ import (
 	"context"
 	"net/netip"
 	"slices"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 type fakeNamer struct{}
@@ -21,13 +23,18 @@ func TestRecordNumbersNamesAndForwards(t *testing.T) {
 	log := New(fakeNamer{}, sink)
 	log.Record(Event{Kind: KindHTTP, Host: "example.com", Action: HTTPBlocked})
 	log.Record(Event{Kind: KindDNS, Host: "example.net", Action: DNSForwarded})
+	log.Record(Event{Kind: KindHTTP, Host: "example.com", Action: HTTPAllowed, Path: "/" + strings.Repeat("é", maxText), UserAgent: strings.Repeat("a", 1<<20)})
 
-	if len(sink.events) != 2 || sink.events[0].ID != 1 || sink.events[1].ID != 2 {
-		t.Fatalf("sink got %+v, want ids 1 and 2", sink.events)
+	if len(sink.events) != 3 || sink.events[0].ID != 1 || sink.events[1].ID != 2 || sink.events[2].ID != 3 {
+		t.Fatalf("sink got %d events, want ids 1, 2 and 3", len(sink.events))
 	}
 
 	if sink.events[0].Client.Name != "Phone" || sink.events[0].Time.IsZero() {
 		t.Errorf("event = %+v, want a name and a time", sink.events[0])
+	}
+
+	if long := sink.events[2]; len(long.Path) != maxText-1 || !utf8.ValidString(long.Path) || len(long.UserAgent) != maxText || long.Host != "example.com" {
+		t.Errorf("event with a long path and user agent kept %d and %d bytes (valid UTF-8: %v), want %d and %d, cut between characters", len(long.Path), len(long.UserAgent), utf8.ValidString(long.Path), maxText-1, maxText)
 	}
 }
 

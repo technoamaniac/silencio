@@ -8,6 +8,9 @@ import (
 	"golang.org/x/net/publicsuffix"
 )
 
+// maxNameLength is the longest name DNS can carry, written without its trailing dot (RFC 1035 §2.3.4), so no longer one is ever intercepted.
+const maxNameLength = 253
+
 // Registrable returns the domain under which host's owner registered it, such as example.co.uk for www.example.co.uk, and false when host is itself a public suffix such as co.uk.
 func Registrable(host string) (string, bool) {
 	domain, err := publicsuffix.EffectiveTLDPlusOne(strings.TrimSuffix(strings.ToLower(host), "."))
@@ -47,7 +50,12 @@ func (s *Set) IsIntercepted(name string) bool {
 		return false
 	}
 
-	name = strings.TrimSuffix(strings.ToLower(name), ".")
+	name = strings.TrimSuffix(name, ".")
+	if len(name) > maxNameLength {
+		return false
+	}
+
+	name = strings.ToLower(name)
 	_, found := s.index[name]
 
 	return found || isCoveredByParent(s.index, name)

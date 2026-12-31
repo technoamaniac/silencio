@@ -5,13 +5,18 @@ import (
 	"context"
 	"net/netip"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 )
 
 // backlogSize is how many events a subscriber can replay or fall behind by, as many as the live page keeps.
 const backlogSize = 2000
+
+// maxText is the most bytes of an event's host, method, path, user agent or content type kept, as others choose them and every kept event holds them.
+const maxText = 1024
 
 // Event kinds.
 const (
@@ -119,6 +124,8 @@ func (l *Log) Record(event Event) {
 	}
 
 	event.Time = event.Time.UTC()
+	event.Host, event.Method, event.Path = cut(event.Host), cut(event.Method), cut(event.Path)
+	event.UserAgent, event.ContentType = cut(event.UserAgent), cut(event.ContentType)
 	if l.namer != nil {
 		event.Client.Name = l.namer.Name(event.Client.IP)
 	}
@@ -188,4 +195,18 @@ func (s *Subscription) wake() {
 	case s.ready <- struct{}{}:
 	default:
 	}
+}
+
+// cut returns a copy of text's first maxText bytes, ending before a split character, or text itself if it is no longer, so a kept event never pins a long string.
+func cut(text string) string {
+	if len(text) <= maxText {
+		return text
+	}
+
+	end := maxText
+	for end > 0 && !utf8.RuneStart(text[end]) {
+		end--
+	}
+
+	return strings.Clone(text[:end])
 }

@@ -2,6 +2,8 @@ package recorder
 
 import (
 	"context"
+	"fmt"
+	"hash/maphash"
 	"log/slog"
 	"net/netip"
 	"path/filepath"
@@ -59,6 +61,7 @@ func saved(t *testing.T, conn *db.Client, hour int64, name, key string) int64 {
 func TestRecordAndFlush(t *testing.T) {
 	conn := openDB(t, filepath.Join(t.TempDir(), "silencio.db"))
 	r := newRecorder(t, conn)
+	r.now = func() time.Time { return now }
 	r.Record(http(now, activity.HTTPBlocked, "ads.example.com", "10.0.0.2", 0))
 	r.Record(http(now, activity.HTTPBlocked, "ads.example.com", "10.0.0.2", 0))
 	r.Record(http(now, activity.HTTPAborted, "example.com", "10.0.0.3", 0))
@@ -69,18 +72,40 @@ func TestRecordAndFlush(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// Then more new hosts, and more new devices, than the hour has room for, while those it stores keep counting.
+	flood := maxKeysPerHour + 1
+	for i := range flood {
+		r.Record(http(now, activity.HTTPBlocked, fmt.Sprintf("n%d.example.net", i), "10.0.0.2", 0))
+		r.Record(http(now, activity.HTTPBlocked, "ads.example.com", netip.AddrFrom4([4]byte{10, 1, byte(i >> 8), byte(i)}).String(), 0))
+	}
+
 	hour := now.Unix() / 3600
+	if got := len(r.stripes[maphash.Comparable(r.seed, netip.MustParseAddr("10.0.0.2"))%stripes].pending[hour].hosts); got != maxKeysPerHour {
+		t.Errorf("hosts held for one device's hour = %d, want %d", got, maxKeysPerHour)
+	}
+
+	if err := r.Flush(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, name := range []string{models.MetricHostBlocked, models.MetricDeviceBlocked} {
+		rows, err := conn.Metrics.GetMetrics(t.Context(), &db.GetMetricsInput{First: hour, Last: hour, Names: []string{name}})
+		if err != nil || len(rows) != maxKeysPerHour {
+			t.Errorf("saved %s rows for the hour = %d (%v), want %d", name, len(rows), err, maxKeysPerHour)
+		}
+	}
+
 	tests := []struct {
 		name, key string
 		want      int64
 	}{
-		{models.MetricBlocked, "", 2},
+		{models.MetricBlocked, "", int64(2 + 2*flood)},
 		{models.MetricAborted, "", 1},
 		{models.MetricRewritten, "", 1},
 		{models.MetricRemoved, "", 3},
 		{models.MetricDNSQueries, "", 1},
-		{models.MetricHostBlocked, "ads.example.com", 2},
-		{models.MetricDeviceBlocked, "10.0.0.2", 2},
+		{models.MetricHostBlocked, "ads.example.com", int64(2 + flood)},
+		{models.MetricDeviceBlocked, "10.0.0.2", int64(2 + flood)},
 		{models.MetricDeviceRewritten, "10.0.0.2", 1},
 		{models.MetricDeviceBlocked, "10.0.0.3", 1},
 	}
@@ -95,6 +120,17 @@ func TestRecordAndFlush(t *testing.T) {
 
 	if got := saved(t, conn, hour-26, models.MetricAllowed, ""); got != 1 {
 		t.Errorf("saved allowed 26 hours earlier = %d, want 1", got)
+	}
+
+	later := now.Add(2 * time.Hour)
+	r.now = func() time.Time { return later }
+	r.Record(http(later, activity.HTTPBlocked, "ads.example.com", "10.0.0.2", 0))
+	if err := r.Flush(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, found := r.kept[later.Unix()/3600]; !found || len(r.kept) != 1 {
+		t.Errorf("hours whose hosts and devices are remembered two hours later = %d, want only the current one", len(r.kept))
 	}
 }
 
