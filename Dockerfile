@@ -1,6 +1,6 @@
 # Base images are pinned by digest; Dependabot proposes new ones.
 # The build stage runs on the builder's own platform and cross-compiles, so a multi-platform build needs no emulation.
-FROM --platform=$BUILDPLATFORM golang:1.27@sha256:69a66737734b5ce5a8fd0d5f4a6f2cfa052d4c5771d9617947b0603680551deb AS build
+FROM --platform=$BUILDPLATFORM golang:1.27@sha256:3e9fdd830830e9c6005d172aefd8a14aa1fd193c9975c6cb244b7810173f6d1a AS build
 # setcap gives the binary the one capability it needs, binding ports below 1024, so it can run as an unprivileged user.
 RUN apt-get update && apt-get install -y --no-install-recommends libcap2-bin && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
