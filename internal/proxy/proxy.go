@@ -67,10 +67,11 @@ type Limiter interface {
 	Allow(client netip.Addr) bool
 }
 
-// Config holds what a Proxy needs; Recorder, Capturer, Resolver, CheckHost, CheckAnswer, AllowedClients and Proxies may be empty, and Transport defaults to HTTPS through Dialer.
+// Config holds what a Proxy needs; Recorder, Capturer, Resolver, CheckHost, CheckAnswer, IsCheckOrigin, AllowedClients and Proxies may be empty, and Transport defaults to HTTPS through Dialer.
 type Config struct {
-	CheckHost      string // A host the proxy always intercepts and answers itself, so the setup page can test whether a device trusts the root.
-	CheckAnswer    string // What CheckHost answers with, so the page can tell this silencio from another one the device uses.
+	CheckHost      string                   // A host the proxy always intercepts and answers itself, so the setup page can test whether a device trusts the root.
+	CheckAnswer    string                   // What CheckHost answers with, so the page can tell this silencio from another one the device uses.
+	IsCheckOrigin  func(origin string) bool // Whether a page from origin may read CheckAnswer, which identifies this silencio, so other sites can't; nil lets none.
 	Engine         Engine
 	Certificates   CertificateAuthority
 	Domains        Domains
@@ -288,7 +289,11 @@ func (p *Proxy) handleConn(ctx context.Context, conn net.Conn, intercepted *conn
 // serveHTTP answers blocked requests itself and forwards the rest upstream.
 func (p *Proxy) serveHTTP(w http.ResponseWriter, req *http.Request) {
 	if p.cfg.CheckHost != "" && strings.EqualFold(hostWithoutPort(req.Host), p.cfg.CheckHost) {
-		w.Header().Set("Access-Control-Allow-Origin", "*")
+		if origin := req.Header.Get("Origin"); p.cfg.IsCheckOrigin != nil && p.cfg.IsCheckOrigin(origin) {
+			w.Header().Set("Access-Control-Allow-Origin", origin)
+		}
+
+		w.Header().Set("Vary", "Origin")
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		_, _ = io.WriteString(w, p.cfg.CheckAnswer)

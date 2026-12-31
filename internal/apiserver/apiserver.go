@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/netip"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -142,11 +143,35 @@ func New(ctx context.Context, cfg *config.Config, log *slog.Logger, version stri
 		"version", version, "env_file", cfg.EnvFile, "https", sock.proxy.Addr(), "dns", sock.dnsUDP[0].LocalAddr(), "dns_sockets", len(sock.dnsUDP), "web", sock.web.Addr(), "answer", cfg.IPv4, "upstream", cfg.UpstreamDNS,
 		"rulesets", len(lib.Rulesets()), "remote", len(cfg.RemoteRulesets)+len(cfg.TrustedRemoteRulesets), "hosts", len(zones))
 
+	web := webui.New(&webui.Config{
+		Root:           ca.Root(),
+		CheckHost:      checkHost,
+		Names:          cfg.WebHosts,
+		Addrs:          []netip.Addr{cfg.IPv4, cfg.IPv6},
+		Proxies:        cfg.WebProxies,
+		AllowedClients: cfg.AllowedClients,
+		API: api.New(&api.Config{
+			Version:       version,
+			StartedAt:     startedAt,
+			IP:            cfg.IPv4,
+			Root:          ca.Root(),
+			CheckHost:     checkHost,
+			Proxies:       cfg.WebProxies,
+			Passwords:     passwords,
+			UserSessions:  userSessions,
+			Authenticator: authenticator,
+			Limiter:       perClient(cfg.APIRate),
+			Services:      catalog,
+			Log:           log,
+		}),
+		Log: log,
+	})
 	serve := []func(ctx context.Context) error{
 		func(ctx context.Context) error {
 			return proxy.New(&proxy.Config{
 				CheckHost:      checkHost,
 				CheckAnswer:    certauthority.Fingerprint(ca.Root()),
+				IsCheckOrigin:  web.IsOrigin,
 				Engine:         lib,
 				Certificates:   ca,
 				Domains:        lib,
@@ -164,28 +189,7 @@ func New(ctx context.Context, cfg *config.Config, log *slog.Logger, version stri
 			return dnsserver.New(&dnsserver.Config{Domains: withHost{lib, checkHost}, IPv4: cfg.IPv4, IPv6: cfg.IPv6, Upstream: cfg.UpstreamDNS, Recorder: feed, Resolver: dialer, AllowedClients: cfg.AllowedClients, Limiter: perClient(cfg.DNSRate), Log: log}).Serve(ctx, sock.dnsUDP, sock.dnsTCP)
 		},
 		func(ctx context.Context) error {
-			return webui.New(&webui.Config{
-				Root:           ca.Root(),
-				CheckHost:      checkHost,
-				Names:          cfg.WebHosts,
-				Proxies:        cfg.WebProxies,
-				AllowedClients: cfg.AllowedClients,
-				API: api.New(&api.Config{
-					Version:       version,
-					StartedAt:     startedAt,
-					IP:            cfg.IPv4,
-					Root:          ca.Root(),
-					CheckHost:     checkHost,
-					Proxies:       cfg.WebProxies,
-					Passwords:     passwords,
-					UserSessions:  userSessions,
-					Authenticator: authenticator,
-					Limiter:       perClient(cfg.APIRate),
-					Services:      catalog,
-					Log:           log,
-				}),
-				Log: log,
-			}).Serve(ctx, sock.web)
+			return web.Serve(ctx, sock.web)
 		},
 		func(ctx context.Context) error {
 			hangups := make(chan os.Signal, 1)

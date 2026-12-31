@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -26,9 +27,10 @@ type Config struct {
 	Root           *x509.Certificate
 	CheckHost      string // A name only silencio's DNS answers and whose HTTPS the proxy answers, so the page can test DNS and trust together.
 	API            http.Handler
-	Names          []string    // When set, the only host names the web UI answers to; otherwise it answers to IP addresses and localhost.
-	Proxies        iprange.Set // Reverse proxies whose X-Forwarded-For is believed when telling devices apart.
-	AllowedClients iprange.Set // The only client addresses served, read through trusted Proxies; empty serves everyone.
+	Names          []string     // When set, the only host names the web UI answers to; otherwise it answers to IP addresses and localhost.
+	Addrs          []netip.Addr // Silencio's own addresses, whose pages, beside local ones, may read what CheckHost answers when Names is empty.
+	Proxies        iprange.Set  // Reverse proxies whose X-Forwarded-For is believed when telling devices apart.
+	AllowedClients iprange.Set  // The only client addresses served, read through trusted Proxies; empty serves everyone.
 	Log            *slog.Logger
 }
 
@@ -104,7 +106,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	}
 
 	if len(s.cfg.Names) > 0 {
-		allowed = slices.ContainsFunc(s.cfg.Names, func(name string) bool { return strings.EqualFold(name, host) })
+		allowed = s.isName(host)
 	}
 
 	if !allowed {
@@ -118,6 +120,30 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	header.Set("X-Content-Type-Options", "nosniff")
 	header.Set("Referrer-Policy", "no-referrer")
 	s.protected.ServeHTTP(w, req)
+}
+
+// IsOrigin reports whether origin is one of this web UI's pages: at a configured name or, when none is, at localhost, a local address or one of Addrs.
+func (s *Server) IsOrigin(origin string) bool {
+	page, err := url.Parse(origin)
+	if err != nil || page.Scheme != "https" {
+		return false
+	}
+
+	if len(s.cfg.Names) > 0 {
+		return s.isName(page.Hostname())
+	}
+
+	addr, err := netip.ParseAddr(page.Hostname())
+	if err != nil {
+		return page.Hostname() == "localhost"
+	}
+
+	return iprange.Local().HasAddr(addr) || slices.Contains(s.cfg.Addrs, addr.Unmap())
+}
+
+// isName reports whether host is one of the configured names, in any case.
+func (s *Server) isName(host string) bool {
+	return slices.ContainsFunc(s.cfg.Names, func(name string) bool { return strings.EqualFold(name, host) })
 }
 
 // serveRoot sends the root certificate in DER form, which every platform's installer accepts.

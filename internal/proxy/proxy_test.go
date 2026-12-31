@@ -107,6 +107,9 @@ func startProxyWith(t testing.TB, configure func(*Config)) *testSetup {
 	cfg := &Config{
 		CheckHost:   "check.silencio.internal",
 		CheckAnswer: "this-silencio",
+		IsCheckOrigin: func(origin string) bool {
+			return origin == "https://192.0.2.10:8443"
+		},
 		Engine: engine.New([]rule.Rule{
 			newRule(`/abort$`, rule.Abort, nil),
 			newRule(`/empty$`, rule.Block, nil),
@@ -231,9 +234,22 @@ func TestInterceptedRequests(t *testing.T) {
 				t.Errorf("upstream Accept-Encoding for a client with gzip = %q, want gzip alone, the only encoding the engine decodes", got)
 			}
 
-			resp, body, err = get(t, client, "https://check.silencio.internal/", nil)
-			if err != nil || resp.StatusCode != http.StatusOK || body != "this-silencio" || resp.Header.Get("Access-Control-Allow-Origin") != "*" || resp.Header.Get("Cache-Control") != "no-store" {
-				t.Errorf("trust check = (%v, %q, %v), want 200 with CheckAnswer, answered by silencio with CORS allowed", resp, body, err)
+			for origin, wantAllowed := range map[string]string{"https://192.0.2.10:8443": "https://192.0.2.10:8443", "https://evil.example": "", "": ""} {
+				header := http.Header{}
+				if origin != "" {
+					header.Set("Origin", origin)
+				}
+
+				resp, body, err = get(t, client, "https://check.silencio.internal/", header)
+				if err != nil || resp.StatusCode != http.StatusOK || body != "this-silencio" || resp.Header.Get("Cache-Control") != "no-store" || resp.Header.Get("Vary") != "Origin" {
+					t.Errorf("trust check from %q = (%v, %q, %v), want 200 with CheckAnswer, varying by Origin and not stored", origin, resp, body, err)
+
+					continue
+				}
+
+				if got := resp.Header.Get("Access-Control-Allow-Origin"); got != wantAllowed {
+					t.Errorf("trust check from %q: Access-Control-Allow-Origin = %q, want %q, so only silencio's own pages read it", origin, got, wantAllowed)
+				}
 			}
 		})
 	}

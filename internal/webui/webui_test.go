@@ -131,6 +131,38 @@ func TestNamedServerRespondsOnlyToItsNames(t *testing.T) {
 	}
 }
 
+func TestIsOrigin(t *testing.T) {
+	root := newFixture(t).root
+	byAddr := New(&Config{Root: root, Addrs: []netip.Addr{netip.MustParseAddr("203.0.113.7")}, Log: slog.New(slog.DiscardHandler)})
+	named := New(&Config{Root: root, Names: []string{"Silencio.Example.com"}, Log: slog.New(slog.DiscardHandler)})
+	tests := []struct {
+		name   string
+		server *Server
+		origin string
+		want   bool
+	}{
+		{name: "local address", server: byAddr, origin: "https://192.168.1.2:8443", want: true},
+		{name: "local IPv6 address", server: byAddr, origin: "https://[fd00::2]:8443", want: true},
+		{name: "localhost", server: byAddr, origin: "https://localhost:8443", want: true},
+		{name: "own public address", server: byAddr, origin: "https://203.0.113.7:8443", want: true},
+		{name: "another public address", server: byAddr, origin: "https://198.51.100.9", want: false},
+		{name: "a website", server: byAddr, origin: "https://www.example.net", want: false},
+		{name: "plain HTTP", server: byAddr, origin: "http://192.168.1.2:8443", want: false},
+		{name: "opaque origin", server: byAddr, origin: "null", want: false},
+		{name: "no origin", server: byAddr, origin: "", want: false},
+		{name: "configured name", server: named, origin: "https://SILENCIO.example.com", want: true},
+		{name: "local address when names are configured", server: named, origin: "https://192.168.1.2:8443", want: false},
+		{name: "other name", server: named, origin: "https://silencio.example.com.example.net", want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.server.IsOrigin(tt.origin); got != tt.want {
+				t.Errorf("IsOrigin(%q) = %v, want %v", tt.origin, got, tt.want)
+			}
+		})
+	}
+}
+
 func TestClientsOutsideTheAllowedRangesAreForbidden(t *testing.T) {
 	f := newFixture(t)
 	f.cfg.AllowedClients = iprange.Set{netip.MustParsePrefix("10.0.0.0/8")}
