@@ -4,6 +4,8 @@ All notable changes to silencio. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-30
+
 ### Added
 
 - **About:** the web UI's sidebar, and its top bar on phones, open an About dialog, which now holds the version and address the sidebar showed, with the version linked to its GitHub release (or, for a build from source, its commit), links to the source, the ruleset guide and issues, and the copyright, up to the current year, and license.
@@ -143,7 +145,8 @@ Initial release.
 - **Counts, not history:** per-hour counts and each device's hostname and last-seen time are kept in SQLite for 30 days; the live feed stays in memory.
 - A container image that runs as an unprivileged user, and a compose file.
 
-[Unreleased]: https://github.com/technoamaniac/silencio/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/technoamaniac/silencio/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/technoamaniac/silencio/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/technoamaniac/silencio/compare/v0.8.3...v0.9.0
 [0.8.3]: https://github.com/technoamaniac/silencio/compare/v0.8.2...v0.8.3
 [0.8.2]: https://github.com/technoamaniac/silencio/compare/v0.8.1...v0.8.2
