@@ -137,8 +137,10 @@ func TestAAAAWithIPv6(t *testing.T) {
 type upstream struct {
 	addr    netip.AddrPort
 	queries atomic.Int64
-	lost    atomic.Int64 // How many of the next queries go unanswered, as if the packets were lost.
-	delay   atomic.Int64 // How long each answer takes, in nanoseconds.
+	lost    atomic.Int64  // How many of the next queries go unanswered, as if the packets were lost.
+	delay   atomic.Int64  // How long each answer takes, in nanoseconds.
+	lastID  atomic.Uint32 // The ID of the last query counted.
+	forged  atomic.Bool   // Whether answers name another question, as a forged reply that guessed the ID and port may.
 }
 
 // startUpstream runs an upstream on local UDP and TCP ports that answers every A query with count addresses, each with a TTL of 60.
@@ -156,6 +158,7 @@ func startUpstream(t testing.TB, count int) *upstream {
 		}
 
 		u.queries.Add(1)
+		u.lastID.Store(uint32(query.Id))
 		if u.lost.Add(-1) >= 0 {
 			return
 		}
@@ -163,6 +166,10 @@ func startUpstream(t testing.TB, count int) *upstream {
 		time.Sleep(time.Duration(u.delay.Load()))
 
 		reply := new(dns.Msg).SetReply(query)
+		if u.forged.Load() {
+			reply.Question[0].Name = "forged.example.net."
+		}
+
 		for i := range count {
 			header := dns.RR_Header{Name: query.Question[0].Name, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 60}
 			reply.Answer = append(reply.Answer, &dns.A{Hdr: header, A: net.IPv4(192, 0, 2, byte(i+1))})
@@ -187,6 +194,7 @@ func TestForwards(t *testing.T) {
 		answers     int     // Addresses each upstream answers with.
 		lost        []int64 // One upstream per entry, losing that many queries.
 		unreachable bool    // Put a port nobody listens on first.
+		forged      bool    // Upstreams answer about another question.
 		lookups     int     // Of different names, one after another; defaults to 1.
 		wantRcode   int
 		wantCount   int
@@ -201,6 +209,7 @@ func TestForwards(t *testing.T) {
 		{name: "large answer truncated over udp", network: "udp", answers: 40, lost: []int64{0}, wantTC: true, wantAsked: []int64{1}},
 		{name: "large answer whole over tcp", network: "tcp", answers: 40, lost: []int64{0}, wantCount: 40, wantAsked: []int64{1}},
 		{name: "every upstream fails", network: "udp", unreachable: true, wantRcode: dns.RcodeServerFailure},
+		{name: "reply about another question refused", network: "udp", answers: 1, lost: []int64{0}, forged: true, wantRcode: dns.RcodeServerFailure, wantAsked: []int64{2}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -213,6 +222,7 @@ func TestForwards(t *testing.T) {
 			for _, lost := range tt.lost {
 				u := startUpstream(t, tt.answers)
 				u.lost.Store(lost)
+				u.forged.Store(tt.forged)
 				upstreams = append(upstreams, u)
 				addrs = append(addrs, u.addr)
 			}
@@ -346,11 +356,13 @@ func TestLookup(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			up := startUpstream(t, 1)
 			server := New(&Config{Upstream: []netip.AddrPort{up.addr}, Log: slog.New(slog.DiscardHandler)})
+			server.newID = func() uint16 { return 0x0bad }
 			if tt.upstreamDown {
 				server.cfg.Upstream = []netip.AddrPort{unreachable}
 			}
 
 			query := new(dns.Msg).SetQuestion("example.net.", dns.TypeA)
+			query.Id = 0x4242
 			if tt.cachedAge > 0 {
 				server.cache.put(query, upstreamReply(dns.RcodeSuccess, aRecord(60)), time.Now().Add(-tt.cachedAge))
 			}
@@ -367,6 +379,11 @@ func TestLookup(t *testing.T) {
 			if got.Rcode != tt.wantRcode || ttl != tt.wantTTL || up.queries.Load() != tt.wantQueries {
 				t.Errorf("lookup = rcode %s, TTL %d, %d upstream queries, want %s, %d, %d",
 					dns.RcodeToString[got.Rcode], ttl, up.queries.Load(), dns.RcodeToString[tt.wantRcode], tt.wantTTL, tt.wantQueries)
+			}
+
+			// The upstream sees silencio's own ID, so a client that picks one learns nothing a forged reply needs; the client gets its own back.
+			if got.Id != query.Id || tt.wantQueries > 0 && up.lastID.Load() != 0x0bad {
+				t.Errorf("ids = %#x to the client and %#x upstream, want the client's %#x and silencio's 0xbad", got.Id, up.lastID.Load(), query.Id)
 			}
 
 			if cached, _, _ := server.cache.get(query, time.Now()); tt.wantRefreshed && unpack(t, cached).Answer[0].Header().Ttl != 60 {

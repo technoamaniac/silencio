@@ -30,6 +30,9 @@ const (
 // ErrLoop is what Serve returns when its probe comes back from upstream, so the upstream forwards to silencio and every forwarded query would circle until it timed out.
 var ErrLoop = errors.New("the upstream DNS sends queries back to silencio: set SILENCIO_UPSTREAM_DNS to a server that doesn't forward to silencio")
 
+// errOtherQuestion marks an upstream reply that isn't about the question asked, which a forged one can be.
+var errOtherQuestion = errors.New("reply is for another question")
+
 // Domains reports whether silencio intercepts a host.
 type Domains interface {
 	IsIntercepted(host string) bool
@@ -73,13 +76,14 @@ type Server struct {
 	probe     string         // A random name only silencio asks for, so seeing it asked of silencio means a loop.
 	looped    chan struct{}  // Closed when the probe comes back.
 	loopOnce  sync.Once
+	newID     func() uint16 // The ID of each query sent upstream, random, so a client can't know what a forged reply needs (RFC 5452).
 }
 
 // New returns a Server for cfg.
 func New(cfg *Config) *Server {
 	probe := strings.ToLower(rand.Text() + "." + rand.Text() + ".")
 
-	return &Server{cfg: cfg, cache: newCache(), probe: probe, looped: make(chan struct{})}
+	return &Server{cfg: cfg, cache: newCache(), probe: probe, looped: make(chan struct{}), newID: dns.Id}
 }
 
 // Serve answers queries on packetConns (UDP sockets, which may share a port) and listener (TCP) until ctx is cancelled.
@@ -331,9 +335,15 @@ func (s *Server) forward(ctx context.Context, query *dns.Msg, overTCP bool) (*dn
 
 			// miekg/dns honours only the context's deadline, so closing the socket is what stops an attempt that lost the race.
 			stop := context.AfterFunc(ctx, func() { conn.Close() })
-			reply, _, err := client.ExchangeWithConnContext(ctx, query.Copy(), conn)
+			asked := query.Copy()
+			asked.Id = s.newID()
+			reply, _, err := client.ExchangeWithConnContext(ctx, asked, conn)
 			stop()
 			conn.Close()
+			if err == nil && !isReplyTo(reply, asked) {
+				err = errOtherQuestion
+			}
+
 			results <- result{reply: reply, upstream: i, err: err}
 		})
 	}
@@ -384,6 +394,13 @@ func passBlock(reply *dns.Msg, addrs []netip.Addr) *dns.Msg {
 	}
 
 	return reply
+}
+
+// isReplyTo reports whether reply is about query's question, which RFC 5452 asks a resolver to check before accepting a reply its ID and port match.
+func isReplyTo(reply, query *dns.Msg) bool {
+	asked := query.Question[0]
+
+	return len(reply.Question) == 1 && reply.Question[0].Qtype == asked.Qtype && reply.Question[0].Qclass == asked.Qclass && strings.EqualFold(reply.Question[0].Name, asked.Name)
 }
 
 // pack returns reply in wire format, or a server failure in its place if it can't be packed.
