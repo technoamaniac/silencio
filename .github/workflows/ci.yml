@@ -108,8 +108,10 @@ jobs:
           # Mounted as deploy/compose.yaml does: rulesets read-only, and remote/ writable by the image's user
           rulesets="$RUNNER_TEMP/rulesets"
           mkdir -p "$rulesets/remote" && cp examples/rulesets/*.txt "$rulesets/" && sudo chown 65532:65532 "$rulesets/remote"
+          # Hashed by the image itself, which proves hash-password works in it too
+          hash="$(printf 'Smoke-%s\n' "$(openssl rand -hex 8)" | docker run --rm -i silencio:ci hash-password)"
           docker run -d --name silencio -v "$rulesets:/rulesets:ro" -v "$rulesets/remote:/rulesets/remote" \
-            -e SILENCIO_ADMIN_PASSWORD="Smoke-$(openssl rand -hex 8)" -e SILENCIO_UPSTREAM_DNS=9.9.9.9 silencio:ci
+            -e SILENCIO_ADMIN_PASSWORD_HASH="$hash" -e SILENCIO_UPSTREAM_DNS=9.9.9.9 silencio:ci
           for _ in $(seq 30); do
             if docker logs silencio 2>&1 | grep -q "silencio started"; then
               test "$(docker inspect --format '{{.Config.User}}' silencio)" = 65532:65532

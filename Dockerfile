@@ -20,4 +20,6 @@ COPY --from=build --chown=65532:65532 /data /data
 ENV SILENCIO_DATA=/data SILENCIO_RULESETS=/rulesets
 VOLUME /data
 USER 65532:65532
-ENTRYPOINT ["/silencio", "serve"]
+# Serves unless given another command, such as hash-password.
+ENTRYPOINT ["/silencio"]
+CMD ["serve"]

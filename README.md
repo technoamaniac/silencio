@@ -37,7 +37,7 @@ The two work well together: the blocker drops whole ad domains, and silencio han
 
 ## Quick start
 
-1. Copy [examples/silencio.env](examples/silencio.env) to `.env` and edit it.
+1. Copy [examples/silencio.env](examples/silencio.env) to `.env` and edit it. For the admin password, run `read -rs PASSWORD; printf '%s\n' "$PASSWORD" | silencio hash-password` and put the hash it prints in single quotes as `SILENCIO_ADMIN_PASSWORD_HASH`.
 2. Add rulesets to `rulesets/`, or add remote ones by URL. See [docs/RULESETS.md](docs/RULESETS.md).
 3. Run `silencio serve`.
 4. On each device, open `https://<silencio's IP>:8443/` and accept the certificate warning once. The page walks you through:
@@ -86,7 +86,7 @@ Settings are `SILENCIO_*` variables, read from the environment or a `.env` file.
 | `SILENCIO_UPSTREAM_DNS`                  | `/etc/resolv.conf`         | Where every other lookup goes                                        |
 | `SILENCIO_ALLOWED_CLIENTS`               | local addresses            | Which devices silencio serves (see [Security](#security))            |
 | `SILENCIO_ADMIN_USERNAME`                | `admin`                    | The admin's username                                                 |
-| `SILENCIO_ADMIN_PASSWORD`                | required                   | Admin password: 12-128 characters, 3 of 4 kinds; required            |
+| `SILENCIO_ADMIN_PASSWORD_HASH`           | required                   | The admin password's hash, from `silencio hash-password`             |
 | `SILENCIO_WEB_CERT` / `SILENCIO_WEB_KEY` | self-signed                | Your own certificate for the web UI, read at startup                 |
 | `SILENCIO_WEB_HOSTS`                     | IPs and `localhost`        | The only names the web UI answers to                                 |
 | `SILENCIO_WEB_PROXIES`                   | none                       | Reverse proxies whose `X-Forwarded-For` is trusted                   |
@@ -101,7 +101,7 @@ Settings are `SILENCIO_*` variables, read from the environment or a `.env` file.
 ## Web UI
 
 - **Everyone on the network** sees the setup page and can download the certificate.
-- **The admin** signs in with `SILENCIO_ADMIN_USERNAME` and `SILENCIO_ADMIN_PASSWORD` to see everything else: the overview with its top hosts and devices, the live feed, devices, rulesets and remote ruleset URLs, and can refresh remote rulesets now.
+- **The admin** signs in with `SILENCIO_ADMIN_USERNAME` and the password hashed in `SILENCIO_ADMIN_PASSWORD_HASH` to see everything else: the overview with its top hosts and devices, the live feed, devices, rulesets and remote ruleset URLs, and can refresh remote rulesets now.
 - Remote ruleset URLs can hold access tokens, so nobody else ever sees them.
 
 ## Rulesets
@@ -127,6 +127,7 @@ Settings are `SILENCIO_*` variables, read from the environment or a `.env` file.
 Each release publishes an image for amd64 and arm64 to `ghcr.io/technoamaniac/silencio`, tagged with its version and, for stable versions, `latest`.
 
 ```sh
+read -rs PASSWORD; printf '%s\n' "$PASSWORD" | docker run --rm -i ghcr.io/technoamaniac/silencio hash-password   # the admin password's hash, for .env
 docker compose -f deploy/compose.yaml up -d           # run the published image
 docker compose -f deploy/compose.yaml up -d --build   # or build it from this checkout
 gh attestation verify oci://ghcr.io/technoamaniac/silencio:0.7.0 --repo technoamaniac/silencio   # check where an image came from

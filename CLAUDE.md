@@ -32,7 +32,7 @@ References: [Organizing a Go module](https://go.dev/doc/modules/layout), [Go Cod
 Layers; packages import downward only, and only `internal/apiserver` knows concrete types and wires them together:
 
 ```
-  cmd/silencio                                  main: reads the settings and starts apiserver
+  cmd/silencio                                  main: reads the settings and starts apiserver, or hashes the admin password
   apiserver  config                             wiring: config → components → listeners
   dnsserver  proxy  webui                       edges: talk to clients
   api  api/controllers  api/middleware          the JSON API webui mounts: a controller per service exposed with its own routes; middleware finds the caller, the services decide what it may do
@@ -115,7 +115,8 @@ Principles:
 - **Least privilege in the container:** the image runs as distroless `nonroot` and the binary carries only `cap_net_bind_service` as a file capability; CI starts the image to prove it binds its ports.
 - **Keep the upstream DNS's blocks:** an intercepted host the upstream answers with no such name or only addresses silencio never dials gets that answer, looked up before answering, and the proxy hangs up on connections for it before the handshake (as a forwarding resolver passes the upstream's answer on).
 - **Refuse a DNS loop:** the DNS server probes its upstream at startup, as CoreDNS's `loop` plugin does, and stops if the probe comes back.
-- **Safe by default:** only local clients are served unless configured otherwise, and every endpoint but setup and sign-in refuses everyone until the admin signs in, and silencio will not start without an admin password.
+- **Safe by default:** only local clients are served unless configured otherwise, and every endpoint but setup and sign-in refuses everyone until the admin signs in, and silencio will not start without an admin password hash.
+- **The admin password is set as its hash,** which `silencio hash-password` prints from a password piped in (as Caddy's `hash-password` prints one, and `docker login --password-stdin` reads one), in the PBKDF2 form the database keeps and only that, so no plaintext sits in `.env` or the container's environment.
 - **Sign-ins are short-lived access tokens and single-use refresh tokens,** both kept as hashes in the database and sent as `__Host-` cookies: an access token works for minutes, a refresh token is swapped for a new pair and spending one twice ends the sign-in, a sign-in ends after a day whatever is refreshed, and a changed admin password ends them all (as in the OAuth 2.0 Security BCP, RFC 9700).
 - **Each edge limits every client with a token bucket,** one `limiter` per edge with its rate in `config` (as CoreDNS's `ratelimit` and BIND's response rate limiting): DNS drops, the proxy hangs up, the API answers 429, and sign-in attempts use the same limiter.
 - **Store counts and settings only,** never request history; the live feed stays in memory.

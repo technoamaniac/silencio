@@ -102,8 +102,8 @@ func New(ctx context.Context, cfg *config.Config, log *slog.Logger, version stri
 	feed := activity.New(deviceRoster, deviceRoster, counts)
 	catalog := services.New(&services.Config{DB: database, Counts: counts, Library: lib, Remote: downloader, Activity: feed})
 
-	if err = saveAdmin(ctx, database, cfg.AdminUsername, cfg.AdminPassword); err != nil {
-		return nil, fmt.Errorf("SILENCIO_ADMIN_USERNAME or SILENCIO_ADMIN_PASSWORD: %w", err)
+	if err = saveAdmin(ctx, database, cfg.AdminUsername, cfg.AdminPasswordHash); err != nil {
+		return nil, fmt.Errorf("SILENCIO_ADMIN_USERNAME or SILENCIO_ADMIN_PASSWORD_HASH: %w", err)
 	}
 
 	passwords, userSessions, authenticator := auth.NewUserAuthenticator(database), auth.NewUserSessionManager(database), auth.NewAuthenticator(database)
@@ -312,8 +312,8 @@ func reload(lib *library.Library, log *slog.Logger) {
 	log.Info("reloaded rulesets", "rulesets", len(lib.Rulesets()), "hosts", len(lib.Hosts()))
 }
 
-// saveAdmin makes the admin user, or gives the one saved the settings' name and password, so the settings always decide who the admin is; a new password ends the admin's sessions.
-func saveAdmin(ctx context.Context, database *db.Client, username, password string) error {
+// saveAdmin makes the admin user, or gives the one saved the settings' name and password hash, so the settings always decide who the admin is; a new hash ends the admin's sessions.
+func saveAdmin(ctx context.Context, database *db.Client, username, passwordHash string) error {
 	saved, err := database.Users.GetUsers(ctx)
 	if err != nil {
 		return err
@@ -328,15 +328,8 @@ func saveAdmin(ctx context.Context, database *db.Client, username, password stri
 		}
 	}
 
-	changed := !admin.IsPasswordValid(password)
-	admin.Username, admin.Admin = username, true
-
-	if changed {
-		if err := admin.SetPassword(password); err != nil {
-			return err
-		}
-	}
-
+	changed := admin.PasswordHash != passwordHash
+	admin.Username, admin.Admin, admin.PasswordHash = username, true, passwordHash
 	if err := admin.Validate(); err != nil {
 		return err
 	}

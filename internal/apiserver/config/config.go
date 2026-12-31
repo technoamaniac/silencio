@@ -39,7 +39,7 @@ type Config struct {
 	IPv6                  netip.Addr       `env:"SILENCIO_IPV6" usage:"IPv6 address clients reach silencio at (empty: none)"`
 	UpstreamDNS           []netip.AddrPort `env:"SILENCIO_UPSTREAM_DNS" usage:"DNS servers for every other lookup and for real addresses, comma-separated IPs with port 53 by default (empty: this host's own, from /etc/resolv.conf)"`
 	AdminUsername         string           `env:"SILENCIO_ADMIN_USERNAME" envDefault:"admin" usage:"username the admin signs in with: letters, digits, dots, underscores and hyphens, starting with a letter or digit, up to 64"`
-	AdminPassword         string           `env:"SILENCIO_ADMIN_PASSWORD" usage:"password for the admin pages (live feed, devices, top hosts); required (12 to 128 characters mixing 3 of lower case, upper case, digits and symbols), silencio will not start without one"`
+	AdminPasswordHash     string           `env:"SILENCIO_ADMIN_PASSWORD_HASH" usage:"hash of the password for the admin pages (live feed, devices, top hosts), as \"silencio hash-password\" prints it, in single quotes in a .env file; required, silencio will not start without one"`
 	DNSRate               int              `env:"SILENCIO_DNS_RATE" envDefault:"200" usage:"DNS queries a second one client may make, with bursts of twice that; over it, queries get no reply (0: no limit)"`
 	HTTPSRate             int              `env:"SILENCIO_HTTPS_RATE" envDefault:"100" usage:"new HTTPS connections a second one client may make, with bursts of twice that (0: no limit)"`
 	APIRate               int              `env:"SILENCIO_API_RATE" envDefault:"50" usage:"API requests a second one client may make, with bursts of twice that; over it, requests get 429 (0: no limit)"`
@@ -136,8 +136,8 @@ func Load(environ []string) (*Config, error) {
 		cfg.WebHosts[i] = strings.ToLower(name)
 	}
 
-	if cfg.AdminPassword == "" {
-		return nil, errors.New("SILENCIO_ADMIN_PASSWORD: set a password for the admin pages; without one nobody could use them")
+	if cfg.AdminPasswordHash == "" {
+		return nil, errors.New(`SILENCIO_ADMIN_PASSWORD_HASH: set one, as "silencio hash-password" prints it, for the admin pages; without one nobody could use them`)
 	}
 
 	for name, rate := range map[string]int{"SILENCIO_DNS_RATE": cfg.DNSRate, "SILENCIO_HTTPS_RATE": cfg.HTTPSRate, "SILENCIO_API_RATE": cfg.APIRate} {

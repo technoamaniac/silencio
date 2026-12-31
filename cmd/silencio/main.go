@@ -2,8 +2,11 @@
 package main
 
 import (
+	"bufio"
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -12,6 +15,7 @@ import (
 
 	"github.com/technoamaniac/silencio/internal/apiserver"
 	"github.com/technoamaniac/silencio/internal/apiserver/config"
+	"github.com/technoamaniac/silencio/internal/models"
 )
 
 // version is set at build time with -ldflags "-X main.version=...".
@@ -28,6 +32,11 @@ func main() {
 		fmt.Println(version)
 	case "health":
 		if err := health(); err != nil {
+			fmt.Fprintln(os.Stderr, "silencio:", err)
+			os.Exit(1)
+		}
+	case "hash-password":
+		if err := hashPassword(os.Stdin, os.Stdout); err != nil {
 			fmt.Fprintln(os.Stderr, "silencio:", err)
 			os.Exit(1)
 		}
@@ -55,7 +64,7 @@ func main() {
 			os.Exit(1)
 		}
 	default:
-		fmt.Fprintln(os.Stderr, "usage: silencio serve | silencio health | silencio help | silencio version\nsettings come from SILENCIO_* variables and a .env file; run \"silencio help\" for the list")
+		fmt.Fprintln(os.Stderr, "usage: silencio serve | silencio health | silencio hash-password | silencio help | silencio version\nsettings come from SILENCIO_* variables and a .env file; run \"silencio help\" for the list")
 		os.Exit(2)
 	}
 }
@@ -71,4 +80,26 @@ func health() error {
 	defer cancel()
 
 	return apiserver.Health(ctx, cfg)
+}
+
+// hashPassword writes the hash of the password on in's first line, for SILENCIO_ADMIN_PASSWORD_HASH, and refuses a terminal, so the password is piped in, as docker login --password-stdin takes one, and never shows on screen.
+func hashPassword(in *os.File, out io.Writer) error {
+	if info, err := in.Stat(); err == nil && info.Mode()&os.ModeCharDevice != 0 {
+		return errors.New(`pipe the password in, so it doesn't show as you type: read -rs PASSWORD; printf '%s\n' "$PASSWORD" | silencio hash-password`)
+	}
+
+	lines := bufio.NewScanner(in)
+	lines.Scan()
+	if err := lines.Err(); err != nil {
+		return fmt.Errorf("reading the password: %w", err)
+	}
+
+	var admin models.User
+	if err := admin.SetPassword(lines.Text()); err != nil {
+		return err
+	}
+
+	_, err := fmt.Fprintln(out, admin.PasswordHash)
+
+	return err
 }

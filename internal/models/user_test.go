@@ -32,6 +32,9 @@ func TestUserValidate(t *testing.T) {
 		{"name too long", User{ID: id, Username: strings.Repeat("a", 65)}, false},
 		{"hash of another scheme", User{ID: id, Username: "sam", PasswordHash: "$2a$10$x"}, false},
 		{"malformed hash", User{ID: id, Username: "sam", PasswordHash: "pbkdf2-sha256$many$salt$key"}, false},
+		{"hash with fewer iterations", User{ID: id, Username: "sam", PasswordHash: strings.Replace(withPassword.PasswordHash, "$600000$", "$1000$", 1)}, false},
+		{"hash with a one-byte key", User{ID: id, Username: "sam", PasswordHash: withPassword.PasswordHash[:strings.LastIndex(withPassword.PasswordHash, "$")] + "$AA"}, false},
+		{"hash with a short salt", User{ID: id, Username: "sam", PasswordHash: "pbkdf2-sha256$600000$AA$" + withPassword.PasswordHash[strings.LastIndex(withPassword.PasswordHash, "$")+1:]}, false},
 	}
 
 	for _, tt := range tests {

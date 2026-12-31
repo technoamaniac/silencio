@@ -4,6 +4,11 @@ All notable changes to silencio. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Changed
+
+- **Admin password (breaking):** `SILENCIO_ADMIN_PASSWORD` is replaced by `SILENCIO_ADMIN_PASSWORD_HASH`, so `.env` and the container's environment no longer hold the password itself. Make the hash with `read -rs PASSWORD; printf '%s\n' "$PASSWORD" | silencio hash-password`, or with Docker `… | docker run --rm -i ghcr.io/technoamaniac/silencio hash-password`, and put it in single quotes so docker compose leaves its `$` signs alone. silencio refuses to start until it is set to a hash `hash-password` made, or while the old setting is still there, and the switch signs the admin out once.
+- **Image:** its entrypoint is `/silencio`, with `serve` as the default command, so `docker run` can run the others, such as `hash-password`.
+
 ### Security
 
 - **Storage a device can't fill:** a device on the network could make silencio store without limit: every new host name it sent for a blocked site, over a single connection, became a row in `silencio.db`, names of up to 1 MB were kept whole there and in the live feed, and every source address a DNS query claimed became a saved device. Now host names longer than DNS allows (253 bytes) are never intercepted, the live feed keeps at most 1 KB of each host, method, path, user agent and content type, each hour stores at most 1,000 blocked hosts and 1,000 devices, the first seen, while totals still count everything, and silencio keeps at most 10,000 devices, forgetting the least recently seen half at the hourly refresh when full.

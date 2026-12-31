@@ -4,12 +4,26 @@ import (
 	"net"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/technoamaniac/silencio/internal/auth"
 	"github.com/technoamaniac/silencio/internal/db"
 	"github.com/technoamaniac/silencio/internal/fault"
+	"github.com/technoamaniac/silencio/internal/models"
 )
+
+// hashOf returns a hash of password, as silencio hash-password prints it.
+func hashOf(t *testing.T, password string) string {
+	t.Helper()
+
+	var admin models.User
+	if err := admin.SetPassword(password); err != nil {
+		t.Fatal(err)
+	}
+
+	return admin.PasswordHash
+}
 
 func TestSaveAdmin(t *testing.T) {
 	database, err := db.New(t.Context(), filepath.Join(t.TempDir(), "silencio.db"))
@@ -19,13 +33,19 @@ func TestSaveAdmin(t *testing.T) {
 
 	t.Cleanup(func() { database.Close() })
 
-	for name, args := range map[string][2]string{"weak password": {"admin", "short"}, "no username": {"", "First-Password-1"}, "space in username": {"the admin", "First-Password-1"}} {
+	firstHash, secondHash := hashOf(t, "First-Password-1"), hashOf(t, "Second-Password-2")
+	for name, args := range map[string][2]string{
+		"password instead of a hash": {"admin", "First-Password-1"},
+		"weaker hash":                {"admin", strings.Replace(firstHash, "$600000$", "$1000$", 1)},
+		"no username":                {"", firstHash},
+		"space in username":          {"the admin", firstHash},
+	} {
 		if err := saveAdmin(t.Context(), database, args[0], args[1]); fault.KindOf(err) != fault.Invalid {
 			t.Errorf("saveAdmin(%s) = %v, want an invalid error", name, err)
 		}
 	}
 
-	if err := saveAdmin(t.Context(), database, "admin", "First-Password-1"); err != nil {
+	if err := saveAdmin(t.Context(), database, "admin", firstHash); err != nil {
 		t.Fatal(err)
 	}
 
@@ -45,7 +65,7 @@ func TestSaveAdmin(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := saveAdmin(t.Context(), database, "boss", "First-Password-1"); err != nil {
+	if err := saveAdmin(t.Context(), database, "boss", firstHash); err != nil {
 		t.Fatal(err)
 	}
 
@@ -53,7 +73,7 @@ func TestSaveAdmin(t *testing.T) {
 		t.Errorf("GetCaller after renaming the admin = %v, want the session kept, since the password did not change", err)
 	}
 
-	if err := saveAdmin(t.Context(), database, "boss", "Second-Password-2"); err != nil {
+	if err := saveAdmin(t.Context(), database, "boss", secondHash); err != nil {
 		t.Fatal(err)
 	}
 

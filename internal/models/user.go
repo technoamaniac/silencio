@@ -103,7 +103,7 @@ func (u *User) IsPasswordValid(password string) bool {
 	return err == nil && subtle.ConstantTimeCompare(key, want) == 1
 }
 
-// parseHash splits a hash made by SetPassword into its iteration count, salt and key.
+// parseHash splits hash into its iteration count, salt and key, refusing any shape SetPassword doesn't make, which could be weaker or take longer to check than the decoy.
 func parseHash(hash string) (count int, salt, key []byte, err error) {
 	parts := strings.Split(hash, "$")
 	if len(parts) != 4 || parts[0] != hashScheme {
@@ -114,8 +114,12 @@ func parseHash(hash string) (count int, salt, key []byte, err error) {
 	count, countErr := strconv.Atoi(parts[1])
 	salt, saltErr := enc.DecodeString(parts[2])
 	key, keyErr := enc.DecodeString(parts[3])
-	if countErr != nil || count < 1 || saltErr != nil || len(salt) == 0 || keyErr != nil || len(key) == 0 {
+	if countErr != nil || saltErr != nil || keyErr != nil {
 		return 0, nil, nil, fault.Errorf(fault.Invalid, "password hash is malformed")
+	}
+
+	if count != iterations || len(salt) != saltBytes || len(key) != keyBytes {
+		return 0, nil, nil, fault.Errorf(fault.Invalid, "password hash must have %d iterations, a %d-byte salt and a %d-byte key", iterations, saltBytes, keyBytes)
 	}
 
 	return count, salt, key, nil

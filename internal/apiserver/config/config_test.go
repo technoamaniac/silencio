@@ -21,9 +21,12 @@ func writeEnvFile(t *testing.T, content string) string {
 	return path
 }
 
+// adminHash is a SILENCIO_ADMIN_PASSWORD_HASH setting, which Load only requires to be set.
+const adminHash = "SILENCIO_ADMIN_PASSWORD_HASH=pbkdf2-sha256$600000$c2FsdA$a2V5"
+
 func TestLoadDefaults(t *testing.T) {
 	t.Chdir(t.TempDir()) // No .env here, which is fine when SILENCIO_ENV_FILE isn't set.
-	cfg, err := Load([]string{"HOME=/home/someone", "SILENCIO_ADMIN_PASSWORD=Correct-Horse-9"})
+	cfg, err := Load([]string{"HOME=/home/someone", adminHash})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,9 +49,10 @@ SILENCIO_UPSTREAM_DNS = '192.0.2.53, 192.0.2.54:5353'
 SILENCIO_LOG_LEVEL=debug # for now
 SILENCIO_IPV4=10.0.0.5
 SILENCIO_ALLOWED_CLIENTS=203.0.113.0/24, 198.51.100.9
+SILENCIO_ADMIN_PASSWORD_HASH='pbkdf2-sha256$600000$c2FsdA$a2V5'
 TZ=Europe/Example
 `)
-	cfg, err := Load([]string{"SILENCIO_ENV_FILE=" + path, "SILENCIO_LISTEN_DNS=:5353", "SILENCIO_ADMIN_PASSWORD=Correct-Horse-9"})
+	cfg, err := Load([]string{"SILENCIO_ENV_FILE=" + path, "SILENCIO_LISTEN_DNS=:5353"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,6 +63,10 @@ TZ=Europe/Example
 
 	if cfg.DataDir != "/var/lib/silencio" || cfg.LogLevel != slog.LevelDebug || cfg.EnvFile != path {
 		t.Errorf("DataDir, LogLevel, EnvFile = %q, %v, %q, want them from the file", cfg.DataDir, cfg.LogLevel, cfg.EnvFile)
+	}
+
+	if want := "pbkdf2-sha256$600000$c2FsdA$a2V5"; cfg.AdminPasswordHash != want {
+		t.Errorf("AdminPasswordHash = %q, want %q, single quotes keeping every $", cfg.AdminPasswordHash, want)
 	}
 
 	want := []netip.AddrPort{netip.MustParseAddrPort("192.0.2.53:53"), netip.MustParseAddrPort("192.0.2.54:5353")}
@@ -77,7 +85,8 @@ func TestLoadRejects(t *testing.T) {
 	tests := map[string][]string{
 		"IPv6 given as IPv4":         {"SILENCIO_IPV4=2001:db8::1"},
 		"resolver by name":           {"SILENCIO_UPSTREAM_DNS=dns.example.com"},
-		"no admin password":          {},
+		"no admin password hash":     {},
+		"admin password, not a hash": {"SILENCIO_ADMIN_PASSWORD=Correct-Horse-9", adminHash},
 		"bad log level":              {"SILENCIO_LOG_LEVEL=loud"},
 		"IPv4 given as IPv6":         {"SILENCIO_IPV6=10.0.0.6"},
 		"misspelled setting":         {"SILENCIO_LISTEN_HTTP=:443"},
@@ -97,7 +106,7 @@ func TestLoadRejects(t *testing.T) {
 
 func TestExampleEnvFileLoadsAndListsEverySetting(t *testing.T) {
 	const example = "../../../examples/silencio.env"
-	if _, err := Load([]string{"SILENCIO_ENV_FILE=" + example, "SILENCIO_ADMIN_PASSWORD=Correct-Horse-9"}); err != nil {
+	if _, err := Load([]string{"SILENCIO_ENV_FILE=" + example, adminHash}); err != nil {
 		t.Fatal(err)
 	}
 
