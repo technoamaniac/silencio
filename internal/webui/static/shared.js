@@ -67,12 +67,12 @@ export const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 
 export const number = (value) => Number(value).toLocaleString();
 
-// sameOriginPath returns next's path, query and fragment if it resolves, as the browser would, to a page on origin, and "/" otherwise, so a link can't send the admin to another site.
+// sameOriginPath returns next's path, query and fragment if it resolves, as the browser would, to a page on origin whose path doesn't start "//", which a browser would read as another host, and "/" otherwise, so a link can't send the admin to another site.
 export function sameOriginPath(next, origin = location.origin) {
   try {
     const target = new URL(next ?? "/", origin);
 
-    return target.origin === origin ? target.pathname + target.search + target.hash : "/";
+    return target.origin === origin && !target.pathname.startsWith("//") ? target.pathname + target.search + target.hash : "/";
   } catch {
     return "/";
   }
