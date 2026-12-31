@@ -1,5 +1,5 @@
 // The live feed (admin only): a stream of what silencio did, newest first, with filters and a detail sheet.
-import { boot, clock, clockShort, copy, getJSON, h, icon, number, renew } from "/shared.js";
+import { boot, clock, clockShort, closeButton, closeOnBackdrop, copy, getJSON, h, icon, number, renew } from "/shared.js";
 
 const { ok } = await boot("live", { admin: true });
 if (ok) start();
@@ -31,7 +31,7 @@ function start() {
 
   const $ = (id) => document.getElementById(id);
   const list = $("events");
-  const sheet = $("sheet");
+  const sheet = closeOnBackdrop($("sheet"));
 
   $("search-icon").replaceWith(icon("search"));
   $("empty-icon").replaceWith(icon("live"));
@@ -297,7 +297,7 @@ function start() {
           "div",
           { class: "sheet-head" },
           h("div", {}, badge(event.action), h("h2", { id: "sheet-title" }, event.host)),
-          h("button", { class: "close", type: "button", "aria-label": "Close", onclick: () => sheet.close() }, icon("close")),
+          closeButton(sheet),
         ),
         h("p", { class: "muted" }, note),
         h("dl", { class: "fields" }, ...fields.flatMap(([name, value, mono]) => [h("dt", {}, name), h("dd", { class: mono ? "mono" : false }, value)])),
@@ -321,7 +321,4 @@ function start() {
     );
     sheet.showModal();
   }
-  sheet.addEventListener("click", (event) => {
-    if (event.target === sheet) sheet.close();
-  });
 }

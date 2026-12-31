@@ -1311,6 +1311,161 @@ main {
   }
 }
 
+/* About dialog */
+
+.about {
+  width: min(24rem, calc(100% - 2rem));
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  background: var(--surface);
+  color: var(--ink);
+}
+
+.about::backdrop {
+  background: rgb(0 0 0 / 0.5);
+  backdrop-filter: blur(2px);
+}
+
+/* Dialogs open with a short motion: the About dialog grows in, the detail sheet slides in from its edge. */
+@media (prefers-reduced-motion: no-preference) {
+  .about[open] {
+    animation: grow-in 0.18s ease-out;
+  }
+
+  .sheet[open] {
+    animation: slide-in-side 0.22s ease-out;
+  }
+
+  .sheet[open]::backdrop,
+  .about[open]::backdrop {
+    animation: fade-in 0.18s ease-out;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) and (max-width: 47.99rem) {
+  .sheet[open] {
+    animation-name: slide-in-up;
+  }
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes grow-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+}
+
+@keyframes slide-in-side {
+  from {
+    transform: translateX(100%);
+  }
+}
+
+@keyframes slide-in-up {
+  from {
+    transform: translateY(100%);
+  }
+}
+
+.about-body {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 2rem 1.5rem 1.5rem;
+  text-align: center;
+}
+
+.about-body .close {
+  position: absolute;
+  top: 0.75rem;
+  right: 0.75rem;
+}
+
+.about h2 {
+  font-size: 1.4rem;
+  font-weight: 700;
+}
+
+.about-facts {
+  align-self: stretch;
+  margin-top: 0.5rem;
+  border-radius: 10px;
+  background: var(--sunk);
+  font-size: 0.9rem;
+}
+
+.about-facts > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.6rem 0.75rem;
+}
+
+.about-facts > div + div {
+  border-top: 1px solid var(--line);
+}
+
+.about-facts dt {
+  color: var(--muted);
+}
+
+.about-facts dd {
+  margin: 0;
+  font-family: var(--mono);
+  overflow-wrap: anywhere;
+}
+
+.about-links {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 0.5rem;
+  align-self: stretch;
+  margin: 0.25rem 0 0.5rem;
+  padding: 0;
+  list-style: none;
+}
+
+.about-links a {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.85rem 0.5rem;
+  border-radius: 10px;
+  background: var(--sunk);
+  font-size: 0.85rem;
+  font-weight: 550;
+  text-decoration: none;
+}
+
+.about-links a:hover {
+  background: var(--accent-soft);
+}
+
+.about-links .icon {
+  width: 1.4rem;
+  height: 1.4rem;
+}
+
+.topbar-actions {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.linkish.icon-only {
+  justify-content: center;
+  min-width: 2.75rem;
+}
+
 /* Lists: devices and rulesets */
 
 .rows {

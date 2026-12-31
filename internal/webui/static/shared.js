@@ -30,6 +30,9 @@ const paths = {
   failed: "M12 4l9 16H3zM12 10v4M12 17.5v.5",
   plus: "M12 5v14M5 12h14",
   download: "M12 4v11M7 11l5 5 5-5M5 20h14",
+  code: "M8 7l-5 5 5 5M16 7l5 5-5 5M13.5 5l-3 14",
+  book: "M5 4.5A1.5 1.5 0 0 1 6.5 3H19v15H6.5A1.5 1.5 0 0 0 5 19.5zM5 19.5A1.5 1.5 0 0 0 6.5 21H19v-3",
+  issue: "M4 5h16v11H10l-5 4v-4H4zM12 8v3.5M12 13.5v.01",
   link: "M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1",
 };
 
@@ -170,6 +173,20 @@ export function copy(text) {
   return copied;
 }
 
+// closeButton is the round × that closes dialog.
+export function closeButton(dialog) {
+  return h("button", { class: "close", type: "button", "aria-label": "Close", onclick: () => dialog.close() }, icon("close"));
+}
+
+// closeOnBackdrop makes a click outside dialog's content, which lands on its backdrop, close it.
+export function closeOnBackdrop(dialog) {
+  dialog.addEventListener("click", (event) => {
+    if (event.target === dialog) dialog.close();
+  });
+
+  return dialog;
+}
+
 // deviceCheck tests whether this device uses this silencio for DNS and trusts its certificate: "ok", "other" (it reaches a different silencio) or "dns" (it reaches none it trusts).
 // HTTPS to the check host succeeds only if DNS reaches a silencio whose root is trusted, and its answer, the root's fingerprint, says which one; any other answer isn't silencio's.
 const fingerprintPattern = /^[0-9A-F]{2}(:[0-9A-F]{2}){31}$/;
@@ -194,6 +211,26 @@ export async function deviceCheck(status, { force = false } = {}) {
 }
 
 export const hasPassed = () => localStorage.getItem("silencio.ready") === "1";
+
+const repository = "https://github.com/technoamaniac/silencio";
+
+// copyrightYears runs from silencio's first year to now's, e.g. 2026–2028.
+export function copyrightYears(now = new Date()) {
+  const first = 2026;
+  const year = now.getFullYear();
+
+  return year > first ? `${first}–${year}` : `${first}`;
+}
+
+// versionURL links a release to its GitHub release and a clean `git describe` build to its commit, and returns null for any other build.
+export function versionURL(version) {
+  const commit = /^(?:v?\d+\.\d+\.\d+\S*-\d+-g)?([0-9a-f]{7,40})$/.exec(version ?? "");
+  if (commit) return `${repository}/commit/${commit[1]}`;
+
+  const release = /^v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/.exec(version ?? "");
+
+  return release && !release[1].endsWith("-dirty") ? `${repository}/releases/tag/v${release[1]}` : null;
+}
 
 const pages = [
   { key: "live", label: "Live", href: "/live/", admin: true },
@@ -238,6 +275,9 @@ export async function boot(active, { admin = false } = {}) {
         )
       : h("a", { class: "linkish", href: `/signin/?next=${next}` }, icon("lock"), "Admin sign in");
   const brand = () => h("a", { class: "brand", href: "/" }, icon("live"), "silencio");
+  // aboutButton is labelled in the sidebar and an icon alone in the phone's top bar, where space is short.
+  const aboutButton = ({ iconOnly = false } = {}) =>
+    h("button", { class: iconOnly ? "linkish icon-only" : "linkish", type: "button", "aria-haspopup": "dialog", "aria-label": iconOnly && "About", title: iconOnly && "About", onclick: () => about(status) }, icon("info"), !iconOnly && "About");
 
   document.getElementById("nav").replaceChildren(
     brand(),
@@ -245,9 +285,9 @@ export async function boot(active, { admin = false } = {}) {
       .filter((page) => !page.admin || signedIn)
       .map((page) => h("a", { class: "tab", href: page.href, "aria-current": page.key === active ? "page" : false }, icon(page.key), page.label)),
     h("div", { class: "spacer" }),
-    h("div", { class: "foot" }, h("span", {}, status ? `${status.version} · ${status.ip}` : ""), account()),
+    h("div", { class: "foot" }, aboutButton(), account()),
   );
-  document.getElementById("topbar").replaceChildren(brand(), account());
+  document.getElementById("topbar").replaceChildren(brand(), h("div", { class: "topbar-actions" }, aboutButton({ iconOnly: true }), account()));
 
   if (admin && !signedIn) {
     main.replaceChildren(gate(next));
@@ -277,6 +317,41 @@ function gate(next) {
       h("a", { class: "button", href: `/signin/?next=${next}` }, icon("lock"), "Admin sign in"),
     ),
   );
+}
+
+// about shows what silencio is, its version linked to that release, its address, where its source lives and its copyright, in a dialog removed when closed.
+function about(status) {
+  const version = status?.version;
+  const external = (href, ...children) => h("a", { href, target: "_blank", rel: "noopener noreferrer" }, ...children);
+  const url = versionURL(version);
+  const dialog = closeOnBackdrop(h("dialog", { class: "about", "aria-labelledby": "about-title" }));
+  dialog.append(
+    h(
+      "div",
+      { class: "about-body" },
+      closeButton(dialog),
+      h("img", { src: "/favicon.svg", alt: "", width: 64, height: 64 }),
+      h("h2", { id: "about-title" }, "silencio"),
+      h("p", { class: "muted" }, "A TLS content filter for the hosts you choose."),
+      h(
+        "dl",
+        { class: "about-facts" },
+        h("div", {}, h("dt", {}, "Version"), h("dd", {}, url ? external(url, version) : (version ?? "unknown"))),
+        status?.ip && h("div", {}, h("dt", {}, "Address"), h("dd", {}, status.ip)),
+      ),
+      h(
+        "ul",
+        { class: "about-links" },
+        h("li", {}, external(repository, icon("code"), "Source")),
+        h("li", {}, external(`${repository}/blob/main/docs/RULESETS.md`, icon("book"), "Rulesets")),
+        h("li", {}, external(`${repository}/issues`, icon("issue"), "Issues")),
+      ),
+      h("p", { class: "muted small" }, `© ${copyrightYears()} Aman Singh · `, external(`${repository}/blob/main/LICENSE`, "MIT License")),
+    ),
+  );
+  dialog.addEventListener("close", () => dialog.remove());
+  document.body.append(dialog);
+  dialog.showModal();
 }
 
 function banner(state) {

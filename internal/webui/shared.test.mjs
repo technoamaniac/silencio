@@ -2,7 +2,36 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { deviceCheck, sameOriginPath } from "./static/shared.js";
+import { copyrightYears, deviceCheck, sameOriginPath, versionURL } from "./static/shared.js";
+
+test("copyrightYears runs from the first year to this one", () => {
+  const cases = { 2026: "2026", 2027: "2026–2027", 2031: "2026–2031" };
+  for (const [year, want] of Object.entries(cases)) {
+    assert.equal(copyrightYears(new Date(Number(year), 5, 1)), want, `copyrightYears(${year})`);
+  }
+});
+
+test("versionURL links releases and clean commits to GitHub", () => {
+  const repository = "https://github.com/technoamaniac/silencio";
+  const cases = {
+    "0.9.0": `${repository}/releases/tag/v0.9.0`,
+    "v0.9.0": `${repository}/releases/tag/v0.9.0`,
+    "1.0.0-rc.1": `${repository}/releases/tag/v1.0.0-rc.1`,
+    "v0.9.0-3-gabc1234": `${repository}/commit/abc1234`,
+    "v1.0.0-rc.1-12-g0123456789ab": `${repository}/commit/0123456789ab`,
+    abc1234: `${repository}/commit/abc1234`,
+    "v0.9.0-dirty": null,
+    "v0.9.0-3-gabc1234-dirty": null,
+    dev: null,
+    ci: null,
+    "": null,
+  };
+  for (const [version, want] of Object.entries(cases)) {
+    assert.equal(versionURL(version), want, `versionURL(${JSON.stringify(version)})`);
+  }
+
+  assert.equal(versionURL(undefined), null, "versionURL(undefined)");
+});
 
 test("sameOriginPath keeps pages on this server and sends anything else home", () => {
   const origin = "https://192.0.2.10:8443";

@@ -4,6 +4,10 @@ All notable changes to silencio. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Added
+
+- **About:** the web UI's sidebar, and its top bar on phones, open an About dialog, which now holds the version and address the sidebar showed, with the version linked to its GitHub release (or, for a build from source, its commit), links to the source, the ruleset guide and issues, and the copyright, up to the current year, and license.
+
 ## [0.9.0] - 2026-12-30
 
 ### Changed
