@@ -14,6 +14,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/technoamaniac/silencio/internal/limits"
 )
 
 func response(t *testing.T, url, contentType, encoding string, body []byte) *http.Response {
@@ -71,7 +73,7 @@ func TestCapture(t *testing.T) {
 		{name: "media skipped", url: "https://api.example.com/v1/other", contentType: "video/mp4", body: []byte("media"), want: map[string]string{}},
 		{name: "same name numbered", url: "https://api.example.com/v1/other", contentType: "application/json", body: []byte("plain"), times: 2, want: map[string]string{"api.example.com-v1_other.bin": "plain", "api.example.com-v1_other-2.bin": "plain"}},
 		{name: "unfinished body skipped", url: "https://api.example.com/v1/other", contentType: "application/json", body: []byte("plain"), stopEarly: true, want: map[string]string{}},
-		{name: "oversized body skipped", url: "https://media.example.com/stream", contentType: "application/vnd.example", body: make([]byte, maxBody+1), want: map[string]string{}},
+		{name: "oversized body skipped", url: "https://media.example.com/stream", contentType: "application/vnd.example", body: make([]byte, limits.CapturedBody+1), want: map[string]string{}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/technoamaniac/silencio/internal/limits"
 	"github.com/technoamaniac/silencio/internal/transform"
 )
 
@@ -27,7 +28,6 @@ const (
 
 const (
 	maxFieldNumber  = 1<<29 - 1
-	maxDepth        = 64
 	minMarkerLength = 4
 )
 
@@ -41,10 +41,10 @@ type field struct {
 	payload  []byte // The value of a length-delimited field, nil otherwise.
 }
 
-// parseMessage splits msg into its fields, failing if msg is not a well-formed message or depth exceeds maxDepth.
+// parseMessage splits msg into its fields, failing if msg is not a well-formed message or depth exceeds limits.ProtobufDepth.
 func parseMessage(msg []byte, depth int) ([]field, error) {
-	if depth > maxDepth {
-		return nil, fmt.Errorf("nested deeper than %d messages", maxDepth)
+	if depth > limits.ProtobufDepth {
+		return nil, fmt.Errorf("nested deeper than %d messages", limits.ProtobufDepth)
 	}
 
 	var fields []field

@@ -16,19 +16,15 @@ import (
 	"strings"
 	"syscall"
 	"time"
-)
 
-// maxBody is the largest response saved; bigger ones pass through unrecorded.
-const maxBody = 16 << 20
+	"github.com/technoamaniac/silencio/internal/limits"
+)
 
 // runLayout names each run's folder by when silencio started, in a form every file system accepts and that sorts by time.
 const runLayout = "2006-01-02T15-04-05"
 
 // keepRuns is how long a run's captures are kept before a later start deletes them, since they hold account data.
 const keepRuns = 7 * 24 * time.Hour
-
-// maxSameName is how many responses with the same name in the same millisecond are kept.
-const maxSameName = 100
 
 // maxName is the most characters of the path kept in a file name, so it stays under file system limits.
 const maxName = 120
@@ -86,7 +82,7 @@ func (r *Recorder) Dir() string {
 func (r *Recorder) Capture(resp *http.Response) {
 	contentType := resp.Header.Get("Content-Type")
 	media := strings.HasPrefix(contentType, "video/") || strings.HasPrefix(contentType, "audio/") || strings.HasPrefix(contentType, "image/") || strings.HasPrefix(contentType, "font/")
-	if resp.StatusCode != http.StatusOK || media || resp.ContentLength > maxBody || resp.Body == nil {
+	if resp.StatusCode != http.StatusOK || media || resp.ContentLength > limits.CapturedBody || resp.Body == nil {
 		return
 	}
 
@@ -108,7 +104,7 @@ func (r *Recorder) saveDecoded(name, encoding string, body []byte) {
 		}
 
 		// Bounded like the compressed body, so a small gzip bomb can't exhaust memory.
-		if body, err = io.ReadAll(io.LimitReader(zr, maxBody+1)); err != nil || len(body) > maxBody {
+		if body, err = io.ReadAll(io.LimitReader(zr, limits.CapturedBody+1)); err != nil || len(body) > limits.CapturedBody {
 			return
 		}
 	}
@@ -129,7 +125,7 @@ func (r *Recorder) save(name string, body []byte) error {
 
 	// Creating only new files, as os.CreateTemp does, keeps both responses and avoids racing another write of the same file.
 	file, err := root.OpenFile(name+".bin", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	for n := 2; errors.Is(err, fs.ErrExist) && n <= maxSameName; n++ {
+	for n := 2; errors.Is(err, fs.ErrExist) && n <= limits.CapturesPerName; n++ {
 		file, err = root.OpenFile(fmt.Sprintf("%s-%d.bin", name, n), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	}
 
@@ -185,12 +181,12 @@ func removeOldRuns(dir string, now time.Time) error {
 	return nil
 }
 
-// copier passes a body through unchanged, keeping a copy of up to maxBody bytes that it hands to done when the body is closed after being read to the end.
+// copier passes a body through unchanged, keeping a copy of up to limits.CapturedBody bytes that it hands to done when the body is closed after being read to the end.
 type copier struct {
 	io.ReadCloser
 	kept     bytes.Buffer
 	complete bool // The body was read to the end.
-	tooBig   bool // The body outgrew maxBody, so no copy is kept.
+	tooBig   bool // The body outgrew limits.CapturedBody, so no copy is kept.
 	done     func(body []byte)
 }
 
@@ -198,7 +194,7 @@ func (c *copier) Read(p []byte) (int, error) {
 	n, err := c.ReadCloser.Read(p)
 	switch {
 	case c.tooBig:
-	case c.kept.Len()+n > maxBody:
+	case c.kept.Len()+n > limits.CapturedBody:
 		c.tooBig, c.kept = true, bytes.Buffer{}
 	default:
 		c.kept.Write(p[:n])

@@ -7,10 +7,9 @@ import (
 	"io"
 	"net/http"
 	"strconv"
-)
 
-// maxBodySize caps how much of a response is buffered for rewriting.
-const maxBodySize = 32 << 20
+	"github.com/technoamaniac/silencio/internal/limits"
+)
 
 // readDecodedBody returns resp's body with gzip undone, leaving resp able to forward its original body unchanged.
 func readDecodedBody(resp *http.Response) ([]byte, error) {
@@ -19,8 +18,8 @@ func readDecodedBody(resp *http.Response) ([]byte, error) {
 		return nil, fmt.Errorf("unsupported content-encoding %q", encoding)
 	}
 
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxBodySize+1))
-	if err != nil || len(raw) > maxBodySize {
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, limits.RewriteBody+1))
+	if err != nil || len(raw) > limits.RewriteBody {
 		resp.Body = struct {
 			io.Reader
 			io.Closer
@@ -29,7 +28,7 @@ func readDecodedBody(resp *http.Response) ([]byte, error) {
 			return nil, fmt.Errorf("reading body: %w", err)
 		}
 
-		return nil, fmt.Errorf("body larger than %d bytes", maxBodySize)
+		return nil, fmt.Errorf("body larger than %d bytes", limits.RewriteBody)
 	}
 
 	resp.Body.Close()
@@ -43,13 +42,13 @@ func readDecodedBody(resp *http.Response) ([]byte, error) {
 		return nil, fmt.Errorf("gzip: %w", err)
 	}
 
-	body, err := io.ReadAll(io.LimitReader(gz, maxBodySize+1))
+	body, err := io.ReadAll(io.LimitReader(gz, limits.RewriteBody+1))
 	if err != nil {
 		return nil, fmt.Errorf("gzip: %w", err)
 	}
 
-	if len(body) > maxBodySize {
-		return nil, fmt.Errorf("decoded body larger than %d bytes", maxBodySize)
+	if len(body) > limits.RewriteBody {
+		return nil, fmt.Errorf("decoded body larger than %d bytes", limits.RewriteBody)
 	}
 
 	return body, nil

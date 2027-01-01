@@ -8,12 +8,11 @@ import (
 	"time"
 
 	"golang.org/x/time/rate"
+
+	"github.com/technoamaniac/silencio/internal/limits"
 )
 
 const (
-	// maxClients is how many clients are tracked before idle ones are forgotten, so a flood from many addresses can't use up memory.
-	maxClients = 10000
-
 	// idleAfter is how long a client may be quiet before it is forgotten when the table is full.
 	idleAfter = time.Minute
 
@@ -82,7 +81,7 @@ func (l *Limiter) clientFor(key netip.Addr, now time.Time) *client {
 		return c.(*client)
 	}
 
-	if l.count.Load() >= maxClients {
+	if l.count.Load() >= limits.LimitedClients {
 		l.forgetIdle(now)
 	}
 

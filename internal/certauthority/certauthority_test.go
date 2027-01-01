@@ -12,6 +12,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/technoamaniac/silencio/internal/limits"
 )
 
 func newAuthority(t *testing.T) (*Authority, string) {
@@ -186,7 +188,7 @@ func TestGetCertificateSharesWildcardLeavesAndRenews(t *testing.T) {
 		t.Error("GetCertificate without a server name succeeded, want an error")
 	}
 
-	for i := len(a.leaves); i < maxLeaves; i++ {
+	for i := len(a.leaves); i < limits.Leaves; i++ {
 		a.leaves[fmt.Sprintf("*.made-up-%d.example.com", i)] = first
 	}
 

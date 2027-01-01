@@ -17,9 +17,6 @@ import (
 	"github.com/technoamaniac/silencio/internal/transform"
 )
 
-// maxSkipped is how many skipped lines a Ruleset keeps, so a long list of syntax silencio doesn't support costs little memory.
-const maxSkipped = 100
-
 // errUnsupported marks valid filter syntax silencio doesn't implement; such lines are skipped and reported, as ad blockers do.
 var errUnsupported = errors.New("unsupported")
 
@@ -32,7 +29,7 @@ type Ruleset struct {
 	Domains      *domains.Set // Hosts anchored by blocking and rewrite rules, which the network resolver must forward to silencio.
 	Entries      int          // Hosts a host list blocks or allows at DNS, which go to a domains.Blocklist instead of Rules.
 	Dropped      bool         // A host list left out whole, as its add refused an entry.
-	Skipped      []Skipped    // The first maxSkipped lines skipped.
+	Skipped      []Skipped    // The first limits.SkippedLines lines skipped.
 	SkippedCount int          // Every line skipped.
 }
 
@@ -124,10 +121,10 @@ func (l *Loader) Load(name string, r io.Reader) (*Ruleset, error) {
 	return rs, nil
 }
 
-// skip records a skipped line, keeping the first maxSkipped.
+// skip records a skipped line, keeping the first limits.SkippedLines.
 func (rs *Ruleset) skip(line Skipped) {
 	rs.SkippedCount++
-	if len(rs.Skipped) < maxSkipped {
+	if len(rs.Skipped) < limits.SkippedLines {
 		rs.Skipped = append(rs.Skipped, line)
 	}
 }

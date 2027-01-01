@@ -11,6 +11,7 @@ import (
 
 	"github.com/technoamaniac/silencio/internal/activity"
 	"github.com/technoamaniac/silencio/internal/db"
+	"github.com/technoamaniac/silencio/internal/limits"
 	"github.com/technoamaniac/silencio/internal/models"
 )
 
@@ -128,7 +129,7 @@ func TestRefreshForgetsOldDevices(t *testing.T) {
 	now := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
 	old, recent := now.Add(-retention-time.Hour), now.Add(-time.Hour)
 	tablet, stranger := netip.MustParseAddr("10.0.0.24"), netip.MustParseAddr("10.0.0.99")
-	full := make([]*models.Device, maxDevices)
+	full := make([]*models.Device, limits.Devices)
 	for i := range full {
 		seen := recent.Add(-time.Duration(i) * time.Second)
 		full[i] = &models.Device{IP: netip.AddrFrom4([4]byte{10, 1, byte(i >> 8), byte(i)}), LastSeen: &seen}
@@ -141,7 +142,7 @@ func TestRefreshForgetsOldDevices(t *testing.T) {
 		want  []*models.Device // The saved devices kept.
 	}{
 		{name: "unseen for thirty days", saved: []*models.Device{{IP: phone, LastSeen: &old}, {IP: tablet, LastSeen: &recent}}, want: []*models.Device{{IP: tablet}}},
-		{name: "full, so the most recently seen half stays", saved: full, full: true, want: full[:maxDevices/2]},
+		{name: "full, so the most recently seen half stays", saved: full, full: true, want: full[:limits.Devices/2]},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

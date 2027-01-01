@@ -12,14 +12,14 @@ import (
 
 	"github.com/technoamaniac/silencio/internal/activity"
 	"github.com/technoamaniac/silencio/internal/db"
+	"github.com/technoamaniac/silencio/internal/limits"
 	"github.com/technoamaniac/silencio/internal/models"
 )
 
 const (
-	retention      = 30 * 24 * time.Hour
-	flushInterval  = 10 * time.Second
-	stripes        = 16   // Parts the counts are split into by device, so devices don't wait for each other.
-	maxKeysPerHour = 1000 // The most hosts, devices, rules that decide and rules that rewrite an hour stores each, since clients choose them, rules by the requests they make: the first seen.
+	retention     = 30 * 24 * time.Hour
+	flushInterval = 10 * time.Second
+	stripes       = 16 // Parts the counts are split into by device, so devices don't wait for each other.
 )
 
 // counts is what has been counted of each kind, for one hour or one device in an hour.
@@ -82,7 +82,7 @@ func (h *hour) device(ip netip.Addr) *counts {
 	}
 
 	device := h.devices[ip]
-	if device == nil && len(h.devices) < maxKeysPerHour {
+	if device == nil && len(h.devices) < limits.KeysPerHour {
 		device = &counts{}
 		h.devices[ip] = device
 	}
@@ -360,7 +360,7 @@ func (r *Recorder) write(ctx context.Context, pending map[int64]*hour) error {
 func countsFor(rules map[ruleKey]*ruleCounts, ruleset, text string) *ruleCounts {
 	key := ruleKey{ruleset, text}
 	counted := rules[key]
-	if counted == nil && len(rules) < maxKeysPerHour {
+	if counted == nil && len(rules) < limits.KeysPerHour {
 		counted = &ruleCounts{}
 		rules[key] = counted
 	}
@@ -401,7 +401,7 @@ func appendRules(metrics []*models.Metric, key int64, rules map[ruleKey]*ruleCou
 
 // hasRoom reports whether counts has room for another key or already has key, looking it up only when full.
 func hasRoom[K comparable, V any](counts map[K]V, key K) bool {
-	if len(counts) < maxKeysPerHour {
+	if len(counts) < limits.KeysPerHour {
 		return true
 	}
 

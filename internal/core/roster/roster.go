@@ -15,6 +15,7 @@ import (
 	"github.com/technoamaniac/silencio/internal/activity"
 	"github.com/technoamaniac/silencio/internal/db"
 	"github.com/technoamaniac/silencio/internal/fault"
+	"github.com/technoamaniac/silencio/internal/limits"
 	"github.com/technoamaniac/silencio/internal/models"
 )
 
@@ -23,7 +24,6 @@ const (
 	refreshInterval = time.Hour // How often every hostname is looked up again and old devices are forgotten.
 	retention       = 30 * 24 * time.Hour
 	flushInterval   = 10 * time.Second
-	maxDevices      = 10000 // How many devices are kept before new ones wait for a refresh to forget the least recently seen half, so a flood of forged source addresses can't use up memory and disk.
 )
 
 // Roster is the set of devices seen, saved as they change; it is safe for concurrent use.
@@ -74,7 +74,7 @@ func (r *Roster) Record(event activity.Event) {
 
 	value, known := r.devices.Load(ip)
 	if !known {
-		if r.count.Load() >= maxDevices {
+		if r.count.Load() >= limits.Devices {
 			return
 		}
 
@@ -182,9 +182,9 @@ func (r *Roster) refresh(ctx context.Context) {
 	}
 
 	cutoff := r.now().Add(-retention)
-	if r.count.Load() >= maxDevices && len(saved) > maxDevices/2 {
+	if r.count.Load() >= limits.Devices && len(saved) > limits.Devices/2 {
 		slices.SortFunc(saved, func(a, b *models.Device) int { return seenAt(b).Compare(seenAt(a)) })
-		if half := seenAt(saved[maxDevices/2]); half.After(cutoff) {
+		if half := seenAt(saved[limits.Devices/2]); half.After(cutoff) {
 			cutoff = half
 		}
 	}

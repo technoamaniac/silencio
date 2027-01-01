@@ -11,6 +11,7 @@ import (
 
 	"github.com/technoamaniac/silencio/internal/db"
 	"github.com/technoamaniac/silencio/internal/fault"
+	"github.com/technoamaniac/silencio/internal/limits"
 	"github.com/technoamaniac/silencio/internal/models"
 )
 
@@ -20,9 +21,6 @@ const (
 
 	// AccessTokenLife is how long an access token works before the refresh token must be used.
 	AccessTokenLife = 15 * time.Minute
-
-	// MaxSessionsPerUser is how many sign-ins a user may have at once; a new one beyond it ends the oldest.
-	MaxSessionsPerUser = 10
 )
 
 // errSessionEnded is what a token that no live session has gets back.
@@ -38,7 +36,7 @@ type UserSession struct {
 
 // UserSessionManager keeps the sign-ins of callers who have proved who they are, and sends their tokens as cookies; it checks no passwords and finds no callers, which is the Authenticator's job.
 type UserSessionManager interface {
-	// CreateSession starts a session for caller, ending the user's oldest ones beyond MaxSessionsPerUser.
+	// CreateSession starts a session for caller, ending the user's oldest ones beyond limits.SessionsPerUser.
 	CreateSession(ctx context.Context, caller Caller) (*UserSession, error)
 
 	// RefreshSession swaps refreshToken for a new pair of tokens and ends the old refresh token; presenting one already swapped ends the whole sign-in, as it was probably copied.
@@ -159,14 +157,14 @@ func (m *userSessionManager) InvalidateSession(ctx context.Context, accessToken,
 	return nil
 }
 
-// endOldest ends the sessions of userID that are beyond MaxSessionsPerUser, the oldest first.
+// endOldest ends the sessions of userID that are beyond limits.SessionsPerUser, the oldest first.
 func (m *userSessionManager) endOldest(ctx context.Context, userID string) error {
 	sessions, err := m.db.Sessions.GetSessions(ctx, &db.GetSessionsInput{UserID: &userID})
 	if err != nil {
 		return fmt.Errorf("counting sessions: %w", err)
 	}
 
-	for _, old := range sessions[:max(0, len(sessions)-MaxSessionsPerUser)] {
+	for _, old := range sessions[:max(0, len(sessions)-limits.SessionsPerUser)] {
 		if err := m.db.Sessions.Delete(ctx, &db.DeleteSessionsInput{ID: &old.ID}); err != nil {
 			return fmt.Errorf("ending an old session: %w", err)
 		}

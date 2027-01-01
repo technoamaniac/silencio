@@ -1,10 +1,14 @@
 package activity
 
-import "sync"
+import (
+	"sync"
 
-// ring keeps the latest backlogSize events, event n in slot (n-1) % backlogSize, each slot behind its own lock so recorders only meet when it wraps; its zero value is empty and ready to use.
+	"github.com/technoamaniac/silencio/internal/limits"
+)
+
+// ring keeps the latest limits.LiveFeedEvents events, event n in slot (n-1) % limits.LiveFeedEvents, each slot behind its own lock so recorders only meet when it wraps; its zero value is empty and ready to use.
 type ring struct {
-	slots [backlogSize]slot
+	slots [limits.LiveFeedEvents]slot
 }
 
 // slot is one place in the ring.
@@ -35,5 +39,5 @@ func (r *ring) load(id int64) (Event, bool) {
 }
 
 func (r *ring) slot(id int64) *slot {
-	return &r.slots[(id-1)%backlogSize]
+	return &r.slots[(id-1)%limits.LiveFeedEvents]
 }

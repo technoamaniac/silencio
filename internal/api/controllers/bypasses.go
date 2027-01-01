@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"time"
 
+	"github.com/technoamaniac/silencio/internal/limits"
 	"github.com/technoamaniac/silencio/internal/models"
 	"github.com/technoamaniac/silencio/internal/services/bypasses"
 )
@@ -63,7 +64,7 @@ func (c *Bypasses) setBypass(w http.ResponseWriter, req *http.Request) {
 		Device  string `json:"device"`
 		Seconds int64  `json:"seconds"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, req.Body, maxBodyBytes)).Decode(&body); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, req.Body, limits.APIRequestBody)).Decode(&body); err != nil {
 		http.Error(w, `send {"device": ..., "seconds": ...}, with 0 seconds to bypass until you end it`, http.StatusBadRequest)
 
 		return

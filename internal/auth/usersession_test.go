@@ -9,6 +9,7 @@ import (
 
 	"github.com/technoamaniac/silencio/internal/db"
 	"github.com/technoamaniac/silencio/internal/fault"
+	"github.com/technoamaniac/silencio/internal/limits"
 	"github.com/technoamaniac/silencio/internal/models"
 )
 
@@ -110,7 +111,7 @@ func TestCreateSessionEndsTheOldestBeyondTheLimit(t *testing.T) {
 	m, a := newSessions(t, &clock)
 
 	var made []*UserSession
-	for range MaxSessionsPerUser + 2 {
+	for range limits.SessionsPerUser + 2 {
 		session, err := m.CreateSession(t.Context(), adminCaller(t, m))
 		if err != nil {
 			t.Fatal(err)
@@ -123,7 +124,7 @@ func TestCreateSessionEndsTheOldestBeyondTheLimit(t *testing.T) {
 	for i, session := range made {
 		_, err := a.Authenticate(t.Context(), session.AccessToken)
 		if wantLive := i >= 2; wantLive != (err == nil) {
-			t.Errorf("Authenticate(session %d of %d) = %v, want live = %v: only the newest %d are kept", i, len(made), err, wantLive, MaxSessionsPerUser)
+			t.Errorf("Authenticate(session %d of %d) = %v, want live = %v: only the newest %d are kept", i, len(made), err, wantLive, limits.SessionsPerUser)
 		}
 	}
 }

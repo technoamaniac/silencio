@@ -14,11 +14,11 @@ import (
 	"time"
 
 	"github.com/technoamaniac/silencio/internal/iprange"
+	"github.com/technoamaniac/silencio/internal/limits"
 )
 
 const (
 	cacheTTL          = time.Minute
-	maxCacheHosts     = 10_000
 	dialTimeout       = 5 * time.Second
 	dialFallbackDelay = 300 * time.Millisecond // As net.Dialer waits before racing the other address family.
 )
@@ -259,7 +259,7 @@ func (r *Resolver) LookupSinkhole(ctx context.Context, host string) ([]netip.Add
 func (r *Resolver) remember(host string, entry cachedAddrs) {
 	entry.expires = r.now().Add(cacheTTL)
 	r.mu.Lock()
-	if len(r.cache) >= maxCacheHosts {
+	if len(r.cache) >= limits.ResolvedHosts {
 		clear(r.cache)
 	}
 

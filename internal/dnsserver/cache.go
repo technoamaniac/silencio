@@ -13,10 +13,11 @@ import (
 	"time"
 
 	"github.com/miekg/dns"
+
+	"github.com/technoamaniac/silencio/internal/limits"
 )
 
 const (
-	cacheCapacity  = 10_000
 	cacheShards    = 256              // As in CoreDNS, so a write copies only a small map.
 	maxTTL         = time.Hour        // As CoreDNS's cache plugin caps answers.
 	maxNegativeTTL = 30 * time.Minute // And denials.
@@ -128,7 +129,7 @@ func (c *cache) put(query, reply *dns.Msg, now time.Time) *cacheEntry {
 	defer shard.writing.Unlock()
 
 	entries := maps.Clone(*shard.entries.Load())
-	if _, replacing := entries[key]; !replacing && len(entries) >= cacheCapacity/cacheShards {
+	if _, replacing := entries[key]; !replacing && len(entries) >= limits.DNSAnswers/cacheShards {
 		for victim := range entries {
 			delete(entries, victim)
 

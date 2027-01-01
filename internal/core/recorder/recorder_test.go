@@ -12,6 +12,7 @@ import (
 
 	"github.com/technoamaniac/silencio/internal/activity"
 	"github.com/technoamaniac/silencio/internal/db"
+	"github.com/technoamaniac/silencio/internal/limits"
 	"github.com/technoamaniac/silencio/internal/models"
 )
 
@@ -85,7 +86,7 @@ func TestRecordAndFlush(t *testing.T) {
 	}
 
 	// Then more new hosts, devices and rules than the hour has room for, while those it stores keep counting.
-	flood := maxKeysPerHour + 1
+	flood := limits.KeysPerHour + 1
 	for i := range flood {
 		byRule := http(now, activity.HTTPBlocked, fmt.Sprintf("n%d.example.net", i), "10.0.0.2", 0)
 		byRule.Rule, byRule.Ruleset = fmt.Sprintf("||n%d.example.net^", i), "Flood"
@@ -99,8 +100,8 @@ func TestRecordAndFlush(t *testing.T) {
 	r.Record(late)
 
 	hour := now.Unix() / 3600
-	if got := len(r.stripes[maphash.Comparable(r.seed, netip.MustParseAddr("10.0.0.2"))%stripes].pending[hour].hosts); got != maxKeysPerHour {
-		t.Errorf("hosts held for one device's hour = %d, want %d", got, maxKeysPerHour)
+	if got := len(r.stripes[maphash.Comparable(r.seed, netip.MustParseAddr("10.0.0.2"))%stripes].pending[hour].hosts); got != limits.KeysPerHour {
+		t.Errorf("hosts held for one device's hour = %d, want %d", got, limits.KeysPerHour)
 	}
 
 	if err := r.Flush(t.Context()); err != nil {
@@ -108,7 +109,7 @@ func TestRecordAndFlush(t *testing.T) {
 	}
 
 	// The rule hits are the rules that decide, then four that rewrite.
-	for name, want := range map[string]int{models.MetricHostBlocked: maxKeysPerHour, models.MetricDeviceBlocked: maxKeysPerHour, models.MetricRuleHits: maxKeysPerHour + 4} {
+	for name, want := range map[string]int{models.MetricHostBlocked: limits.KeysPerHour, models.MetricDeviceBlocked: limits.KeysPerHour, models.MetricRuleHits: limits.KeysPerHour + 4} {
 		rows, err := conn.Metrics.GetMetrics(t.Context(), &db.GetMetricsInput{First: hour, Last: hour, Names: []string{name}})
 		if err != nil || len(rows) != want {
 			t.Errorf("saved %s rows for the hour = %d (%v), want %d", name, len(rows), err, want)

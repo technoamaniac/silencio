@@ -8,9 +8,8 @@ import (
 	"github.com/technoamaniac/silencio/internal/auth"
 	"github.com/technoamaniac/silencio/internal/fault"
 	"github.com/technoamaniac/silencio/internal/iprange"
+	"github.com/technoamaniac/silencio/internal/limits"
 )
-
-const maxBodyBytes = 4 << 10
 
 // Sessions is the sign-in controller: it starts, refreshes and ends sessions.
 type Sessions struct {
@@ -38,7 +37,7 @@ func (c *Sessions) signIn(w http.ResponseWriter, req *http.Request) {
 		Username string `json:"username"`
 		Password string `json:"password"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, req.Body, maxBodyBytes)).Decode(&body); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, req.Body, limits.APIRequestBody)).Decode(&body); err != nil {
 		http.Error(w, "send {\"username\": ..., \"password\": ...}", http.StatusBadRequest)
 
 		return

@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/miekg/dns"
+
+	"github.com/technoamaniac/silencio/internal/limits"
 )
 
 // upstreamReply returns an upstream reply to an A query for example.net with rcode and records.
@@ -104,22 +106,22 @@ func TestCache(t *testing.T) {
 
 	t.Run("full cache makes room", func(t *testing.T) {
 		c := newCache()
-		for i := range 4 * cacheCapacity { // Enough that every shard fills.
+		for i := range 4 * limits.DNSAnswers { // Enough that every shard fills.
 			name := fmt.Sprintf("n%d.example.net.", i)
 			c.put(new(dns.Msg).SetQuestion(name, dns.TypeA), upstreamReply(dns.RcodeSuccess, aRecord(60)), time.Now())
 		}
 
 		total := 0
 		for i := range c.shards {
-			if n := len(*c.shards[i].entries.Load()); n > cacheCapacity/cacheShards {
-				t.Fatalf("shard %d holds %d entries, want at most %d", i, n, cacheCapacity/cacheShards)
+			if n := len(*c.shards[i].entries.Load()); n > limits.DNSAnswers/cacheShards {
+				t.Fatalf("shard %d holds %d entries, want at most %d", i, n, limits.DNSAnswers/cacheShards)
 			}
 
 			total += len(*c.shards[i].entries.Load())
 		}
 
-		if total != cacheCapacity/cacheShards*cacheShards {
-			t.Errorf("entries = %d, want every shard full, %d", total, cacheCapacity/cacheShards*cacheShards)
+		if total != limits.DNSAnswers/cacheShards*cacheShards {
+			t.Errorf("entries = %d, want every shard full, %d", total, limits.DNSAnswers/cacheShards*cacheShards)
 		}
 	})
 }

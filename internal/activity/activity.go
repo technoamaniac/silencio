@@ -10,13 +10,9 @@ import (
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
+
+	"github.com/technoamaniac/silencio/internal/limits"
 )
-
-// backlogSize is how many events a subscriber can replay or fall behind by, as many as the live page keeps.
-const backlogSize = 2000
-
-// maxText is the most bytes of an event's host, method, path, user agent or content type kept, as others choose them and every kept event holds them.
-const maxText = 1024
 
 // Event kinds.
 const (
@@ -159,10 +155,10 @@ func (s *Subscription) Ready() <-chan struct{} {
 	return s.ready
 }
 
-// Read appends the events not read yet to events, oldest first, without waiting; a reader more than backlogSize behind skips ahead.
+// Read appends the events not read yet to events, oldest first, without waiting; a reader more than limits.LiveFeedEvents behind skips ahead.
 func (s *Subscription) Read(events []Event) []Event {
 	last := s.log.lastID.Load()
-	for s.next = max(s.next, last-backlogSize+1); s.next <= last; s.next++ {
+	for s.next = max(s.next, last-limits.LiveFeedEvents+1); s.next <= last; s.next++ {
 		event, ok := s.log.recent.load(s.next)
 		if !ok {
 			break // Not stored yet, so read after its recorder's wake-up, or overwritten, so skipped by the next read.
@@ -200,13 +196,13 @@ func (s *Subscription) wake() {
 	}
 }
 
-// cut returns a copy of text's first maxText bytes, ending before a split character, or text itself if it is no longer, so a kept event never pins a long string.
+// cut returns a copy of text's first limits.EventText bytes, ending before a split character, or text itself if it is no longer, so a kept event never pins a long string.
 func cut(text string) string {
-	if len(text) <= maxText {
+	if len(text) <= limits.EventText {
 		return text
 	}
 
-	end := maxText
+	end := limits.EventText
 	for end > 0 && !utf8.RuneStart(text[end]) {
 		end--
 	}

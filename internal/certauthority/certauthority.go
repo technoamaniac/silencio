@@ -23,6 +23,7 @@ import (
 
 	"github.com/technoamaniac/silencio/internal/atomicfile"
 	"github.com/technoamaniac/silencio/internal/domains"
+	"github.com/technoamaniac/silencio/internal/limits"
 )
 
 const (
@@ -33,7 +34,6 @@ const (
 	leafRenewal   = 24 * time.Hour // A cached leaf is replaced once it is this close to expiring.
 	clockSkew     = 24 * time.Hour // Certificates start this far in the past so clients with slow clocks accept them.
 	maxNameLength = 48             // The most of a host's name a root's name keeps, so it fits the 64 characters of a common name (RFC 5280).
-	maxLeaves     = 10_000         // Cached leaves, so names made up below an intercepted domain can't use up memory, as the resolver caps its cache.
 )
 
 // Authority issues leaf certificates signed by silencio's root; it is safe for concurrent use.
@@ -137,7 +137,7 @@ func (a *Authority) GetCertificate(hello *tls.ClientHelloInfo) (*tls.Certificate
 
 	leaf = &tls.Certificate{Certificate: [][]byte{der}, PrivateKey: a.leafKey, Leaf: parsed}
 	a.mu.Lock()
-	if len(a.leaves) >= maxLeaves {
+	if len(a.leaves) >= limits.Leaves {
 		clear(a.leaves)
 	}
 

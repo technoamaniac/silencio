@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/technoamaniac/silencio/internal/domains"
+	"github.com/technoamaniac/silencio/internal/limits"
 )
 
 func TestLoadHostList(t *testing.T) {
@@ -84,7 +85,7 @@ notahost
 	}
 
 	var long strings.Builder
-	for i := range maxSkipped + 50 {
+	for i := range limits.SkippedLines + 50 {
 		fmt.Fprintf(&long, "||example.com/ad%d\n", i)
 	}
 
@@ -93,8 +94,8 @@ notahost
 		t.Fatal(err)
 	}
 
-	if len(rs.Skipped) != maxSkipped || rs.SkippedCount != maxSkipped+50 {
-		t.Errorf("LoadHostList() kept %d skipped lines of %d, want %d of %d", len(rs.Skipped), rs.SkippedCount, maxSkipped, maxSkipped+50)
+	if len(rs.Skipped) != limits.SkippedLines || rs.SkippedCount != limits.SkippedLines+50 {
+		t.Errorf("LoadHostList() kept %d skipped lines of %d, want %d of %d", len(rs.Skipped), rs.SkippedCount, limits.SkippedLines, limits.SkippedLines+50)
 	}
 
 	// A refused entry stops the read and leaves the whole list out.

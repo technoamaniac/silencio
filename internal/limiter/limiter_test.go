@@ -4,6 +4,8 @@ import (
 	"net/netip"
 	"testing"
 	"time"
+
+	"github.com/technoamaniac/silencio/internal/limits"
 )
 
 func TestAllow(t *testing.T) {
@@ -105,7 +107,7 @@ func TestAllowForgetsIdleClientsWhenFull(t *testing.T) {
 	clock := time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)
 	l := New(&Config{Rate: 1, Burst: 2, Now: func() time.Time { return clock }})
 
-	for i := range maxClients {
+	for i := range limits.LimitedClients {
 		l.Allow(netip.AddrFrom4([4]byte{10, byte(i >> 16), byte(i >> 8), byte(i)}))
 	}
 

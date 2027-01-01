@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"github.com/technoamaniac/silencio/internal/limits"
 )
 
 type fakeNamer struct{}
@@ -23,7 +25,7 @@ func TestRecordNumbersNamesAndForwards(t *testing.T) {
 	log := New(fakeNamer{}, sink)
 	log.Record(Event{Kind: KindHTTP, Host: "example.com", Action: HTTPBlocked})
 	log.Record(Event{Kind: KindDNS, Host: "example.net", Action: DNSForwarded})
-	log.Record(Event{Kind: KindHTTP, Host: "example.com", Action: HTTPAllowed, Path: "/" + strings.Repeat("é", maxText), UserAgent: strings.Repeat("a", 1<<20)})
+	log.Record(Event{Kind: KindHTTP, Host: "example.com", Action: HTTPAllowed, Path: "/" + strings.Repeat("é", limits.EventText), UserAgent: strings.Repeat("a", 1<<20)})
 
 	if len(sink.events) != 3 || sink.events[0].ID != 1 || sink.events[1].ID != 2 || sink.events[2].ID != 3 {
 		t.Fatalf("sink got %d events, want ids 1, 2 and 3", len(sink.events))
@@ -33,8 +35,8 @@ func TestRecordNumbersNamesAndForwards(t *testing.T) {
 		t.Errorf("event = %+v, want a name and a time", sink.events[0])
 	}
 
-	if long := sink.events[2]; len(long.Path) != maxText-1 || !utf8.ValidString(long.Path) || len(long.UserAgent) != maxText || long.Host != "example.com" {
-		t.Errorf("event with a long path and user agent kept %d and %d bytes (valid UTF-8: %v), want %d and %d, cut between characters", len(long.Path), len(long.UserAgent), utf8.ValidString(long.Path), maxText-1, maxText)
+	if long := sink.events[2]; len(long.Path) != limits.EventText-1 || !utf8.ValidString(long.Path) || len(long.UserAgent) != limits.EventText || long.Host != "example.com" {
+		t.Errorf("event with a long path and user agent kept %d and %d bytes (valid UTF-8: %v), want %d and %d, cut between characters", len(long.Path), len(long.UserAgent), utf8.ValidString(long.Path), limits.EventText-1, limits.EventText)
 	}
 }
 
@@ -49,8 +51,8 @@ func TestSubscribe(t *testing.T) {
 	}{
 		{name: "replays then streams", before: 3, after: 1, between: 1, wantIDs: []int64{2, 3, 4}},
 		{name: "nothing new", before: 2, after: 2, wantIDs: nil},
-		{name: "backlog is bounded", before: backlogSize + 10, wantSize: backlogSize},
-		{name: "a reader far behind skips to the oldest kept", between: backlogSize + 5, wantSize: backlogSize},
+		{name: "backlog is bounded", before: limits.LiveFeedEvents + 10, wantSize: limits.LiveFeedEvents},
+		{name: "a reader far behind skips to the oldest kept", between: limits.LiveFeedEvents + 5, wantSize: limits.LiveFeedEvents},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

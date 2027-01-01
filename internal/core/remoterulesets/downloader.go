@@ -28,9 +28,7 @@ import (
 )
 
 const (
-	// defaultMaxBytes leaves room for the largest lists, which hold millions of hosts.
-	defaultMaxBytes = 256 << 20
-	// fetchTimeout is long enough to download defaultMaxBytes over a slow line.
+	// fetchTimeout is long enough to download limits.RemoteRulesetBytes over a slow line.
 	fetchTimeout = 5 * time.Minute
 )
 
@@ -90,7 +88,7 @@ func New(ctx context.Context, cfg *Config) (*Downloader, error) {
 		return nil, err
 	}
 
-	d := &Downloader{cfg: cfg, now: time.Now, maxBytes: defaultMaxBytes}
+	d := &Downloader{cfg: cfg, now: time.Now, maxBytes: limits.RemoteRulesetBytes}
 	if err := d.sync(ctx); err != nil {
 		return nil, err
 	}
