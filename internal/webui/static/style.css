@@ -1836,8 +1836,7 @@ body [data-state="error"] > [data-when~="error"] {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .ev,
-  .live-dot {
+  .ev {
     animation: none;
   }
 
@@ -2380,30 +2379,6 @@ body [data-state="error"] > [data-when~="error"] {
 #freeze {
   min-width: 6.5rem;
   justify-content: center;
-}
-
-.status-pill[data-state="live"] {
-  background: var(--sunk);
-  color: var(--ink);
-}
-
-.live-dot {
-  width: 0.55rem;
-  height: 0.55rem;
-  border-radius: 50%;
-  background: var(--red);
-  animation: live-pulse 1.6s ease-out infinite;
-}
-
-@keyframes live-pulse {
-  0% {
-    box-shadow: 0 0 0 0 rgb(229 72 77 / 0.55);
-  }
-
-  70%,
-  100% {
-    box-shadow: 0 0 0 0.45rem rgb(229 72 77 / 0);
-  }
 }
 
 .skipped {

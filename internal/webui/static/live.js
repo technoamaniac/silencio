@@ -227,13 +227,9 @@ function start() {
   loadTotals();
   setInterval(() => !document.hidden && loadTotals(), 30000);
 
-  // The stream: EventSource reconnects by itself and resumes with Last-Event-ID.
+  // The stream: EventSource reconnects by itself and resumes with Last-Event-ID; a note shows only while it is down.
   const stream = $("stream");
-  const setStream = (state) => {
-    stream.dataset.state = state;
-    stream.replaceChildren(state === "live" ? h("span", { class: "live-dot", "aria-hidden": "true" }) : icon("reload"), state === "live" ? "Live" : "Reconnecting…");
-  };
-  setStream("reconnecting");
+  stream.replaceChildren(icon("reload"), "Reconnecting…");
   let source;
   let renewed = false;
   const connect = () => {
@@ -241,10 +237,10 @@ function start() {
     source = new EventSource("/api/events");
     source.addEventListener("open", () => {
       renewed = false;
-      setStream("live");
+      stream.hidden = true;
     });
     source.addEventListener("error", async () => {
-      setStream("reconnecting");
+      stream.hidden = false;
       // A refused stream is closed for good, usually as the access token ended: renew it, once, and connect again.
       if (source.readyState === EventSource.CLOSED && !renewed) {
         renewed = true;
