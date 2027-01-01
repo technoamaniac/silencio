@@ -23,7 +23,7 @@ The line below them says how many sites your rulesets name: the first three coun
 
 The chart splits blocked, cleaned and let through by hour or day.
 
-## Bypass silencio
+## Bypass filtering
 
 The red shield beside the ranges lets every device go around silencio for 5 minutes, an hour or until you end it, as if it weren't there: nothing is blocked or cleaned. Use it to check whether silencio is behind something that broke. While it lasts, the shield is filled red and a red note on every page says until when; open the shield to **End bypass**. To bypass one device instead, use [Devices](devices.md).
 

@@ -342,7 +342,7 @@ export async function boot(active, { admin = false } = {}) {
     // The status is open to everyone, so it never says an access token has ended; a browser that signed in before tries its refresh token.
     if (!status.admin?.signedIn && (await renew(started))) status = await getJSON("/api/status");
   } catch {
-    main.prepend(h("p", { class: "note warn", role: "alert" }, icon("warn"), h("p", {}, "Couldn't reach silencio. Reload the page.")));
+    main.prepend(h("p", { class: "note warn", role: "alert" }, icon("warn"), h("p", {}, "Couldn't reach the server. Reload the page.")));
   }
 
   const signedIn = Boolean(status?.admin?.signedIn);
@@ -474,7 +474,7 @@ async function bypassBanner(active) {
       h(
         "p",
         {},
-        h("strong", {}, `Every device is bypassing silencio ${bypassUntil(all)}. `),
+        h("strong", {}, `Every device is bypassing filtering ${bypassUntil(all)}. `),
         "Nothing is blocked or cleaned. ",
         active === "overview" ? "The red shield ends it." : h("a", { href: "/overview/" }, "End it on Overview"),
       ),
@@ -496,7 +496,7 @@ function banner(state) {
       "p",
       {},
       h("strong", {}, "This device isn't set up. "),
-      state === "other" ? "It uses a different silencio for DNS than this one. " : "It isn't using silencio for DNS or doesn't trust its certificate yet. ",
+      state === "other" ? "It uses a different server like this one for DNS. " : "It isn't using this server for DNS or doesn't trust its certificate yet. ",
       h("a", { href: "/setup/" }, "Open Setup"),
     ),
     dismiss,

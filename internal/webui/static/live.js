@@ -12,7 +12,7 @@ function start() {
     { title: "Address lookups", kind: "DNS", about: "A device asked where a site is before visiting it.", actions: ["steered", "denied", "bypassed", "forwarded", "failed"] },
   ];
   // What each action is called on screen, in words anyone can follow; the API keeps its own names.
-  const labels = { blocked: "emptied", aborted: "cut off", rewritten: "cleaned", allowed: "let through", steered: "sent to silencio", denied: "site blocked", bypassed: "bypassed", forwarded: "passed on", failed: "no answer" };
+  const labels = { blocked: "emptied", aborted: "cut off", rewritten: "cleaned", allowed: "let through", steered: "sent for filtering", denied: "site blocked", bypassed: "bypassed", forwarded: "passed on", failed: "no answer" };
   const allActions = groups.flatMap((group) => group.actions);
   // Address lookups are many, so they start hidden, except the few a rule blocked and those of devices bypassing silencio, which are all a bypass leaves to see.
   const hiddenAtFirst = groups[1].actions.filter((name) => name !== "denied" && name !== "bypassed");
@@ -197,7 +197,7 @@ function start() {
     }
 
     for (const { name, chip, count } of chips) count.textContent = number(counts[name]);
-    $("since").textContent = `History since ${clockShort(firstTime)} · clears when silencio restarts`;
+    $("since").textContent = `History since ${clockShort(firstTime)} · clears on restart`;
     const select = $("device");
     const current = select.value;
     select.replaceChildren(h("option", { value: "" }, "All devices"), ...[...devices].map(([ip, name]) => h("option", { value: ip }, name)));
@@ -266,23 +266,23 @@ function start() {
   const notes = {
     blocked: "Blocked with an empty reply, so the app carried on as if there was nothing to show.",
     aborted: "Blocked by cutting the connection, so the app saw a network error; some apps only give up on an error.",
-    allowed: "No rule matched, so silencio let this through unchanged.",
-    forwarded: "silencio doesn't filter this site, so it looked it up as usual.",
-    steered: "silencio gave its own address for this site, so the device connects to silencio, which checks each request against your rules.",
+    allowed: "No rule matched, so this went through unchanged.",
+    forwarded: "This site isn't filtered, so it was looked up as usual.",
+    steered: "The device was sent here instead of to the real site, so each request is checked against your rules.",
     denied: "Blocked before the device could connect: a rule blocks this whole site.",
-    bypassed: "This device is bypassing silencio, so it looked this site up as usual and connects to it directly, unfiltered.",
+    bypassed: "This device is bypassing filtering, so it looked this site up as usual and connects to it directly.",
     failed: "The lookup got no answer, so the device may not have reached this site.",
   };
   // What each action means in general, for the legend; notes say what happened to one event.
   const meanings = {
     blocked: ["A rule blocked it with an empty reply, so the app shows nothing there. Only rules ending in ", h("code", {}, "$redirect=nooptext"), " do this."],
     aborted: "A rule blocked it by dropping the connection, so the app sees a network error. Blocking rules do this unless they ask for an empty reply.",
-    rewritten: "silencio removed ads or other unwanted parts from the reply before the app got it.",
+    rewritten: "Ads or other unwanted parts were removed from the reply before the app got it.",
     allowed: "No rule applied, or the cleaning rules found nothing to remove, so it went through unchanged.",
-    steered: "silencio gave its own address instead of the real one, so the device connects to silencio, which checks each request against your rules. Nothing is blocked yet; each request shows up as its own row.",
-    denied: "silencio gave no address, because a rule blocks the whole site, so the device can't connect at all.",
-    bypassed: "The device is bypassing silencio, set on Overview or Devices, so silencio looked the site up as usual and the device connects to it directly, unfiltered, until the bypass ends.",
-    forwarded: "silencio doesn't filter this site, so it looked it up as usual and stays out of the way.",
+    steered: "The device was sent here instead of to the real site, so each request is checked against your rules. Nothing is blocked yet; each request shows up as its own row.",
+    denied: "The lookup got no address, because a rule blocks the whole site, so the device can't connect at all.",
+    bypassed: "The device is bypassing filtering, set on Overview or Devices, so the site was looked up as usual and the device connects to it directly until the bypass ends.",
+    forwarded: "This site isn't in your rulesets, so it was looked up as usual and left alone.",
     failed: "The lookup got no answer, so the device may not reach the site.",
   };
   function openLegend() {
@@ -299,7 +299,7 @@ function start() {
         "div",
         { class: "sheet-body" },
         h("div", { class: "sheet-head" }, h("h2", { id: "sheet-title", class: "plain" }, "What these mean"), closeButton(sheet)),
-        h("p", { class: "muted" }, "silencio only acts on the sites in your rulesets. Tap any row to see why it happened."),
+        h("p", { class: "muted" }, "Only the sites in your rulesets are filtered. Tap any row to see why it happened."),
         ...groups.map(group),
       ),
     );
@@ -336,7 +336,7 @@ function start() {
     if (event.method) details.push(["Request", `${event.method} ${event.path}`, true]);
     if (event.proto) details.push(["Protocol", event.proto]);
     if (event.userAgent) details.push(["User agent", event.userAgent, true]);
-    if (event.status) details.push(["Reply", event.action === "blocked" ? `${event.status}, answered by silencio` : `${event.status}${event.contentType ? ` · ${event.contentType}` : ""}`, true]);
+    if (event.status) details.push(["Reply", event.action === "blocked" ? `${event.status}, answered in place of the site` : `${event.status}${event.contentType ? ` · ${event.contentType}` : ""}`, true]);
     if (event.upstreamMs != null && event.status && event.action !== "blocked") details.push(["Upstream took", `${event.upstreamMs} ms`]);
     if (event.sizeBefore) details.push(["Body", `${size(event.sizeBefore)} → ${size(event.sizeAfter)} (${event.sizeBefore - event.sizeAfter} bytes removed)`]);
     if (event.qtype) details.push(["Query type", event.qtype, true]);
@@ -354,9 +354,9 @@ function start() {
       ...rewrites.map((run) => ruleCard(run.rule, outcome(run), run.ruleset, !run.removed)),
     ];
     let note = notes[event.action];
-    if (event.action === "rewritten") note = `silencio removed ${items(event.removed ?? 0)} from this before the app got it.`;
+    if (event.action === "rewritten") note = `${items(event.removed ?? 0)} removed from this before the app got it.`;
     else if (event.action === "allowed" && event.rule) note = "An exception rule let this through unchanged.";
-    else if (event.action === "allowed" && rewrites.length) note = anyFailed ? "A cleaning rule failed, so silencio sent the reply unchanged." : "The cleaning rules found nothing to remove, so the reply went through unchanged.";
+    else if (event.action === "allowed" && rewrites.length) note = anyFailed ? "A cleaning rule failed, so the reply went through unchanged." : "The cleaning rules found nothing to remove, so the reply went through unchanged.";
     const fieldList = (rows) => h("dl", { class: "fields" }, ...rows.flatMap(([name, value, mono]) => [h("dt", {}, name), h("dd", { class: mono ? "mono" : false }, value)]));
     sheet.replaceChildren(
       h(

@@ -42,14 +42,14 @@ function row(device, bypass) {
       { class: "cell main" },
       h("strong", {}, name),
       device.hostname ? h("span", { class: "mono" }, device.ip) : null,
-      bypass ? h("span", { class: "bypassing" }, icon("bypassed"), `Bypassing silencio ${bypassUntil(bypass)}`) : null,
+      bypass ? h("span", { class: "bypassing" }, icon("bypassed"), `Bypassing ${bypassUntil(bypass)}`) : null,
     ),
     h("span", { class: "cell" }, "Last seen", h("strong", {}, device.lastSeen ? ago(device.lastSeen) : "never")),
     h("span", { class: "cell" }, "Today", h("strong", {}, `${number(device.today.blocked)} blocked · ${number(device.today.rewritten)} cleaned`)),
     h(
       "span",
       { class: "actions" },
-      bypass ? endBypassButton(device.ip, `End bypass for ${name}`) : bypassMenu(device.ip, { label: "Bypass", title: `Bypass silencio for ${name}` }),
+      bypass ? endBypassButton(device.ip, `End bypass for ${name}`) : bypassMenu(device.ip, { label: "Bypass", title: `Bypass filtering for ${name}` }),
       h("button", { class: "button plain compact", type: "button", "aria-label": `Forget ${name}`, onclick: forget }, icon("removed"), "Forget"),
     ),
   );

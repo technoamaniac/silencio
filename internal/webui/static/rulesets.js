@@ -37,7 +37,7 @@ function showStatus(status) {
       h(
         "div",
         {},
-        h("p", {}, h("strong", {}, "Your latest ruleset changes have a mistake."), " silencio keeps using the rules it had before. Fix the file and it loads within a minute."),
+        h("p", {}, h("strong", {}, "Your latest ruleset changes have a mistake."), " The rules from before stay in use. Fix the file and it loads within a minute."),
         h("details", { class: "tech" }, h("summary", {}, "Technical details"), h("code", {}, status.error)),
       ),
     ),
@@ -71,7 +71,7 @@ function show(sets, subs) {
     if (!loaded.has(sub.key)) rows.push(row(h("strong", {}, "Not loaded yet"), h("span", { class: "source-chip" }, "remote"), "0", [], 0, sub));
   }
 
-  list.replaceChildren(...(rows.length ? rows : [h("p", { class: "muted" }, "No rulesets are loaded, so silencio isn't filtering any site.")]));
+  list.replaceChildren(...(rows.length ? rows : [h("p", { class: "muted" }, "No rulesets are loaded, so no site is filtered.")]));
 }
 
 // row is one ruleset: its name and source, how many sites it covers and, for the admin, its remote ruleset; what needs a look is one line that opens to the details, where skipped holds the first few of the skippedCount lines ignored.
@@ -191,10 +191,10 @@ function checkForm() {
           ? note(" is blocked, so devices can't reach it.", [h("li", {}, h("strong", {}, found.blocked.list), " blocks it with ", h("code", {}, found.blocked.entry))])
           : found.intercepted
             ? note(
-                " is filtered by silencio.",
+                " is filtered.",
                 found.matches.map((m) => h("li", {}, h("strong", {}, m.list), m.entry === found.host ? "" : ` lists ${m.entry}, which covers it`)),
               )
-            : h("div", { class: "note ok" }, icon("ok"), h("p", {}, h("strong", {}, found.host), " isn't in any ruleset, so silencio leaves it alone.")),
+            : h("div", { class: "note ok" }, icon("ok"), h("p", {}, h("strong", {}, found.host), " isn't in any ruleset, so it's left alone.")),
       );
     } catch (err) {
       if (err.name !== "AbortError") result.replaceChildren(h("p", { class: "note warn" }, icon("warn"), h("p", {}, err.status === 400 ? "Enter a site such as example.com." : "Couldn't check that site.")));

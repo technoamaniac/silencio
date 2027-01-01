@@ -56,7 +56,7 @@ async function showBypass() {
   }
 
   const all = bypasses.find((bypass) => bypass.kind === "every_device");
-  const title = all ? `Every device is bypassing silencio ${bypassUntil(all)}` : "Bypass silencio on every device";
+  const title = all ? `Every device is bypassing filtering ${bypassUntil(all)}` : "Bypass filtering on every device";
   const menu = bypassMenu("all", { title, bypassing: Boolean(all) });
   menu.id = "bypass";
   document.getElementById("bypass")?.remove();
@@ -84,14 +84,14 @@ function draw(data) {
   const tile = (name, iconName, value, about) =>
     h("div", { class: "tile" }, h("span", { class: "label" }, icon(iconName), name, info(about)), h("span", { class: "number" }, number(value)));
   document.getElementById("tiles").replaceChildren(
-    tile("Blocked", "blocked", totals.blocked + totals.aborted + totals.dnsDenied, "Requests silencio stopped: cut off, emptied, or to a site a rule blocks whole."),
-    tile("Cleaned", "rewritten", totals.rewritten, "Replies silencio removed ads or other parts from before the app got them."),
+    tile("Blocked", "blocked", totals.blocked + totals.aborted + totals.dnsDenied, "Requests stopped: cut off, emptied, or to a site a rule blocks whole."),
+    tile("Cleaned", "rewritten", totals.rewritten, "Replies that had ads or other parts removed before the app got them."),
     tile("Let through", "allowed", totals.allowed, "Requests to sites in your rulesets that no rule changed, sent on as they were."),
-    tile("DNS lookups", "dns", totals.dnsQueries, "Every time a device asked silencio where a site is, for any site, in your rulesets or not."),
+    tile("DNS lookups", "dns", totals.dnsQueries, "Every time a device asked where a site is, for any site, in your rulesets or not."),
   );
   // Blocked, cleaned and let through cover only the sites in the rulesets; lookups cover every site.
   const sites = loaded.hosts === 1 ? "1 site" : `${number(loaded.hosts)} sites`;
-  document.getElementById("scope").replaceChildren("Blocked, cleaned and let through count only the ", h("a", { href: "/rulesets/" }, `${sites} in your rulesets`), ". silencio leaves every other site alone.");
+  document.getElementById("scope").replaceChildren("Blocked, cleaned and let through count only the ", h("a", { href: "/rulesets/" }, `${sites} in your rulesets`), ". Every other site is left alone.");
 
   const stack = (bucket) => ({ blocked: bucket.blocked + bucket.aborted + bucket.dnsDenied, rewritten: bucket.rewritten, allowed: bucket.allowed });
   const max = Math.max(1, ...buckets.map((bucket) => Object.values(stack(bucket)).reduce((a, b) => a + b, 0)));

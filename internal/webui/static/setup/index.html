@@ -28,22 +28,22 @@
           <section class="intro">
             <h1>Set up this device</h1>
             <p>
-              Two things make silencio work: this device must trust silencio's certificate and use silencio as its DNS server.
+              Two things make filtering work: this device must trust this server's certificate and use it as its DNS server.
               You only need to do this once per device.
             </p>
             <p class="muted">
-              silencio only acts on the sites in your rulesets. Every other site is looked up through your usual DNS, and silencio never sees the visit.
+              Only the sites in your rulesets are filtered. Every other site is looked up through your usual DNS, and its visits never pass through here.
             </p>
             <a class="pill" id="summary" href="#check" data-state="checking">
               <span data-when="checking">Checking this device…</span>
               <span data-when="ok"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8 12.5l3 3 5-6"/></svg>This device is ready</span>
               <span data-when="dns"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17.5v.5"/></svg>Not ready yet. Follow the steps</span>
-              <span data-when="other"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17.5v.5"/></svg>Using a different silencio</span>
+              <span data-when="other"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17.5v.5"/></svg>Using a different server</span>
               <span data-when="error">Couldn't load details</span>
             </a>
             <noscript>
               <p class="note warn">
-                Without JavaScript the fingerprint and the check are unavailable. The download still works, and silencio's address is the one in this page's address bar.
+                Without JavaScript the fingerprint and the check are unavailable. The download still works, and this server's address is the one in this page's address bar.
               </p>
             </noscript>
           </section>
@@ -54,7 +54,7 @@
                 <span class="step-number" aria-hidden="true">1</span>
                 <h2>Trust the certificate</h2>
               </div>
-              <p>Download it, then install it and turn on full trust. Without that, this device will refuse silencio's connections.</p>
+              <p>Download it, then install it and turn on full trust. Without that, this device will refuse connections to filtered sites.</p>
               <a class="button big" href="/ca.crt" download>
                 <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 11l5 5 5-5M5 20h14"/></svg>
                 Download certificate
@@ -86,7 +86,7 @@
                   <li>Open Settings, Security (sometimes Security &amp; privacy, then More security settings), then Encryption &amp; credentials.</li>
                   <li>Tap Install a certificate, then CA certificate, confirm the warning and pick the file you downloaded.</li>
                 </ol>
-                <p class="small muted">Menu names vary by maker. Many apps don't trust certificates you add yourself, so silencio can't filter them.</p>
+                <p class="small muted">Menu names vary by maker. Many apps don't trust certificates you add yourself, so they can't be filtered.</p>
               </div>
             </details>
             <details class="platform">
@@ -143,9 +143,9 @@
             <li class="card" id="step-2">
               <div class="step-head">
                 <span class="step-number" aria-hidden="true">2</span>
-                <h2>Use silencio for DNS</h2>
+                <h2>Use this server for DNS</h2>
               </div>
-              <p>Set this device's DNS server to silencio's address. silencio answers for the sites in your rulesets and passes every other lookup on to your network's usual DNS.</p>
+              <p>Set this device's DNS server to this server's address. It answers for the sites in your rulesets and passes every other lookup on to your network's usual DNS.</p>
 
               <div class="field">
                 <span class="field-label">DNS server</span>
@@ -166,10 +166,10 @@
               <div class="platform-body">
                 <ol>
                   <li>Open Settings, then Wi-Fi, and tap the info button next to the connected network.</li>
-                  <li>Tap Configure DNS, choose Manual, delete every server listed, IPv6 ones included, and add silencio's address.</li>
+                  <li>Tap Configure DNS, choose Manual, delete every server listed, IPv6 ones included, and add this server's address.</li>
                   <li>Tap Save. Repeat on every Wi-Fi network where you want filtering.</li>
                 </ol>
-                <p class="small muted">If silencio stops, this device can't look up any names until you undo this step.</p>
+                <p class="small muted">If this server stops, this device can't look up any names until you undo this step.</p>
               </div>
             </details>
             <details class="platform">
@@ -180,10 +180,10 @@
               <div class="platform-body">
                 <ol>
                   <li>Open Settings, then Wi-Fi, and open the connected network's settings (sometimes under Advanced or Modify).</li>
-                  <li>Set IP settings to Static, keep the address it fills in and enter silencio's address as DNS 1. Clear DNS 2.</li>
-                  <li>Turn off Private DNS under Network settings, or it skips silencio.</li>
+                  <li>Set IP settings to Static, keep the address it fills in and enter this server's address as DNS 1. Clear DNS 2.</li>
+                  <li>Turn off Private DNS under Network settings, or it skips this server.</li>
                 </ol>
-                <p class="small muted">If silencio stops, this device can't look up any names until you undo this step.</p>
+                <p class="small muted">If this server stops, this device can't look up any names until you undo this step.</p>
               </div>
             </details>
             <details class="platform">
@@ -194,10 +194,10 @@
               <div class="platform-body">
                 <ol>
                   <li>Open System Settings, then Wi-Fi (or Network for Ethernet), and click Details next to the connected network.</li>
-                  <li>Choose DNS, remove every server listed, IPv6 ones included, with the minus button and add silencio's address.</li>
+                  <li>Choose DNS, remove every server listed, IPv6 ones included, with the minus button and add this server's address.</li>
                   <li>Click OK. Turn off Limit IP address tracking for this network if it's on.</li>
                 </ol>
-                <p class="small muted">If silencio stops, this device can't look up any names until you undo this step.</p>
+                <p class="small muted">If this server stops, this device can't look up any names until you undo this step.</p>
               </div>
             </details>
             <details class="platform">
@@ -208,10 +208,10 @@
               <div class="platform-body">
                 <ol>
                   <li>Open Settings, Network &amp; internet, then Wi-Fi or Ethernet, and choose the connection's hardware properties.</li>
-                  <li>Next to DNS server assignment choose Edit, switch to Manual, turn on IPv4 and enter silencio's address as Preferred DNS. Leave DNS over HTTPS off.</li>
-                  <li>Turn IPv6 DNS off too, or clear its servers, so Windows can't skip silencio.</li>
+                  <li>Next to DNS server assignment choose Edit, switch to Manual, turn on IPv4 and enter this server's address as Preferred DNS. Leave DNS over HTTPS off.</li>
+                  <li>Turn IPv6 DNS off too, or clear its servers, so Windows can't skip this server.</li>
                 </ol>
-                <p class="small muted">If silencio stops, this device can't look up any names until you undo this step.</p>
+                <p class="small muted">If this server stops, this device can't look up any names until you undo this step.</p>
               </div>
             </details>
             <details class="platform">
@@ -222,10 +222,10 @@
               <div class="platform-body">
                 <ol>
                   <li>Open the network settings for your connection, then its IPv4 tab.</li>
-                  <li>Turn off automatic DNS and enter silencio's address. Do the same on the IPv6 tab, or leave its DNS empty.</li>
+                  <li>Turn off automatic DNS and enter this server's address. Do the same on the IPv6 tab, or leave its DNS empty.</li>
                   <li>Reconnect. With NetworkManager on the command line: <code>nmcli connection modify &lt;name&gt; ipv4.dns &lt;address&gt; ipv4.ignore-auto-dns yes</code>.</li>
                 </ol>
-                <p class="small muted">If silencio stops, this device can't look up any names until you undo this step.</p>
+                <p class="small muted">If this server stops, this device can't look up any names until you undo this step.</p>
               </div>
             </details>
               </div>
@@ -245,8 +245,8 @@
               <div class="state" data-when="ok" role="status">
                 <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8 12.5l3 3 5-6"/></svg>
                 <div>
-                  <p class="state-title">This device trusts silencio</p>
-                  <p>The certificate is trusted and this device uses silencio for DNS. Some apps don't trust added certificates, so silencio can't filter them.</p>
+                  <p class="state-title">This device is set up</p>
+                  <p>The certificate is trusted and this device uses this server for DNS. Some apps don't trust added certificates, so they can't be filtered.</p>
                 </div>
               </div>
 
@@ -254,15 +254,15 @@
                 <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17.5v.5"/></svg>
                 <div>
                   <p class="state-title">This device isn't ready</p>
-                  <p>It couldn't make a trusted connection to silencio by name. Common causes:</p>
+                  <p>It couldn't make a trusted connection to this server by name. Common causes:</p>
                 </div>
               </div>
 
               <div class="state" data-when="other" role="status">
                 <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17.5v.5"/></svg>
                 <div>
-                  <p class="state-title">This device uses a different silencio</p>
-                  <p>Its DNS server is another silencio, not this one. Set the address in step 2 as its DNS server, then check again.</p>
+                  <p class="state-title">This device uses a different server</p>
+                  <p>Its DNS server is another server like this one. Set the address in step 2 as its DNS server, then check again.</p>
                 </div>
               </div>
 
@@ -274,7 +274,7 @@
 
               <div class="state" data-when="error" role="status">
                 <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17.5v.5"/></svg>
-                <p>Couldn't load details from silencio. Reload the page.</p>
+                <p>Couldn't load the details. Reload the page.</p>
               </div>
 
               <button class="button quiet" type="button" id="recheck">

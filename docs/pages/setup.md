@@ -20,7 +20,7 @@ For a site in your rulesets, silencio answers the lookup with its own address an
 - **Apps that ignore added certificates,** as many mobile apps do, can't be filtered either.
 - **Devices that skip your DNS server** (private DNS, DNS over HTTPS, iCloud Private Relay) never get silencio's answer.
 - **"This device isn't ready":** the certificate isn't installed or fully trusted, or the DNS server isn't silencio. Redo the step the page names.
-- **"This device uses a different silencio":** its DNS server is another silencio. Use this one's address in step 2.
+- **"This device uses a different server":** its DNS server is another silencio. Use this one's address in step 2.
 - **If silencio stops,** devices using it can't look up any site until it is back or you undo step 2.
 
 More in the README's [Limits](../../README.md#limits).
