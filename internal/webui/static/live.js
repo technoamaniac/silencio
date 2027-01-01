@@ -271,18 +271,21 @@ function start() {
     failed: "The lookup got no answer, so the device may not have reached this site.",
   };
   const items = (n) => `${n} ${n === 1 ? "item" : "items"}`;
-  // ruleCard shows one rule as a card: what it did first, then its ruleset and a button that copies it, then the rule itself.
+  // ruleCard shows one rule as a card: what it did beside its ruleset, then the rule beside a button that copies it.
   function ruleCard(text, outcome, ruleset, quiet = false) {
-    const button = h("button", { class: "button plain compact", type: "button" }, icon("copy"), "Copy");
+    const button = h("button", { class: "icon-button", type: "button", "aria-label": "Copy rule", title: "Copy rule" }, icon("copy"));
     button.addEventListener("click", () => {
-      button.lastChild.textContent = copy(text) ? "Copied" : "Press and hold the rule to copy";
+      const copied = copy(text);
+      button.replaceChildren(icon(copied ? "ok" : "copy"));
+      button.title = copied ? "Copied" : "Press and hold the rule to copy";
+      button.setAttribute("aria-label", button.title);
     });
 
     return h(
       "li",
       { class: "rule-card" },
-      h("div", { class: "rule-head" }, h("div", {}, h("strong", { class: quiet ? "muted" : false }, outcome), ruleset ? h("span", { class: "muted small" }, `from ${ruleset}`) : null), button),
-      h("code", { class: "rule-text" }, text),
+      h("div", { class: "rule-row" }, h("strong", { class: quiet ? "muted" : false }, outcome), ruleset ? h("span", { class: "ruleset-tag" }, icon("rules"), ruleset) : null),
+      h("div", { class: "rule-row" }, h("code", { class: "rule-text" }, text), button),
     );
   }
   const size = (bytes) => (bytes < 1024 ? `${bytes} B` : bytes < 1 << 20 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / (1 << 20)).toFixed(1)} MB`);
