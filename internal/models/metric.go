@@ -14,10 +14,11 @@ const (
 	MetricAllowed         = "allowed"
 	MetricRemoved         = "removed"
 	MetricDNSQueries      = "dns_queries"
-	MetricHostBlocked     = "host_blocked"
+	MetricDNSDenied       = "dns_denied"   // Sites looked up that a rule blocks outright, counted by their A lookups; also counted in MetricDNSQueries.
+	MetricHostBlocked     = "host_blocked" // Requests blocked or aborted and lookups denied, keyed by host, as is MetricDeviceBlocked by device.
 	MetricDeviceBlocked   = "device_blocked"
 	MetricDeviceRewritten = "device_rewritten"
-	MetricRuleHits        = "rule_hits"    // Requests a blocking rule or exception decided, or responses a rewrite rule ran on, keyed by RuleKey.
+	MetricRuleHits        = "rule_hits"    // Requests a blocking rule or exception decided, lookups it denied, or responses a rewrite rule ran on, keyed by RuleKey.
 	MetricRuleRemoved     = "rule_removed" // Items a rewrite rule removed, keyed by RuleKey.
 )
 

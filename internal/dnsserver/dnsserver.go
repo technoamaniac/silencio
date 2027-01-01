@@ -1,4 +1,4 @@
-// Package dnsserver answers DNS for intercepted hosts with silencio's own address, or with the upstream's answer when it blocks them, and forwards every other query upstream, caching the answers.
+// Package dnsserver answers DNS for intercepted hosts with silencio's own address, with no usable address when a rule blocks them outright or with the upstream's answer when it does, and forwards every other query upstream, caching the answers.
 package dnsserver
 
 import (
@@ -17,6 +17,7 @@ import (
 
 	"github.com/technoamaniac/silencio/internal/activity"
 	"github.com/technoamaniac/silencio/internal/iprange"
+	"github.com/technoamaniac/silencio/internal/rule"
 )
 
 const (
@@ -38,6 +39,11 @@ type Domains interface {
 	IsIntercepted(host string) bool
 }
 
+// Rules finds the rule that drops every request to a host.
+type Rules interface {
+	BlocksHost(host string) (rule.Rule, bool)
+}
+
 // Recorder is told about every lookup; it must not block.
 type Recorder interface {
 	Record(activity.Event)
@@ -56,6 +62,7 @@ type Resolver interface {
 // Config holds the addresses silencio answers with, where IPv6 may be invalid to leave AAAA answers empty, and the servers other queries go to, where none means refusing them; Recorder may be nil.
 type Config struct {
 	Domains        Domains
+	Rules          Rules // When set, an intercepted host one of its rules blocks outright is answered with 0.0.0.0 and ::, as AdGuard Home does, so devices never connect.
 	IPv4           netip.Addr
 	IPv6           netip.Addr
 	Upstream       []netip.AddrPort
@@ -130,7 +137,7 @@ func (s *Server) Serve(ctx context.Context, packetConns []net.PacketConn, listen
 	return err
 }
 
-// answer replies with silencio's address for intercepted hosts and with no records for their HTTPS and SVCB, so clients can't switch to ECH, and forwards everything else.
+// answer replies with silencio's address for intercepted hosts, or none for those a rule blocks outright, and with no records for their HTTPS and SVCB, so clients can't switch to ECH, and forwards everything else.
 func (s *Server) answer(ctx context.Context, w dns.ResponseWriter, query *dns.Msg) {
 	// Others get no reply at all, as dnsmasq's --local-service, so silencio can't be used to amplify floods of spoofed queries.
 	client, _ := netip.ParseAddrPort(w.RemoteAddr().String())
@@ -163,13 +170,10 @@ func (s *Server) answer(ctx context.Context, w dns.ResponseWriter, query *dns.Ms
 	name := strings.TrimSuffix(strings.ToLower(question.Name), ".")
 	action := activity.DNSForwarded
 	var wire []byte
+	var denying *rule.Rule
 	switch {
 	case question.Qclass == dns.ClassINET && s.cfg.Domains.IsIntercepted(name):
-		reply, steered := s.steer(ctx, query, name)
-		action, wire = activity.DNSForwarded, pack(reply)
-		if steered {
-			action = activity.DNSSteered
-		}
+		action, wire, denying = s.answerIntercepted(ctx, query, name)
 
 	case len(s.cfg.Upstream) == 0:
 		wire = pack(new(dns.Msg).SetRcode(query, dns.RcodeRefused))
@@ -205,7 +209,29 @@ func (s *Server) answer(ctx context.Context, w dns.ResponseWriter, query *dns.Ms
 		event.Client.IP = client.Addr()
 	}
 
+	if denying != nil {
+		event.Rule, event.Ruleset = denying.Text, denying.Ruleset
+	}
+
 	s.cfg.Recorder.Record(event)
+}
+
+// answerIntercepted answers a lookup of name, an intercepted host, and says what it did and which rule denied it, if one did.
+func (s *Server) answerIntercepted(ctx context.Context, query *dns.Msg, name string) (activity.Action, []byte, *rule.Rule) {
+	if s.cfg.Rules != nil {
+		if r, ok := s.cfg.Rules.BlocksHost(name); ok {
+			s.cfg.Log.InfoContext(ctx, "lookup denied", "name", name, "ruleset", r.Ruleset, "rule", r.Text)
+
+			return activity.DNSDenied, pack(withAddress(new(dns.Msg).SetReply(query), netip.IPv4Unspecified(), netip.IPv6Unspecified())), &r
+		}
+	}
+
+	reply, steered := s.steer(ctx, query, name)
+	if !steered {
+		return activity.DNSForwarded, pack(reply), nil
+	}
+
+	return activity.DNSSteered, pack(reply), nil
 }
 
 // steer returns silencio's own address for name, an intercepted host, once its real one is known, or the upstream's answer and false when the upstream blocks it, as a forwarding resolver would.
@@ -223,16 +249,7 @@ func (s *Server) steer(ctx context.Context, query *dns.Msg, name string) (*dns.M
 		}
 	}
 
-	reply.Authoritative = true
-	header := dns.RR_Header{Name: question.Name, Rrtype: question.Qtype, Class: dns.ClassINET, Ttl: answerTTL}
-	switch {
-	case question.Qtype == dns.TypeA && s.cfg.IPv4.IsValid():
-		reply.Answer = append(reply.Answer, &dns.A{Hdr: header, A: net.IP(s.cfg.IPv4.AsSlice())})
-	case question.Qtype == dns.TypeAAAA && s.cfg.IPv6.IsValid():
-		reply.Answer = append(reply.Answer, &dns.AAAA{Hdr: header, AAAA: net.IP(s.cfg.IPv6.AsSlice())})
-	}
-
-	return reply, true
+	return withAddress(reply, s.cfg.IPv4, s.cfg.IPv6), true
 }
 
 // sendProbe asks every upstream for the probe name, as CoreDNS's loop plugin does, so an upstream that forwards to silencio sends it back to answer.
@@ -391,6 +408,21 @@ func passBlock(reply *dns.Msg, addrs []netip.Addr) *dns.Msg {
 		case question.Qtype == dns.TypeAAAA && addr.Is6():
 			reply.Answer = append(reply.Answer, &dns.AAAA{Hdr: header, AAAA: net.IP(addr.AsSlice())})
 		}
+	}
+
+	return reply
+}
+
+// withAddress makes reply an authoritative answer to its A or AAAA question with ipv4 or ipv6, left empty when that address is invalid or another type is asked for.
+func withAddress(reply *dns.Msg, ipv4, ipv6 netip.Addr) *dns.Msg {
+	reply.Authoritative = true
+	question := reply.Question[0]
+	header := dns.RR_Header{Name: question.Name, Rrtype: question.Qtype, Class: dns.ClassINET, Ttl: answerTTL}
+	switch {
+	case question.Qtype == dns.TypeA && ipv4.IsValid():
+		reply.Answer = append(reply.Answer, &dns.A{Hdr: header, A: net.IP(ipv4.AsSlice())})
+	case question.Qtype == dns.TypeAAAA && ipv6.IsValid():
+		reply.Answer = append(reply.Answer, &dns.AAAA{Hdr: header, AAAA: net.IP(ipv6.AsSlice())})
 	}
 
 	return reply

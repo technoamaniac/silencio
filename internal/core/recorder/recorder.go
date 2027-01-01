@@ -6,6 +6,7 @@ import (
 	"hash/maphash"
 	"log/slog"
 	"net/netip"
+	"slices"
 	"sync"
 	"time"
 
@@ -23,7 +24,7 @@ const (
 
 // counts is what has been counted of each kind, for one hour or one device in an hour.
 type counts struct {
-	blocked, aborted, rewritten, allowed, removed, dnsQueries int64
+	blocked, aborted, rewritten, allowed, removed, dnsQueries, dnsDenied int64
 }
 
 func (c *counts) add(o *counts) {
@@ -33,6 +34,7 @@ func (c *counts) add(o *counts) {
 	c.allowed += o.allowed
 	c.removed += o.removed
 	c.dnsQueries += o.dnsQueries
+	c.dnsDenied += o.dnsDenied
 }
 
 // ruleKey is a rule as events name it: its ruleset's name and its text.
@@ -105,6 +107,28 @@ func (h *hour) rule(ruleset, text string) *ruleCounts {
 	return rule
 }
 
+// countRule counts a hit for the rule that decided event, if one did.
+func (h *hour) countRule(event activity.Event) {
+	if event.Rule == "" {
+		return
+	}
+
+	if rule := h.rule(event.Ruleset, event.Rule); rule != nil {
+		rule.hits++
+	}
+}
+
+// countBlocked counts a blocked request or denied lookup for its host and device.
+func (h *hour) countBlocked(event activity.Event) {
+	if hasRoom(h.hosts, event.Host) {
+		h.hosts[event.Host]++
+	}
+
+	if device := h.device(event.Client.IP); device != nil {
+		device.blocked++
+	}
+}
+
 // stripe holds the counts of some of the devices, behind its own lock.
 type stripe struct {
 	mu      sync.Mutex      // Never held while the database is written, so Record never waits on the disk.
@@ -160,21 +184,28 @@ func (r *Recorder) Record(event activity.Event) {
 	defer s.mu.Unlock()
 
 	h := s.hour(event.Time.Unix() / 3600)
-
 	if event.Kind == activity.KindDNS {
 		h.dnsQueries++
+		// A device asks for A, AAAA and often HTTPS records each time it looks a site up, so only the A lookup counts as one site blocked.
+		if event.Action == activity.DNSDenied && event.QType == "A" {
+			h.dnsDenied++
+			h.countBlocked(event)
+			h.countRule(event)
+		}
 
 		return
 	}
 
+	h.countRule(event)
 	h.removed += int64(event.Removed)
-	if event.Rule != "" {
-		if rule := h.rule(event.Ruleset, event.Rule); rule != nil {
-			rule.hits++
-		}
-	}
 
+	// When a rule failed, the others' edits were thrown away, so only the failed rule's run counts, and it is the one that looks stale.
+	failed := slices.ContainsFunc(event.RewriteRules, func(ran activity.RewriteRule) bool { return ran.Failed })
 	for _, ran := range event.RewriteRules {
+		if failed && !ran.Failed {
+			continue
+		}
+
 		if rule := h.rule(ran.Ruleset, ran.Rule); rule != nil {
 			rule.hits++
 			rule.removed += int64(ran.Removed)
@@ -189,13 +220,7 @@ func (r *Recorder) Record(event activity.Event) {
 			h.aborted++
 		}
 
-		if hasRoom(h.hosts, event.Host) {
-			h.hosts[event.Host]++
-		}
-
-		if device := h.device(event.Client.IP); device != nil {
-			device.blocked++
-		}
+		h.countBlocked(event)
 	case activity.HTTPRewritten:
 		h.rewritten++
 		if device := h.device(event.Client.IP); device != nil {
@@ -301,6 +326,7 @@ func (r *Recorder) write(ctx context.Context, pending map[int64]*hour) error {
 		for name, value := range map[string]int64{
 			models.MetricBlocked: h.blocked, models.MetricAborted: h.aborted, models.MetricRewritten: h.rewritten,
 			models.MetricAllowed: h.allowed, models.MetricRemoved: h.removed, models.MetricDNSQueries: h.dnsQueries,
+			models.MetricDNSDenied: h.dnsDenied,
 		} {
 			if value != 0 {
 				metrics = append(metrics, &models.Metric{Hour: key, Name: name, Value: value})

@@ -197,6 +197,7 @@ func (l *Loader) parseRule(text string) (rule.Rule, error) {
 	r.Host = host
 	if ended {
 		r.Match.Host = host
+		r.HostOnly = strings.EqualFold(pattern, "||"+host+"^")
 	}
 
 	if _, ok := domains.Registrable(r.Host); r.Host != "" && !ok && r.Action != rule.Allow {

@@ -7,11 +7,15 @@ import (
 	"log/slog"
 	"net/http"
 	"net/netip"
+	"regexp"
 	"slices"
 	"strings"
 
 	"github.com/technoamaniac/silencio/internal/rule"
 )
+
+// hostNames finds what look like host names in a rule's pattern: labels of letters, digits and hyphens joined by dots.
+var hostNames = regexp.MustCompile(`[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+`)
 
 // Namer finds the hostname of a client address, or "" if it has none; it must not wait.
 type Namer interface {
@@ -23,6 +27,8 @@ type Engine struct {
 	allowRules   ruleIndex
 	blockRules   ruleIndex
 	rewriteRules ruleIndex
+	hostBlocks   map[string]int      // For each host, the position in blockRules of the earliest rule that drops every request to it, as BlocksHost describes.
+	hostKept     map[string]struct{} // Hosts an exception or $redirect rule is anchored on or names, so requests to them and their subdomains may not all be dropped.
 	namer        Namer
 	log          *slog.Logger
 }
@@ -33,8 +39,14 @@ func New(rules []rule.Rule, namer Namer, log *slog.Logger) *Engine {
 		namer = nil
 	}
 
-	e := &Engine{namer: namer, log: log}
+	e := &Engine{hostBlocks: map[string]int{}, hostKept: map[string]struct{}{}, namer: namer, log: log}
 	for _, r := range rules {
+		if r.Action == rule.Allow || r.Action == rule.Block {
+			for _, host := range keptBy(r) {
+				e.hostKept[host] = struct{}{}
+			}
+		}
+
 		switch r.Action {
 		case rule.Allow:
 			e.allowRules.add(r)
@@ -42,6 +54,9 @@ func New(rules []rule.Rule, namer Namer, log *slog.Logger) *Engine {
 			e.rewriteRules.add(r)
 		default:
 			e.blockRules.add(r)
+			if _, seen := e.hostBlocks[r.Host]; !seen && dropsWholeHost(r) {
+				e.hostBlocks[r.Host] = len(e.blockRules.rules) - 1
+			}
 		}
 	}
 
@@ -73,6 +88,26 @@ func (e *Engine) Decide(ctx context.Context, req *http.Request) Decision {
 	return Decision{Action: r.Action, Rule: &r, log: e.log}
 }
 
+// BlocksHost returns the earliest rule that drops every request to host, whoever sends it, so DNS can refuse host before any connection; as in AdGuard Home's DNS filtering, only exceptions that name host or a parent domain keep it.
+func (e *Engine) BlocksHost(host string) (rule.Rule, bool) {
+	best := -1
+	for name := range domainsOf(host) {
+		if _, ok := e.hostKept[name]; ok {
+			return rule.Rule{}, false
+		}
+
+		if p, ok := e.hostBlocks[name]; ok && (best < 0 || p < best) {
+			best = p
+		}
+	}
+
+	if best < 0 {
+		return rule.Rule{}, false
+	}
+
+	return e.blockRules.rules[best], true
+}
+
 // IsRewritable reports whether a rewrite rule matches the request, so the proxy only buffers bodies it must.
 func (d Decision) IsRewritable() bool {
 	return len(d.rewrites) > 0
@@ -82,11 +117,12 @@ func (d Decision) IsRewritable() bool {
 type Ran struct {
 	Rule    rule.Rule
 	Removed int
+	Failed  bool // The rule couldn't edit the body, so the original went out and no rule's edits were kept.
 }
 
 // Rewrite is what rewriting one response did; its zero value means no rule ran, and the body changed only if Removed is above zero.
 type Rewrite struct {
-	Ran        []Ran // Every rule run on the body, in order; none removed anything if one failed, as the original body is then kept.
+	Ran        []Ran // Every rule run on the body, in order, up to one that failed, after which none removed anything, as the original body is kept.
 	Removed    int   // Items removed by all the rules together.
 	SizeBefore int   // Decoded body size before and after a change, in bytes.
 	SizeAfter  int
@@ -111,7 +147,7 @@ func (d Decision) RewriteResponse(ctx context.Context, req *http.Request, resp *
 		if err != nil {
 			d.log.WarnContext(ctx, "transform failed, forwarding original body", "ruleset", r.Ruleset, "rule", r.Text, "err", err)
 			// The original body goes out, so no rule removed anything.
-			result.Ran = append(result.Ran, Ran{Rule: r})
+			result.Ran = append(result.Ran, Ran{Rule: r, Failed: true})
 			for i := range result.Ran {
 				result.Ran[i].Removed = 0
 			}
@@ -188,17 +224,10 @@ func (ix *ruleIndex) candidates(host string) iter.Seq[[]int] {
 			return
 		}
 
-		for name := host; ; {
+		for name := range domainsOf(host) {
 			if positions, ok := ix.byHost[name]; ok && !yield(positions) {
 				return
 			}
-
-			_, rest, found := strings.Cut(name, ".")
-			if !found {
-				return
-			}
-
-			name = rest
 		}
 	}
 }
@@ -249,6 +278,42 @@ func (ix *ruleIndex) all(method, host, url string, client rule.Client) []rule.Ru
 	}
 
 	return rules
+}
+
+// domainsOf yields host and then each of its parent domains, up to the last label.
+func domainsOf(host string) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		for name := host; ; {
+			if !yield(name) {
+				return
+			}
+
+			_, rest, found := strings.Cut(name, ".")
+			if !found {
+				return
+			}
+
+			name = rest
+		}
+	}
+}
+
+// keptBy returns the hosts r keeps out of DNS blocking: the one it is anchored on, or, when it ends the host with no separator, the host names its pattern mentions, such as ads.example.com in "|https://ads.example.com/ok" or "||ads.example.com*/ok".
+func keptBy(r rule.Rule) []string {
+	if r.Match.Host != "" {
+		return []string{r.Match.Host}
+	}
+
+	pattern, _, _ := strings.Cut(strings.ToLower(r.Text), "$")
+
+	return hostNames.FindAllString(pattern, -1)
+}
+
+// dropsWholeHost reports whether r aborts every request to its host and subdomains from any client.
+func dropsWholeHost(r rule.Rule) bool {
+	m := r.Match
+
+	return r.Action == rule.Abort && r.HostOnly && len(m.Methods) == 0 && len(m.NotMethods) == 0 && m.Clients.IsEmpty() && m.NotClients.IsEmpty()
 }
 
 // namesClients reports whether any rule matches clients by hostname.

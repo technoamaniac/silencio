@@ -68,8 +68,9 @@ example.com##.ad
 
 	var actions []rule.Action
 	var lines []int
+	var hostOnly []bool
 	for _, r := range rs.Rules {
-		actions, lines = append(actions, r.Action), append(lines, r.Line)
+		actions, lines, hostOnly = append(actions, r.Action), append(lines, r.Line), append(hostOnly, r.HostOnly)
 		if r.Ruleset != "Example list" {
 			t.Errorf("rule %q has Ruleset %q", r.Text, r.Ruleset)
 		}
@@ -81,6 +82,10 @@ example.com##.ad
 
 	if want := []int{5, 6, 7, 8, 9, 10}; !slices.Equal(lines, want) {
 		t.Errorf("lines = %v, want %v, counting the header, comments and blank lines", lines, want)
+	}
+
+	if want := []bool{false, false, false, true, false, false}; !slices.Equal(hostOnly, want) {
+		t.Errorf("HostOnly = %v, want %v, only for ||bank.example.org^", hostOnly, want)
 	}
 
 	rewrite := rs.Rules[4]

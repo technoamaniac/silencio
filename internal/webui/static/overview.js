@@ -4,6 +4,8 @@ import { boot, getJSON, h, icon, number, timeZone } from "/shared.js";
 const { status, ok } = await boot("overview", { admin: true });
 const days = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const series = ["blocked", "rewritten", "allowed"];
+// What each series is called on screen.
+const names = { blocked: "Blocked", rewritten: "Cleaned", allowed: "Let through" };
 let range = new URLSearchParams(location.search).get("range") ?? "7d";
 if (!["24h", "7d", "30d"].includes(range)) range = "7d";
 
@@ -21,15 +23,15 @@ const uptime = (since) => {
 if (ok && status) {
   const fact = (text, good) => h("span", {}, good ? icon("ok") : h("span", { class: "dot", "aria-hidden": "true" }), text);
   const facts = [];
-  if (status.upstreamOk != null) facts.push(fact(status.upstreamOk ? "Upstream DNS OK" : "Upstream DNS not answering", status.upstreamOk));
+  if (status.upstreamOk != null) facts.push(fact(status.upstreamOk ? "Internet lookups working" : "Internet lookups failing", status.upstreamOk));
   facts.push(fact(`Certificate valid until ${new Date(status.certificate.expires).toLocaleDateString(undefined, { dateStyle: "medium" })}`, true));
-  facts.push(fact(`Up ${uptime(status.startedAt)}`, false));
+  facts.push(fact(`Running for ${uptime(status.startedAt)}`, false));
   document.getElementById("health").replaceChildren(...facts);
 }
 
 if (ok) {
   document.getElementById("legend").replaceChildren(
-    ...series.map((name) => h("span", {}, h("span", { class: `swatch ${name}`, "aria-hidden": "true" }), name[0].toUpperCase() + name.slice(1))),
+    ...series.map((name) => h("span", {}, h("span", { class: `swatch ${name}`, "aria-hidden": "true" }), names[name])),
   );
   for (const button of document.querySelectorAll("#ranges button")) {
     button.addEventListener("click", () => {
@@ -60,14 +62,14 @@ function draw(data) {
   const tile = (name, iconName, value) =>
     h("div", { class: "tile" }, h("span", { class: "label" }, icon(iconName), name), h("span", { class: "number" }, number(value)));
   document.getElementById("tiles").replaceChildren(
-    tile("Blocked", "blocked", totals.blocked + totals.aborted),
-    tile("Rewritten", "rewritten", totals.rewritten),
-    tile("Allowed", "allowed", totals.allowed),
-    tile("DNS lookups", "dns", totals.dnsQueries),
-    tile("Hosts watched", "rules", loaded.hosts),
+    tile("Blocked", "blocked", totals.blocked + totals.aborted + totals.dnsDenied),
+    tile("Cleaned", "rewritten", totals.rewritten),
+    tile("Let through", "allowed", totals.allowed),
+    tile("Sites looked up", "dns", totals.dnsQueries),
+    tile("Sites filtered", "rules", loaded.hosts),
   );
 
-  const stack = (bucket) => ({ blocked: bucket.blocked + bucket.aborted, rewritten: bucket.rewritten, allowed: bucket.allowed });
+  const stack = (bucket) => ({ blocked: bucket.blocked + bucket.aborted + bucket.dnsDenied, rewritten: bucket.rewritten, allowed: bucket.allowed });
   const max = Math.max(1, ...buckets.map((bucket) => Object.values(stack(bucket)).reduce((a, b) => a + b, 0)));
   const top = Math.ceil(max / 10 ** (String(max).length - 1)) * 10 ** (String(max).length - 1);
   document.getElementById("axis").replaceChildren(...[top, top / 2, 0].map((value) => h("span", {}, number(value))));
@@ -87,7 +89,7 @@ function draw(data) {
   const describe = (bucket) => {
     const s = stack(bucket);
 
-    return `${label(bucket)} · ${number(s.blocked)} blocked · ${number(bucket.rewritten)} rewritten · ${number(bucket.allowed)} allowed`;
+    return `${label(bucket)} · ${number(s.blocked)} blocked · ${number(bucket.rewritten)} cleaned · ${number(bucket.allowed)} let through`;
   };
   const focus = document.getElementById("focus");
   const svg = document.getElementById("bars");
@@ -155,7 +157,7 @@ function draw(data) {
   const clients = data.topDevices.map((row) => ({ name: row.name || row.ip, count: row.blocked }));
   const rules = data.topRules.map((row) => ({ name: row.rule, detail: row.ruleset, count: row.count, mono: true }));
   const lists = [hosts, clients, rules];
-  tops.replaceChildren(card("Top blocked hosts", hosts, "blocked"), card("Top devices by blocked requests", clients, "rewritten"), card("Top rules by requests matched", rules, "blocked"));
+  tops.replaceChildren(card("Most blocked sites", hosts, "blocked"), card("Devices with the most blocked", clients, "rewritten"), card("Most used rules", rules, "blocked"));
   // Bar widths are set through the CSSOM, which the CSP allows.
   for (const [index, list] of tops.querySelectorAll("ol").entries()) {
     const rows = lists[index];

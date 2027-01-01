@@ -8,17 +8,19 @@ function start() {
   const maxRows = 300;
   const maxEvents = 2000;
   const groups = [
-    { title: "HTTPS requests", actions: ["blocked", "rewritten", "allowed", "aborted"] },
-    { title: "DNS lookups", actions: ["steered", "forwarded", "failed"] },
+    { title: "Web requests", actions: ["blocked", "rewritten", "allowed", "aborted"] },
+    { title: "Address lookups", actions: ["steered", "denied", "forwarded", "failed"] },
   ];
+  // What each action is called on screen, in words anyone can follow; the API keeps its own names.
+  const labels = { blocked: "emptied", aborted: "cut off", rewritten: "cleaned", allowed: "let through", steered: "filtered", denied: "site blocked", forwarded: "passed on", failed: "no answer" };
   const allActions = groups.flatMap((group) => group.actions);
-  const dnsActions = groups[1].actions;
+  // Address lookups are many, so they start hidden, except the few a rule blocked.
+  const hiddenAtFirst = groups[1].actions.filter((name) => name !== "denied");
   const params = new URLSearchParams(location.search);
   const filters = {
     q: params.get("q") ?? "",
     device: params.get("device") ?? "",
-    // DNS lookups are many, so they start hidden.
-    hide: new Set(params.has("hide") ? params.get("hide").split(",").filter(Boolean) : dnsActions),
+    hide: new Set(params.has("hide") ? params.get("hide").split(",").filter(Boolean) : hiddenAtFirst),
   };
   const events = []; // Newest first.
   const counts = Object.fromEntries(allActions.map((name) => [name, 0]));
@@ -43,7 +45,7 @@ function start() {
     const box = h("input", { type: "checkbox", checked });
     box.addEventListener("change", () => onChange(box.checked));
 
-    return { chip: h("label", { class: "pickbox check" }, box, name, count), count };
+    return { chip: h("label", { class: "pickbox check" }, box, labels[name], count), count };
   };
   const chips = allActions.map((name) => ({
     name,
@@ -128,7 +130,7 @@ function start() {
   const who = (event) => event.client.name || event.client.ip;
 
   function row(event) {
-    const quiet = ["blocked", "aborted"].includes(event.action);
+    const quiet = ["blocked", "aborted", "denied"].includes(event.action);
     let extra = event.durationMs != null ? `${event.durationMs} ms` : "";
     if (event.action === "rewritten") extra = `${event.removed ?? 0} cleaned`;
     const what = event.kind === "dns" ? event.qtype : event.method ? `${event.method} ${event.path}` : "";
@@ -145,7 +147,7 @@ function start() {
     return node;
   }
 
-  const badge = (action) => h("span", { class: `badge a-${action}` }, icon(action), action);
+  const badge = (action) => h("span", { class: `badge a-${action}` }, icon(action), labels[action] ?? action);
 
   function renderAll() {
     const shown = events.filter(matches).slice(0, maxRows);
@@ -156,7 +158,7 @@ function start() {
     const next = new URLSearchParams();
     if (filters.q) next.set("q", filters.q);
     if (filters.device) next.set("device", filters.device);
-    if (filters.hide.size !== dnsActions.length || !dnsActions.every((name) => filters.hide.has(name))) next.set("hide", [...filters.hide].join(","));
+    if (filters.hide.size !== hiddenAtFirst.length || !hiddenAtFirst.every((name) => filters.hide.has(name))) next.set("hide", [...filters.hide].join(","));
     history.replaceState(null, "", next.size ? `?${next}` : location.pathname);
     waiting = 0;
     showWaiting();
@@ -205,10 +207,10 @@ function start() {
   function renderTiles() {
     const tile = (name, iconName, today) => h("div", { class: "stat" }, h("span", { class: "label" }, icon(iconName), name), h("span", { class: "number" }, totals ? number(today) : "–"));
     $("tiles").replaceChildren(
-      tile("Blocked", "blocked", (totals?.blocked ?? 0) + (totals?.aborted ?? 0)),
-      tile("Rewritten", "rewritten", totals?.rewritten),
-      tile("Cleaned", "removed", totals?.removed),
-      tile("DNS lookups", "dns", totals?.dnsQueries),
+      tile("Blocked today", "blocked", (totals?.blocked ?? 0) + (totals?.aborted ?? 0) + (totals?.dnsDenied ?? 0)),
+      tile("Cleaned today", "rewritten", totals?.rewritten),
+      tile("Items removed", "removed", totals?.removed),
+      tile("Let through", "allowed", totals?.allowed),
     );
   }
   async function loadTotals() {
@@ -258,40 +260,60 @@ function start() {
   connect();
   addEventListener("pagehide", () => source.close());
 
-  // The detail sheet shows every field of one event.
+  // The detail sheet says what happened in a sentence, with the technical fields folded away.
   const notes = {
-    blocked: "silencio stopped this request and sent the app an empty reply.",
-    aborted: "silencio cut the connection on purpose, so the app saw a network error.",
-    allowed: "No rule matched, so silencio let this through untouched.",
-    forwarded: "No ruleset covers this host, so silencio passed the lookup to your usual DNS.",
-    steered: "A ruleset covers this host, so silencio answered with its own address.",
-    failed: "Your usual DNS gave no answer, so the device may not have connected.",
+    blocked: "Blocked with an empty reply, so the app carried on as if there was nothing to show.",
+    aborted: "Blocked by cutting the connection, so the app saw a network error; some apps only give up on an error.",
+    allowed: "No rule matched, so silencio let this through unchanged.",
+    forwarded: "silencio doesn't filter this site, so it looked it up as usual.",
+    steered: "silencio filters this site, so the device's visit to it goes through silencio.",
+    denied: "Blocked before the device could connect: a rule blocks this whole site.",
+    failed: "The lookup got no answer, so the device may not have reached this site.",
   };
+  const items = (n) => `${n} ${n === 1 ? "item" : "items"}`;
+  // ruleCard shows one rule as a card: what it did first, then its ruleset and a button that copies it, then the rule itself.
+  function ruleCard(text, outcome, ruleset, quiet = false) {
+    const button = h("button", { class: "button plain compact", type: "button" }, icon("copy"), "Copy");
+    button.addEventListener("click", () => {
+      button.lastChild.textContent = copy(text) ? "Copied" : "Press and hold the rule to copy";
+    });
+
+    return h(
+      "li",
+      { class: "rule-card" },
+      h("div", { class: "rule-head" }, h("div", {}, h("strong", { class: quiet ? "muted" : false }, outcome), ruleset ? h("span", { class: "muted small" }, `from ${ruleset}`) : null), button),
+      h("code", { class: "rule-text" }, text),
+    );
+  }
   const size = (bytes) => (bytes < 1024 ? `${bytes} B` : bytes < 1 << 20 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / (1 << 20)).toFixed(1)} MB`);
   function openSheet(event) {
     const fields = [
-      ["Time", new Date(event.time).toLocaleString("en-US", { hour12: true })],
-      ["Device", event.client.name ? `${event.client.name} · ${event.client.ip}` : `${event.client.ip} (no name yet)`],
-      ["Kind", event.kind === "dns" ? "Address lookup (DNS)" : "HTTPS request"],
+      ["When", new Date(event.time).toLocaleString("en-US", { hour12: true })],
+      ["Device", who(event)],
     ];
-    if (event.method) fields.push(["Request", `${event.method} ${event.path}`, true]);
-    if (event.proto) fields.push(["Protocol", event.proto]);
-    if (event.userAgent) fields.push(["User agent", event.userAgent, true]);
-    if (event.status) fields.push(["Reply", event.action === "blocked" ? `${event.status}, answered by silencio` : `${event.status}${event.contentType ? ` · ${event.contentType}` : ""}`, true]);
-    if (event.upstreamMs != null && event.status && event.action !== "blocked") fields.push(["Upstream took", `${event.upstreamMs} ms`]);
-    if (event.sizeBefore) fields.push(["Body", `${size(event.sizeBefore)} → ${size(event.sizeAfter)} (${event.sizeBefore - event.sizeAfter} bytes removed)`]);
-    if (event.qtype) fields.push(["Query type", event.qtype, true]);
-    if (event.durationMs != null) fields.push(["Duration", `${event.durationMs} ms`]);
-    fields.push(["Event", `#${event.id}`]);
+    const details = [
+      ["Address", event.client.ip, true],
+      ["Kind", event.kind === "dns" ? "DNS lookup" : "HTTPS request"],
+    ];
+    if (event.method) details.push(["Request", `${event.method} ${event.path}`, true]);
+    if (event.proto) details.push(["Protocol", event.proto]);
+    if (event.userAgent) details.push(["User agent", event.userAgent, true]);
+    if (event.status) details.push(["Reply", event.action === "blocked" ? `${event.status}, answered by silencio` : `${event.status}${event.contentType ? ` · ${event.contentType}` : ""}`, true]);
+    if (event.upstreamMs != null && event.status && event.action !== "blocked") details.push(["Upstream took", `${event.upstreamMs} ms`]);
+    if (event.sizeBefore) details.push(["Body", `${size(event.sizeBefore)} → ${size(event.sizeAfter)} (${event.sizeBefore - event.sizeAfter} bytes removed)`]);
+    if (event.qtype) details.push(["Query type", event.qtype, true]);
+    if (event.durationMs != null) details.push(["Duration", `${event.durationMs} ms`]);
+    details.push(["Event", `#${event.id}`]);
 
-    const note = event.action === "rewritten" ? `silencio cleaned the reply before the app got it, removing ${event.removed ?? 0} ${event.removed === 1 ? "piece" : "pieces"}.` : notes[event.action];
-    // The rule worth copying is the one that decided the request, or else the body-editing rule that did the most.
     const rewrites = event.rewriteRules ?? [];
-    const copied = event.rule ?? rewrites.find((ran) => ran.removed > 0)?.rule ?? rewrites[0]?.rule;
-    const copyButton = h("button", { class: "button big", type: "button" }, icon("copy"), "Copy rule");
-    copyButton.addEventListener("click", () => {
-      copyButton.lastChild.textContent = copy(copied) ? "Copied" : "Press and hold the rule to copy";
-    });
+    const anyFailed = rewrites.some((ran) => ran.failed);
+    // When a rule fails, silencio sends the original reply, so the others' edits are dropped too.
+    const outcome = (ran) => (ran.failed ? "Failed, so the reply was sent unchanged" : anyFailed ? "Undone, as another rule failed" : ran.removed ? `Removed ${items(ran.removed)}` : "Removed nothing");
+    let note = notes[event.action];
+    if (event.action === "rewritten") note = `silencio removed ${items(event.removed ?? 0)} from this before the app got it.`;
+    else if (event.action === "allowed" && event.rule) note = "An exception rule let this through unchanged.";
+    else if (event.action === "allowed" && rewrites.length) note = anyFailed ? "A cleaning rule failed, so silencio sent the reply unchanged." : "The cleaning rules found nothing to remove, so the reply went through unchanged.";
+    const fieldList = (rows) => h("dl", { class: "fields" }, ...rows.flatMap(([name, value, mono]) => [h("dt", {}, name), h("dd", { class: mono ? "mono" : false }, value)]));
     sheet.replaceChildren(
       h(
         "div",
@@ -303,17 +325,17 @@ function start() {
           closeButton(sheet),
         ),
         h("p", { class: "muted" }, note),
-        h("dl", { class: "fields" }, ...fields.flatMap(([name, value, mono]) => [h("dt", {}, name), h("dd", { class: mono ? "mono" : false }, value)])),
-        event.rule ? h("div", {}, h("p", { class: "label" }, "Matched rule", event.ruleset ? ` · ruleset ${event.ruleset}` : ""), h("code", { class: "rule" }, event.rule)) : null,
+        fieldList(fields),
+        event.rule ? h("div", {}, h("p", { class: "label" }, "Rule used"), h("ul", { class: "applied" }, ruleCard(event.rule, labels[event.action][0].toUpperCase() + labels[event.action].slice(1), event.ruleset))) : null,
         rewrites.length
           ? h(
               "div",
               {},
-              h("p", { class: "label" }, "Cleaning rules that checked the reply"),
-              h("ul", { class: "applied" }, ...rewrites.map((ran) => h("li", {}, h("code", { class: "rule" }, ran.rule), h("span", { class: "muted small" }, `${ran.removed ? `cleaned ${ran.removed}` : "found nothing to clean"}${ran.ruleset ? ` · ruleset ${ran.ruleset}` : ""}`)))),
+              h("p", { class: "label" }, rewrites.length === 1 ? "Rule used" : "Rules used, in order"),
+              h("ul", { class: "applied" }, ...rewrites.map((ran) => ruleCard(ran.rule, outcome(ran), ran.ruleset, !ran.removed))),
             )
           : null,
-        copied ? copyButton : null,
+        h("details", { class: "tech" }, h("summary", {}, "Technical details"), fieldList(details)),
       ),
     );
     sheet.showModal();

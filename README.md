@@ -17,15 +17,15 @@ A DNS ad blocker answers lookups for ad domains with nothing, so devices never c
 - One endpoint, such as telemetry on an API host the app needs, can't be blocked alone.
 - A response can't be changed.
 
-silencio uses DNS only to steer the hosts in its rulesets to itself, then decrypts that traffic and nothing else. It blocks single requests by URL and method and removes ad items from JSON and protobuf responses. In exchange, devices must trust its root certificate, apps that pin certificates can't be filtered (see [Limits](#limits)), and rulesets need updating when apps change.
+silencio blocks whole hosts at DNS too, and steers the other hosts in its rulesets to itself, then decrypts that traffic and nothing else. It blocks single requests by URL and method and removes ad items from JSON and protobuf responses. In exchange, devices must trust its root certificate, apps that pin certificates can't be filtered (see [Limits](#limits)), and rulesets need updating when apps change.
 
-|                 | DNS ad blocker        | silencio                                         |
-| --------------- | --------------------- | ------------------------------------------------ |
-| Blocks          | whole host names      | single requests, by URL and method               |
-| Edits responses | no                    | yes: JSON and protobuf                           |
-| Sees            | the names looked up   | decrypted HTTPS, for ruleset hosts only          |
-| Device setup    | DNS server            | DNS server and root certificate                  |
-| Rules           | lists of domain names | Adblock Plus–style filter lists, with body edits |
+|                 | DNS ad blocker        | silencio                                          |
+| --------------- | --------------------- | ------------------------------------------------- |
+| Blocks          | whole host names      | whole hosts, or single requests by URL and method |
+| Edits responses | no                    | yes: JSON and protobuf                            |
+| Sees            | the names looked up   | decrypted HTTPS, for ruleset hosts only           |
+| Device setup    | DNS server            | DNS server and root certificate                   |
+| Rules           | lists of domain names | Adblock Plus–style filter lists, with body edits  |
 
 ### Using both
 
@@ -150,7 +150,7 @@ The web UI works behind an ordinary HTTPS reverse proxy. Set `SILENCIO_WEB_HOSTS
 
 ## Limits
 
-- **Pinned apps:** apps that pin their certificates reject silencio's. Leave their hosts out of your rulesets.
+- **Pinned apps:** apps that pin their certificates reject silencio's. Leave their hosts out of your rulesets, or block them whole with `||host^`, which works at DNS.
 - **Platforms:** many mobile apps ignore user-installed certificates, so they can only be filtered where the user's CA is trusted.
 - **Ads inside media:** ads stitched into a stream on the server can't be told apart from content.
 - **Bypass:** devices with hardcoded DNS-over-HTTPS or IP addresses, or with private or encrypted DNS on, never reach silencio.

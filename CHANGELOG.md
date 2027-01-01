@@ -6,6 +6,7 @@ All notable changes to silencio. The format follows [Keep a Changelog](https://k
 
 ### Added
 
+- **DNS blocking:** a `||host^` rule without `$method` or `$client` is answered at DNS with `0.0.0.0`, so devices never connect, even apps that pin certificates. The live feed shows these lookups as `denied` (`dnsDenied` in `GET /api/metrics`).
 - **Rules that stopped working:** the rulesets page flags body-editing rules that ran 20+ times this week and removed nothing (`stale` in `GET /api/rulesets`).
 - **Top rules:** the overview lists the rules that matched the most requests (`topRules` in `GET /api/metrics`).
 - **Live feed:** an event lists every body-editing rule that ran on it.
@@ -14,6 +15,7 @@ All notable changes to silencio. The format follows [Keep a Changelog](https://k
 
 - **Events:** `rule` is only the rule that decided the request; `applied` is now `rewriteRules`.
 - **Overview:** top cards hold 50 entries, up from 6, and scroll.
+- **Web UI:** plain words throughout: emptied (an empty reply) and cut off (a network error) instead of blocked and aborted, cleaned, let through, sites. The live feed's sheet leads with what each rule did and folds technical fields away.
 
 ## [0.10.0] - 2026-12-30
 

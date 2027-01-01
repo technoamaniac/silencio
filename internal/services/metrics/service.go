@@ -39,6 +39,7 @@ type Counts struct {
 	Allowed    int64 `json:"allowed"`
 	Removed    int64 `json:"removed"`
 	DNSQueries int64 `json:"dnsQueries"`
+	DNSDenied  int64 `json:"dnsDenied"` // Lookups of hosts a rule blocks outright, also counted in DNSQueries.
 }
 
 func (c *Counts) add(o Counts) {
@@ -48,6 +49,7 @@ func (c *Counts) add(o Counts) {
 	c.Allowed += o.Allowed
 	c.Removed += o.Removed
 	c.DNSQueries += o.DNSQueries
+	c.DNSDenied += o.DNSDenied
 }
 
 // Bucket is the counts for one hour or one day, starting at Start.
@@ -174,7 +176,7 @@ func (r *service) GetSnapshot(ctx context.Context, input *SnapshotInput) (*Snaps
 	}
 
 	snap := &Snapshot{Range: input.Range, Buckets: buckets}
-	rows, err := r.db.Metrics.GetMetrics(ctx, &db.GetMetricsInput{First: first, Last: last, Names: []string{models.MetricBlocked, models.MetricAborted, models.MetricRewritten, models.MetricAllowed, models.MetricRemoved, models.MetricDNSQueries}})
+	rows, err := r.db.Metrics.GetMetrics(ctx, &db.GetMetricsInput{First: first, Last: last, Names: []string{models.MetricBlocked, models.MetricAborted, models.MetricRewritten, models.MetricAllowed, models.MetricRemoved, models.MetricDNSQueries, models.MetricDNSDenied}})
 	if err != nil {
 		return nil, err
 	}
@@ -205,6 +207,8 @@ func (r *service) GetSnapshot(ctx context.Context, input *SnapshotInput) (*Snaps
 			counts.Removed += row.Value
 		case models.MetricDNSQueries:
 			counts.DNSQueries += row.Value
+		case models.MetricDNSDenied:
+			counts.DNSDenied += row.Value
 		}
 	}
 

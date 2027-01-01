@@ -69,6 +69,7 @@ func TestGetSnapshotCountsByRange(t *testing.T) {
 	r.Record(rewritten)
 	r.Record(http(now.Add(-26*time.Hour), activity.HTTPAllowed, "api.example.com", "10.0.0.2", 0))
 	r.Record(activity.Event{Time: now, Kind: activity.KindDNS, Action: activity.DNSForwarded, Host: "example.net"})
+	r.Record(activity.Event{Time: now, Kind: activity.KindDNS, Action: activity.DNSDenied, QType: "A", Host: "denied.example.com"})
 
 	if _, err := svc.GetSnapshot(t.Context(), &SnapshotInput{Range: Range24h}); fault.KindOf(err) != fault.Unauthorized {
 		t.Errorf("GetSnapshot without a caller = %v, want an unauthorized error", err)
@@ -79,7 +80,7 @@ func TestGetSnapshotCountsByRange(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if len(day.Buckets) != 24 || day.Totals.Blocked != 2 || day.Totals.Aborted != 1 || day.Totals.Rewritten != 1 || day.Totals.Removed != 3 || day.Totals.DNSQueries != 1 || day.Totals.Allowed != 0 {
+	if len(day.Buckets) != 24 || day.Totals.Blocked != 2 || day.Totals.Aborted != 1 || day.Totals.Rewritten != 1 || day.Totals.Removed != 3 || day.Totals.DNSQueries != 2 || day.Totals.DNSDenied != 1 || day.Totals.Allowed != 0 {
 		t.Errorf("24h = %d buckets, totals %+v", len(day.Buckets), day.Totals)
 	}
 
@@ -92,8 +93,8 @@ func TestGetSnapshotCountsByRange(t *testing.T) {
 		t.Errorf("7d = %d buckets, totals %+v, last two %+v", len(week.Buckets), week.Totals, week.Buckets[5:])
 	}
 
-	if len(week.TopHosts) != 2 || *week.TopHosts[0] != (TopHost{Host: "ads.example.com", Count: 2}) {
-		t.Errorf("top hosts = %+v, want ads.example.com first with 2", week.TopHosts)
+	if len(week.TopHosts) != 3 || *week.TopHosts[0] != (TopHost{Host: "ads.example.com", Count: 2}) {
+		t.Errorf("top hosts = %+v, want ads.example.com first with 2, and the denied lookup's host among them", week.TopHosts)
 	}
 
 	if len(week.TopDevices) != 2 || week.TopDevices[0].IP != "10.0.0.2" || week.TopDevices[0].Blocked != 2 || week.TopDevices[0].Name != "Phone" {

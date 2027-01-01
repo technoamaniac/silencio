@@ -158,6 +158,11 @@ func (l *Library) WasIntercepted(host string) bool {
 	return false
 }
 
+// BlocksHost returns the rule, by the rules loaded now, that drops every request to host; see engine.Engine.
+func (l *Library) BlocksHost(host string) (rule.Rule, bool) {
+	return l.current.Load().engine.BlocksHost(host)
+}
+
 // Decide returns what to do with req and its response, by the rules loaded now; see engine.Engine.
 func (l *Library) Decide(ctx context.Context, req *http.Request) engine.Decision {
 	return l.current.Load().engine.Decide(ctx, req)

@@ -19,7 +19,20 @@ import (
 	"github.com/technoamaniac/silencio/internal/activity"
 	"github.com/technoamaniac/silencio/internal/domains"
 	"github.com/technoamaniac/silencio/internal/limiter"
+	"github.com/technoamaniac/silencio/internal/rule"
 )
+
+// denied is a rule that drops every request to denied.example.com.
+var denied = rule.Rule{Ruleset: "Example", Text: "||denied.example.com^"}
+
+// denies is Rules that drops every request to the hosts it names, each by its rule.
+type denies map[string]rule.Rule
+
+func (d denies) BlocksHost(host string) (rule.Rule, bool) {
+	r, ok := d[host]
+
+	return r, ok
+}
 
 // startServer runs a Server on local UDP and TCP ports and returns their address.
 func startServer(t *testing.T, ipv6 netip.Addr, upstream ...netip.AddrPort) string {
@@ -32,7 +45,7 @@ func startServer(t *testing.T, ipv6 netip.Addr, upstream ...netip.AddrPort) stri
 func startRecordingServer(t *testing.T, recorder Recorder, ipv6 netip.Addr, upstream ...netip.AddrPort) string {
 	t.Helper()
 
-	return serveConfig(t, &Config{Upstream: upstream, Recorder: recorder, IPv6: ipv6})
+	return serveConfig(t, &Config{Upstream: upstream, Recorder: recorder, IPv6: ipv6, Rules: denies{"denied.example.com": denied}})
 }
 
 // listenBoth returns a UDP and a TCP socket on the same free local port; the TCP port may be taken by someone else, so it tries again.
@@ -272,12 +285,12 @@ type recorded chan activity.Event
 func (r recorded) Record(event activity.Event) { r <- event }
 
 func TestLookupsAreRecorded(t *testing.T) {
-	events := make(recorded, 3)
+	events := make(recorded, 4)
 	good := startUpstream(t, 1).addr
 	addr := startRecordingServer(t, events, netip.Addr{}, good)
 	failing := startRecordingServer(t, events, netip.Addr{}, netip.MustParseAddrPort("127.0.0.1:1"))
 
-	for _, q := range []struct{ server, name string }{{addr, "api.example.com."}, {addr, "example.net."}, {failing, "example.org."}} {
+	for _, q := range []struct{ server, name string }{{addr, "api.example.com."}, {addr, "denied.example.com."}, {addr, "example.net."}, {failing, "example.org."}} {
 		if _, _, err := new(dns.Client).ExchangeContext(t.Context(), new(dns.Msg).SetQuestion(q.name, dns.TypeA), q.server); err != nil {
 			t.Fatal(err)
 		}
@@ -285,7 +298,7 @@ func TestLookupsAreRecorded(t *testing.T) {
 
 	// A server records after it replies, so the events may arrive in any order.
 	got := map[string]activity.Event{}
-	for range 3 {
+	for range 4 {
 		event := <-events
 		got[event.Host] = event
 	}
@@ -293,10 +306,11 @@ func TestLookupsAreRecorded(t *testing.T) {
 	for _, want := range []struct {
 		host   string
 		action activity.Action
-	}{{"api.example.com", activity.DNSSteered}, {"example.net", activity.DNSForwarded}, {"example.org", activity.DNSFailed}} {
+		rule   string
+	}{{"api.example.com", activity.DNSSteered, ""}, {"denied.example.com", activity.DNSDenied, denied.Text}, {"example.net", activity.DNSForwarded, ""}, {"example.org", activity.DNSFailed, ""}} {
 		event := got[want.host]
-		if event.Host != want.host || event.Action != want.action || event.Kind != activity.KindDNS || event.QType != "A" || !event.Client.IP.IsLoopback() {
-			t.Errorf("event = %+v, want a %s DNS event for %s from loopback", event, want.action, want.host)
+		if event.Host != want.host || event.Action != want.action || event.Rule != want.rule || event.Kind != activity.KindDNS || event.QType != "A" || !event.Client.IP.IsLoopback() {
+			t.Errorf("event = %+v, want a %s DNS event for %s from loopback by rule %q", event, want.action, want.host, want.rule)
 		}
 	}
 }
@@ -442,7 +456,7 @@ func TestSteer(t *testing.T) {
 		},
 		asked: make(chan string, 1),
 	}
-	addr := serveConfig(t, &Config{Resolver: resolver})
+	addr := serveConfig(t, &Config{Resolver: resolver, Rules: denies{"denied.example.com": denied}})
 	tests := []struct {
 		name      string
 		qname     string
@@ -456,6 +470,9 @@ func TestSteer(t *testing.T) {
 		{name: "the upstream's sinkhole", qname: "ads.example.com.", qtype: dns.TypeA, wantAsked: "ads.example.com", wantRcode: dns.RcodeSuccess, wantIP: "0.0.0.0"},
 		{name: "the upstream's sinkhole of the asked family", qname: "ads.example.com.", qtype: dns.TypeAAAA, wantAsked: "ads.example.com", wantRcode: dns.RcodeSuccess, wantIP: "::"},
 		{name: "the upstream's no such name", qname: "gone.example.com.", qtype: dns.TypeA, wantAsked: "gone.example.com", wantRcode: dns.RcodeNameError},
+		{name: "no address for a host a rule blocks, without a lookup", qname: "denied.example.com.", qtype: dns.TypeA, wantRcode: dns.RcodeSuccess, wantIP: "0.0.0.0"},
+		{name: "no address of the asked family", qname: "denied.example.com.", qtype: dns.TypeAAAA, wantRcode: dns.RcodeSuccess, wantIP: "::"},
+		{name: "HTTPS is empty for a host a rule blocks", qname: "denied.example.com.", qtype: dns.TypeHTTPS, wantRcode: dns.RcodeSuccess},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

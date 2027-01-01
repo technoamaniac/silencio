@@ -30,7 +30,7 @@ function row(device) {
     { class: "device" },
     h("span", { class: "cell main" }, h("strong", {}, device.hostname || device.ip), device.hostname ? h("span", { class: "mono" }, device.ip) : null),
     h("span", { class: "cell" }, "Last seen", h("strong", {}, device.lastSeen ? ago(device.lastSeen) : "never")),
-    h("span", { class: "cell" }, "Today", h("strong", {}, `${number(device.today.blocked)} blocked · ${number(device.today.rewritten)} rewritten`)),
+    h("span", { class: "cell" }, "Today", h("strong", {}, `${number(device.today.blocked)} blocked · ${number(device.today.rewritten)} cleaned`)),
     h("span", { class: "actions" }, h("button", { class: "button plain compact", type: "button", "aria-label": `Forget ${device.hostname || device.ip}`, onclick: forget }, icon("removed"), "Forget")),
   );
 }

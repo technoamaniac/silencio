@@ -35,7 +35,7 @@ function show(sets, subs) {
   const rows = sets.map((set) =>
     row(
       h("strong", {}, set.name),
-      h("span", { class: "source-chip" }, set.source === "remote" ? "remote" : "local"),
+      h("span", { class: "source-chip" }, set.source === "remote" ? "downloaded" : "your file"),
       number(set.rules),
       number(set.hosts),
       set.skipped,
@@ -44,13 +44,13 @@ function show(sets, subs) {
     ),
   );
   for (const sub of subs ?? []) {
-    if (!loaded.has(sub.key)) rows.push(row(h("strong", {}, "Not loaded yet"), h("span", { class: "source-chip" }, "remote"), "0", "0", [], sub));
+    if (!loaded.has(sub.key)) rows.push(row(h("strong", {}, "Not loaded yet"), h("span", { class: "source-chip" }, "downloaded"), "0", "0", [], sub));
   }
 
   list.replaceChildren(...(rows.length ? rows : [h("p", { class: "muted" }, "No rulesets are loaded, so silencio isn't filtering any site.")]));
 }
 
-// row is one ruleset: its name and source, its size and, for the admin, its remote ruleset; anything wrong is listed last.
+// row is one ruleset: its name and source, how many sites it covers and, for the admin, its remote ruleset; anything wrong is listed last.
 function row(name, chip, rules, hosts, skipped, sub, stale = []) {
   const alerts = [];
   if (sub?.error) alerts.push(`Update failed: ${sub.error}.${sub.lastChanged ? " silencio keeps using the copy it has." : ""}`);
@@ -70,7 +70,7 @@ function row(name, chip, rules, hosts, skipped, sub, stale = []) {
       h(
         "div",
         {},
-        `${skipped.length} ${skipped.length === 1 ? "line" : "lines"} skipped`,
+        `${skipped.length} ${skipped.length === 1 ? "line" : "lines"} ignored: silencio can't use ${skipped.length === 1 ? "it" : "them"}`,
         h(
           "ul",
           { class: "skipped" },
@@ -84,7 +84,7 @@ function row(name, chip, rules, hosts, skipped, sub, stale = []) {
   return h(
     "li",
     {},
-    h("div", { class: "top" }, h("span", { class: "name" }, name, chip), h("span", { class: "counts" }, `${hosts} ${hosts === "1" ? "host" : "hosts"}`)),
+    h("div", { class: "top" }, h("span", { class: "name" }, name, chip), h("span", { class: "counts" }, `${hosts} ${hosts === "1" ? "site" : "sites"}`)),
     sub ? h("div", { class: "url" }, sub.url) : null,
     alerts.length ? h("ul", { class: "alerts" }, ...alerts.map((text) => h("li", {}, icon("warn"), text))) : null,
     sub && (sub.lastChanged || !sub.error)
@@ -92,7 +92,7 @@ function row(name, chip, rules, hosts, skipped, sub, stale = []) {
           "div",
           { class: "freshness" },
           sub.lastChanged
-            ? [h("time", { datetime: sub.lastChanged, title: `${new Date(sub.lastChanged).toLocaleString()}${sub.lastChecked ? `. Checked ${ago(sub.lastChecked)}.` : ""}` }, `Updated ${ago(sub.lastChanged)}`), ` · ${size(sub.bytes)}`]
+            ? [h("time", { datetime: sub.lastChanged, title: `${new Date(sub.lastChanged).toLocaleString()}${sub.lastChecked ? `. Checked ${ago(sub.lastChecked)}.` : ""}` }, `Updated ${ago(sub.lastChanged)}`)]
             : h("span", {}, "Waiting for the first download"),
         )
       : null,
@@ -112,7 +112,7 @@ checkNow.addEventListener("click", async () => {
     } else if (response.ok) {
       const subs = await load();
       const failed = subs?.filter((sub) => sub.error).length ?? 0;
-      message.textContent = failed ? `Updated. ${failed} of ${subs.length} remote rulesets failed; see below.` : "Updated. Every remote ruleset is up to date.";
+      message.textContent = failed ? `Updated. ${failed} of ${subs.length} downloaded rulesets failed; see below.` : "Updated. Every downloaded ruleset is up to date.";
     } else {
       message.textContent = response.status === 401 ? "Your session ended. Sign in again to update." : "Couldn't start an update.";
     }
@@ -135,16 +135,9 @@ async function waitForCheck(since) {
   }
 }
 
-function size(bytes) {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1 << 20) return `${(bytes / 1024).toFixed(1)} KB`;
-
-  return `${(bytes / (1 << 20)).toFixed(1)} MB`;
-}
-
 // checkForm lets anyone type a domain and see whether silencio intercepts it, and which rulesets say so.
 function checkForm() {
-  const input = h("input", { class: "input", type: "search", name: "host", placeholder: "Check a domain, e.g. ads.example.com", "aria-label": "Domain to check", autocomplete: "off", autocapitalize: "none", spellcheck: "false", required: true });
+  const input = h("input", { class: "input", type: "search", name: "host", placeholder: "Check a site, e.g. ads.example.com", "aria-label": "Site to check", autocomplete: "off", autocapitalize: "none", spellcheck: "false", required: true });
   const result = h("div", { role: "status" });
   const form = h("form", { class: "checkform" }, input, h("button", { class: "button", type: "submit" }, "Check"));
   let pending;
@@ -153,7 +146,7 @@ function checkForm() {
     event.preventDefault();
     const host = input.value.trim();
     if (!/[^./\s]\.[^./\s]/.test(host)) {
-      result.replaceChildren(h("p", { class: "note warn" }, icon("warn"), h("p", {}, "Enter a domain such as example.com.")));
+      result.replaceChildren(h("p", { class: "note warn" }, icon("warn"), h("p", {}, "Enter a site such as example.com.")));
 
       return;
     }
@@ -171,14 +164,14 @@ function checkForm() {
               h(
                 "div",
                 {},
-                h("p", {}, h("strong", {}, found.host), " is handled by silencio: its requests are checked against your rules."),
+                h("p", {}, h("strong", {}, found.host), " is filtered by silencio."),
                 h("ul", { class: "matches" }, ...found.matches.map((m) => h("li", {}, h("strong", {}, m.list), m.entry === found.host ? "" : ` lists ${m.entry}, which covers it`))),
               ),
             )
-          : h("div", { class: "note ok" }, icon("ok"), h("p", {}, h("strong", {}, found.host), " isn't in any ruleset, so silencio leaves it alone and never looks inside its traffic.")),
+          : h("div", { class: "note ok" }, icon("ok"), h("p", {}, h("strong", {}, found.host), " isn't in any ruleset, so silencio leaves it alone.")),
       );
     } catch (err) {
-      if (err.name !== "AbortError") result.replaceChildren(h("p", { class: "note warn" }, icon("warn"), h("p", {}, err.status === 400 ? "Enter a domain such as example.com." : "Couldn't check that domain.")));
+      if (err.name !== "AbortError") result.replaceChildren(h("p", { class: "note warn" }, icon("warn"), h("p", {}, err.status === 400 ? "Enter a site such as example.com." : "Couldn't check that site.")));
     }
   });
 

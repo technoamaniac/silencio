@@ -125,14 +125,14 @@ func TestRewriteResponse(t *testing.T) {
 		encoding     string
 		wantBody     string
 		wantEncoding string
-		wantRan      []int // What each rule that ran removed, in order.
+		wantRan      []int // What each rule that ran removed, in order, with -1 for one that failed.
 	}{
 		{name: "gzip decoded and rewritten", rules: []rule.Rule{newRule(`/x`, rule.Rewrite, uppercase{})}, encoding: "gzip", wantBody: "HELLO", wantRan: []int{1}},
 		{name: "plain rewritten", rules: []rule.Rule{newRule(`/x`, rule.Rewrite, uppercase{})}, wantBody: "HELLO", wantRan: []int{1}},
 		{name: "matching rules apply in order", rules: []rule.Rule{newRule(`/x`, rule.Rewrite, uppercase{}), newRule(`/x`, rule.Rewrite, appendSuffix{})}, wantBody: "HELLO!", wantRan: []int{1, 1}},
 		{name: "a rule that removes nothing still ran", rules: []rule.Rule{newRule(`/x`, rule.Rewrite, unchanged{}), newRule(`/x`, rule.Rewrite, uppercase{})}, wantBody: "HELLO", wantRan: []int{0, 1}},
 		{name: "nothing removed keeps the original", rules: []rule.Rule{newRule(`/x`, rule.Rewrite, unchanged{})}, encoding: "gzip", wantBody: "hello", wantEncoding: "gzip", wantRan: []int{0}},
-		{name: "any failure keeps the original", rules: []rule.Rule{newRule(`/x`, rule.Rewrite, uppercase{}), newRule(`/x`, rule.Rewrite, uppercase{err: errors.New("boom")})}, encoding: "gzip", wantBody: "hello", wantEncoding: "gzip", wantRan: []int{0, 0}},
+		{name: "any failure keeps the original", rules: []rule.Rule{newRule(`/x`, rule.Rewrite, uppercase{}), newRule(`/x`, rule.Rewrite, uppercase{err: errors.New("boom")})}, encoding: "gzip", wantBody: "hello", wantEncoding: "gzip", wantRan: []int{0, -1}},
 		{name: "unsupported encoding keeps the original", rules: []rule.Rule{newRule(`/x`, rule.Rewrite, uppercase{})}, encoding: "br", wantBody: "hello", wantEncoding: "br"},
 	}
 	for _, tt := range tests {
@@ -153,7 +153,11 @@ func TestRewriteResponse(t *testing.T) {
 
 			var ran []int
 			for _, r := range rewrite.Ran {
-				ran = append(ran, r.Removed)
+				if r.Failed {
+					ran = append(ran, -1)
+				} else {
+					ran = append(ran, r.Removed)
+				}
 			}
 
 			if !slices.Equal(ran, tt.wantRan) {
@@ -294,5 +298,48 @@ func TestRuleIndexAgreesWithScanningEveryRule(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestBlocksHost(t *testing.T) {
+	tests := []struct {
+		name string
+		list string
+		host string
+		want string // The rule returned, empty when none is.
+	}{
+		{name: "the host", list: "||ads.example.com^", host: "ads.example.com", want: "||ads.example.com^"},
+		{name: "a subdomain", list: "||ads.example.com^", host: "x.ads.example.com", want: "||ads.example.com^"},
+		{name: "written in capitals", list: "||ADS.example.com^", host: "ads.example.com", want: "||ADS.example.com^"},
+		{name: "the parent domain", list: "||ads.example.com^", host: "example.com"},
+		{name: "a longer name", list: "||ads.example.com^", host: "ads.example.community"},
+		{name: "a path", list: "||ads.example.com/x^", host: "ads.example.com"},
+		{name: "some methods", list: "||ads.example.com^$method=get", host: "ads.example.com"},
+		{name: "some clients", list: "||ads.example.com^$client=192.0.2.1", host: "ads.example.com"},
+		{name: "an empty reply", list: "||ads.example.com^$redirect=nooptext", host: "ads.example.com"},
+		{name: "the earliest rule", list: "||example.com^\n||ads.example.com^", host: "ads.example.com", want: "||example.com^"},
+		{name: "an exception on the host", list: "||ads.example.com^\n@@||ads.example.com/ok", host: "ads.example.com"},
+		{name: "an exception on a parent", list: "||ads.example.com^\n@@||example.com/ok", host: "ads.example.com"},
+		{name: "an exception on a subdomain", list: "||example.com^\n@@||cdn.example.com^", host: "example.com", want: "||example.com^"},
+		{name: "the subdomain with an exception", list: "||example.com^\n@@||cdn.example.com^", host: "cdn.example.com"},
+		{name: "an empty reply on a path", list: "||ads.example.com^\n||example.com/x$redirect=nooptext", host: "ads.example.com"},
+		{name: "an exception on no host", list: "||ads.example.com^\n@@/ok/", host: "ads.example.com", want: "||ads.example.com^"},
+		{name: "an exception naming the host with a wildcard", list: "||ads.example.com^\n@@||ads.example.com*/ok", host: "ads.example.com"},
+		{name: "an exception naming the host in a full address", list: "||ads.example.com^\n@@|https://ads.example.com/ok", host: "x.ads.example.com"},
+		{name: "an exception naming the host without a separator", list: "||ads.example.com^\n@@||ads.example.com$method=get", host: "ads.example.com"},
+		{name: "an exception naming another host", list: "||ads.example.com^\n@@|https://cdn.example.net/ok", host: "ads.example.com", want: "||ads.example.com^"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rs, err := ruleset.NewLoader(transform.NewRegistry()).Load("test", strings.NewReader(tt.list))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			got, ok := newEngine(rs.Rules...).BlocksHost(tt.host)
+			if got.Text != tt.want || ok != (tt.want != "") {
+				t.Errorf("BlocksHost(%q) = %q, %t, want %q", tt.host, got.Text, ok, tt.want)
+			}
+		})
 	}
 }

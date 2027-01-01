@@ -73,7 +73,13 @@ func TestRecordAndFlush(t *testing.T) {
 	allowed := http(now.Add(-26*time.Hour), activity.HTTPAllowed, "api.example.com", "10.0.0.2", 0)
 	allowed.RewriteRules = []activity.RewriteRule{{Rule: "||api.example.com/feed^$stale", Ruleset: "Feeds"}}
 	r.Record(allowed)
+	broken := http(now, activity.HTTPAllowed, "api.example.com", "10.0.0.2", 0)
+	broken.RewriteRules = []activity.RewriteRule{{Rule: "||api.example.com/feed^$feed", Ruleset: "Feeds"}, {Rule: "||api.example.com/feed^$broken", Ruleset: "Feeds", Failed: true}}
+	r.Record(broken)
 	r.Record(activity.Event{Time: now, Kind: activity.KindDNS, Action: activity.DNSForwarded})
+	for _, qtype := range []string{"A", "AAAA", "HTTPS"} {
+		r.Record(activity.Event{Time: now, Kind: activity.KindDNS, Action: activity.DNSDenied, QType: qtype, Host: "denied.example.com", Client: activity.Client{IP: netip.MustParseAddr("10.0.0.3")}, Rule: "||denied.example.com^", Ruleset: "Ads"})
+	}
 	if err := r.Flush(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -111,16 +117,20 @@ func TestRecordAndFlush(t *testing.T) {
 		{models.MetricAborted, "", 1},
 		{models.MetricRewritten, "", 1},
 		{models.MetricRemoved, "", 3},
-		{models.MetricDNSQueries, "", 1},
+		{models.MetricDNSQueries, "", 4},
+		{models.MetricDNSDenied, "", 1},
+		{models.MetricHostBlocked, "denied.example.com", 1},
 		{models.MetricHostBlocked, "ads.example.com", int64(2 + flood)},
 		{models.MetricDeviceBlocked, "10.0.0.2", int64(2 + flood)},
 		{models.MetricDeviceRewritten, "10.0.0.2", 1},
-		{models.MetricDeviceBlocked, "10.0.0.3", 1},
+		{models.MetricDeviceBlocked, "10.0.0.3", 2},
+		{models.MetricRuleHits, models.RuleKey("Ads", "||denied.example.com^"), 1},
 		{models.MetricRuleHits, models.RuleKey("Ads", "||ads.example.com^"), 2},
 		{models.MetricRuleHits, models.RuleKey("Feeds", "||api.example.com/feed^$feed"), 1},
 		{models.MetricRuleRemoved, models.RuleKey("Feeds", "||api.example.com/feed^$feed"), 3},
 		{models.MetricRuleHits, models.RuleKey("Feeds", "||api.example.com/feed^$stale"), 1},
 		{models.MetricRuleRemoved, models.RuleKey("Feeds", "||api.example.com/feed^$stale"), 0},
+		{models.MetricRuleHits, models.RuleKey("Feeds", "||api.example.com/feed^$broken"), 1},
 	}
 
 	for _, tt := range tests {

@@ -13,7 +13,7 @@ import (
 // BenchmarkAnswer times one lookup over UDP, with asking the upstream directly as the baseline silencio adds to.
 func BenchmarkAnswer(b *testing.B) {
 	upstream := startUpstream(b, 1).addr
-	addr := serveConfig(b, &Config{Upstream: []netip.AddrPort{upstream}, Recorder: activity.New(nil)})
+	addr := serveConfig(b, &Config{Upstream: []netip.AddrPort{upstream}, Recorder: activity.New(nil), Rules: denies{"denied.example.com": denied}})
 	benchmarks := []struct {
 		name   string
 		server string
@@ -21,6 +21,7 @@ func BenchmarkAnswer(b *testing.B) {
 		unique bool // Ask a new name each time, so no answer comes from the cache.
 	}{
 		{name: "intercepted", server: addr, qname: "www.example.com."},
+		{name: "denied", server: addr, qname: "denied.example.com."},
 		{name: "forwarded", server: addr, qname: "example.net.", unique: true},
 		{name: "cached", server: addr, qname: "example.net."},
 		{name: "upstream directly", server: upstream.String(), qname: "example.net."},

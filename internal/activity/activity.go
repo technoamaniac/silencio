@@ -36,6 +36,7 @@ const (
 const (
 	DNSSteered   Action = "steered"
 	DNSForwarded Action = "forwarded"
+	DNSDenied    Action = "denied" // A rule blocks the whole host, so the answer has no usable address.
 	DNSFailed    Action = "failed"
 )
 
@@ -59,7 +60,7 @@ type Event struct {
 	Method     string    `json:"method,omitempty"`
 	Path       string    `json:"path,omitempty"` // Without the query string.
 	QType      string    `json:"qtype,omitempty"`
-	Rule       string    `json:"rule,omitempty"` // The rule that decided the request, a blocking rule or an exception; empty if none did.
+	Rule       string    `json:"rule,omitempty"` // The rule that decided the request or denied the lookup, a blocking rule or an exception; empty if none did.
 	Ruleset    string    `json:"ruleset,omitempty"`
 	Removed    int       `json:"removed,omitempty"`
 	DurationMs int64     `json:"durationMs"`
@@ -79,6 +80,7 @@ type RewriteRule struct {
 	Rule    string `json:"rule"`
 	Ruleset string `json:"ruleset"`
 	Removed int    `json:"removed"`
+	Failed  bool   `json:"failed,omitempty"` // The rule couldn't edit the body, so the original went out.
 }
 
 // Sink receives every event after it has been numbered; implementations must not block.

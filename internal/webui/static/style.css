@@ -1035,6 +1035,7 @@ main {
   font-weight: 600;
 }
 
+
 .ev-what {
   min-width: 0;
   display: flex;
@@ -1103,7 +1104,8 @@ main {
 }
 
 .a-blocked,
-.a-aborted {
+.a-aborted,
+.a-denied {
   background: var(--sunk);
   color: var(--muted);
 }
@@ -1284,16 +1286,6 @@ main {
 
 .fields dd.mono {
   font-size: 0.85rem;
-}
-
-.rule {
-  display: block;
-  padding: 0.75rem;
-  border-radius: 10px;
-  background: var(--sunk);
-  font-family: var(--mono);
-  font-size: 0.85rem;
-  overflow-wrap: anywhere;
 }
 
 @media (min-width: 48rem) {
@@ -1895,10 +1887,43 @@ body [data-state="error"] > [data-when~="error"] {
   list-style: none;
 }
 
-.applied li {
+.tech > summary {
+  color: var(--muted);
+  font-size: 0.85rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.tech[open] > summary {
+  margin-bottom: 0.75rem;
+}
+
+.rule-card {
   display: flex;
   flex-direction: column;
-  gap: 0.25rem;
+  gap: 0.5rem;
+  padding: 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+
+.rule-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.rule-head > div {
+  display: flex;
+  flex-direction: column;
+}
+
+.rule-text {
+  font-family: var(--mono);
+  font-size: 0.75rem;
+  color: var(--muted);
+  overflow-wrap: anywhere;
 }
 
 .strip {

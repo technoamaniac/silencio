@@ -13,6 +13,7 @@ type Rule struct {
 	Line      int    // Where the rule is in its ruleset, counting from 1.
 	Text      string // The line as written, used in logs.
 	Host      string // Host from a "||host" anchor; empty when the rule has none.
+	HostOnly  bool   // The pattern is just "||Host^", so it matches every request to Host and its subdomains.
 	Match     Match
 	Action    Action
 	Transform Transform // Required when Action is Rewrite, nil otherwise.

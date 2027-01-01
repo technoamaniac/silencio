@@ -55,7 +55,7 @@ Layers; packages import downward only, and only `internal/apiserver` knows concr
 | `domains`             | Host-name matching: the set of hosts silencio intercepts, public suffixes                                                                                 |
 | `iprange`             | Address ranges for allowed clients, trusted proxies and never-dialled IPs; finds a request's client behind trusted proxies                                |
 | `rule`                | The model: `Rule`, `Match`, `Action`, `Transform`                                                                                                         |
-| `engine`              | Decides each request's action and rewrites matching responses                                                                                             |
+| `engine`              | Decides each request's action, which hosts are blocked outright, and rewrites matching responses                                                          |
 | `ruleset`             | Parses Adblock Plus–style filter lists into rules                                                                                                         |
 | `ruleset/source`      | `RulesetSource` strategies: `LocalRuleset` files, `RemoteRuleset` downloaded files                                                                        |
 | `transform`           | Registry of body-editing modifiers by name                                                                                                                |
@@ -64,7 +64,7 @@ Layers; packages import downward only, and only `internal/apiserver` knows concr
 | `certauthority`       | Root CA and cached leaf certificates                                                                                                                      |
 | `proxy`               | Reads SNI, splices or decrypts, runs the engine, forwards upstream                                                                                        |
 | `resolver`            | Real addresses of intercepted hosts from the upstream DNS servers                                                                                         |
-| `dnsserver`           | Answers intercepted hosts with silencio's address, forwards the rest                                                                                      |
+| `dnsserver`           | Answers intercepted hosts with silencio's address, or `0.0.0.0` if a rule blocks them outright, forwards the rest                                         |
 | `limiter`             | Token bucket per client address: how fast each client may make requests; used by the edges                                                                |
 | `library`             | The loaded rulesets; `Reload` swaps them atomically                                                                                                       |
 | `apiserver`           | Fills host-dependent defaults, builds every component and runs them                                                                                       |
@@ -89,7 +89,7 @@ Layers; packages import downward only, and only `internal/apiserver` knows concr
 | `fault`               | Errors with a `Kind` callers act on                                                                                                                       |
 | `atomicfile`          | Writes files so readers never see half of one                                                                                                             |
 
-Request lifecycle: `dnsserver` answers for owned names and forwards the rest → `proxy` reads SNI and splices, closes or issues a leaf → `engine.ActionFor` returns `Allow`, or the first matching blocking rule's action (`Abort` = drop the connection, `Block` = empty response) → `resolver` finds the real server → if `engine.IsRewritable`, the proxy buffers the body and `engine.RewriteResponse` runs every matching rewrite rule in order.
+Request lifecycle: `dnsserver` answers for owned names (`0.0.0.0` when `engine.BlocksHost` finds a rule blocking the whole host) and forwards the rest → `proxy` reads SNI and splices, closes or issues a leaf → `engine.ActionFor` returns `Allow`, or the first matching blocking rule's action (`Abort` = drop the connection, `Block` = empty response) → `resolver` finds the real server → if `engine.IsRewritable`, the proxy buffers the body and `engine.RewriteResponse` runs every matching rewrite rule in order.
 
 Principles:
 
@@ -108,6 +108,7 @@ Principles:
 - **Rules can be scoped to devices with `$client`** (as AdGuard's `$client`), by address, range or hostname; the engine declares a `Namer` that the roster implements and asks it per request, so DHCP changes need no reload.
 - **Traffic is steered by DNS, with each device using silencio as its DNS server,** not router rules or client proxy settings, so silencio needs nothing from the router and only declared hosts reach it.
 - **Behaviour lives in rulesets; code provides generic transforms.** Rulesets are Adblock Plus–style filter lists, so existing network rules work unchanged and a site change needs no release.
+- **A rule that blocks a whole host is answered at DNS** with `0.0.0.0` and `::`, as AdGuard Home does, so pinned apps are blocked too; only exceptions anchored on the host keep it in the proxy, as in AdGuard Home.
 - **Go, standard library first.** Third-party modules are rare, justified and confined to one package: `miekg/dns` in `dnsserver`, `modernc.org/sqlite` and `goqu` in `db`, `caarlos0/env` in `config`, `x/net/publicsuffix` in `domains`, `x/time/rate` in `limiter`, `x/sys/unix` in `apiserver` for the socket option the standard library lacks (`SO_REUSEPORT`), `google/uuid` for the IDs of models others refer to (users so far, as strings from `uuid.NewString()`).
 - **Follow established practice for networking and TLS** (CoreDNS, dnsmasq, Caddy, mitmproxy, the RFCs) and cite it in the commit.
 - **Remote rulesets are untrusted by default:** they may block, but only local rulesets and `SILENCIO_TRUSTED_REMOTE_RULESETS` may edit bodies (as uBlock Origin and AdGuard allow `$replace` only from trusted lists), and every reload logs the hosts it starts intercepting.
@@ -177,6 +178,7 @@ Principles:
 - Helpers call `t.Helper()`; use `t.Context()`, `t.TempDir()` and `t.Cleanup()` instead of hand-rolled setup.
 - Transforms are pure functions over bytes: table and golden tests with synthetic bodies. Golden files live in `testdata/` and are regenerated with an `-update` flag, never by hand.
 - Test through the real API with small hand-written fakes, not mocking frameworks.
+- The web UI speaks to someone who isn't an engineer: plain words (sites, blocked, cleaned, let through), and technical fields folded away; the API keeps its own names.
 - The web UI's JavaScript is tested with node's built-in runner (`node --test`), no npm packages; tests are `*.test.mjs` files in `internal/webui/`, outside `static/` so they are never embedded.
 - Benchmarks live in each package's `bench_test.go` and cover the paths a client waits on, each with a baseline where one exists. `make test` never runs them; `make bench` does, and a speed-up is shown with `benchstat`, not single runs.
 

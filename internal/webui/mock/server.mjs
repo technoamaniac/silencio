@@ -80,10 +80,10 @@ function metrics(range) {
   const hourly = range === "24h";
   const n = { "24h": 24, "7d": 7, "30d": 30 }[range];
   const step = hourly ? 3600e3 : 86400e3;
-  const totals = { blocked: 0, aborted: 0, rewritten: 0, allowed: 0, removed: 0, dnsQueries: 0 };
+  const totals = { blocked: 0, aborted: 0, rewritten: 0, allowed: 0, removed: 0, dnsQueries: 0, dnsDenied: 0 };
   const buckets = Array.from({ length: n }, (_, i) => {
     const blocked = scenario === "empty" ? 0 : Math.round((hourly ? 60 : 1400) * (0.7 + rnd() * 0.6));
-    const bucket = { start: new Date(Math.floor((now - (n - 1 - i) * step) / step) * step).toISOString(), blocked, aborted: Math.round(blocked * 0.03), rewritten: Math.round(blocked * 0.08), allowed: Math.round(blocked * 1.6), removed: Math.round(blocked * 0.3), dnsQueries: Math.round(blocked * 12) };
+    const bucket = { start: new Date(Math.floor((now - (n - 1 - i) * step) / step) * step).toISOString(), blocked, aborted: Math.round(blocked * 0.03), rewritten: Math.round(blocked * 0.08), allowed: Math.round(blocked * 1.6), removed: Math.round(blocked * 0.3), dnsQueries: Math.round(blocked * 12), dnsDenied: Math.round(blocked * 0.4) };
     for (const key of Object.keys(totals)) totals[key] += bucket[key];
 
     return bucket;
@@ -110,10 +110,12 @@ let id = 0;
 function fakeEvent() {
   const { ip, hostname } = clients.length ? clients[id % clients.length] : { ip: "10.0.0.9", hostname: "" };
   const dns = rnd() < 0.35;
-  const action = dns ? ["steered", "forwarded", "forwarded", "failed"][id % 4] : actions[Math.floor(rnd() * actions.length)];
+  const action = dns ? ["steered", "denied", "forwarded", "forwarded", "failed"][id % 5] : actions[Math.floor(rnd() * actions.length)];
   const event = { id: ++id, time: new Date().toISOString(), kind: dns ? "dns" : "http", client: { ip, name: hostname }, host: ["example.com", "api.example.com", "ads.example.com"][id % 3], action, durationMs: Math.round(rnd() * 80) };
-  if (dns) event.qtype = id % 5 === 0 ? "AAAA" : "A";
-  else {
+  if (dns) {
+    event.qtype = id % 5 === 0 ? "AAAA" : "A";
+    if (action === "denied") Object.assign(event, { host: "ads.example.com", rule: "||ads.example.com^", ruleset: "Example" });
+  } else {
     Object.assign(event, { method: id % 4 === 0 ? "POST" : "GET", path: paths[id % paths.length] });
     if (["blocked", "aborted"].includes(action)) Object.assign(event, { rule: "||example.com/ads^", ruleset: "Example" });
     Object.assign(event, { proto: "HTTP/2.0", userAgent: "ExampleApp/4.2 (Android 15)", status: action === "blocked" ? 204 : 200, contentType: "application/x-protobuf" });
