@@ -64,6 +64,10 @@ func (fakeServices) GetLoaded(ctx context.Context) (*rulesets.Loaded, error) {
 	return &rulesets.Loaded{}, requireAdmin(ctx)
 }
 
+func (fakeServices) GetStaleRules(ctx context.Context) ([]*rulesets.StaleRule, error) {
+	return nil, requireAdmin(ctx)
+}
+
 func (fakeServices) CheckHost(ctx context.Context, host string) (*rulesets.Check, error) {
 	return &rulesets.Check{Host: host}, requireAdmin(ctx)
 }

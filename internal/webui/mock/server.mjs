@@ -29,7 +29,7 @@ const sub = (key, url, extra = {}) => ({ key, url, lastChecked: recent(3), lastC
 const scenarios = {
   default: () => ({
     rulesets: [
-      { name: "Example", key: "example", source: "local", rules: 24, hosts: manyHosts("example", 3568), skipped: [{ line: 14, text: "example.com##.banner", reason: "cosmetic filters are not supported" }] },
+      { name: "Example", key: "example", source: "local", rules: 24, hosts: manyHosts("example", 3568), skipped: [{ line: 14, text: "example.com##.banner", reason: "cosmetic filters are not supported" }], stale: [{ line: 5, text: "||api.example.com/v1/feed^$protobuf-drop-entries=field=2;contains=promo", runs: 2000 }] },
       { name: "Telemetry", key: "telemetry-1a2b3c4d", source: "remote", rules: 7, hosts: [...manyHosts("example", 3), ...manyHosts("telemetry", 2)], skipped: [] },
       { name: "Remote ruleset 9f3c2a1b", key: "ads-9f3c2a1b", source: "remote", rules: 3, hosts: manyHosts("ads", 1), skipped: [] },
     ],
@@ -89,13 +89,16 @@ function metrics(range) {
     return bucket;
   });
   const share = (list) => list.map(([a, b, f]) => [a, b, Math.round(totals.blocked * f)]);
+  // tail makes up n less busy entries, so the top cards have more rows than they show at once.
+  const tail = (n, make) => Array.from({ length: n }, (_, i) => [...make(i), 0.04 / (i + 2)]);
   const admin = mode === "admin";
 
   return {
     range, buckets, totals, loaded: { rules: rulesets.reduce((sum, r) => sum + r.rules, 0), hosts: rulesets.reduce((sum, r) => sum + (r.hostCount ?? r.hosts.length), 0), rulesets: rulesets.length },
     ...(admin && {
-      topBlockedHosts: share([["example.com", "", 0.46], ["ads.example.com", "", 0.21], ["telemetry.example.net", "", 0.12], ["api.example.com", "", 0.05]]).map(([host, , count]) => ({ host, count })),
-      topDevices: share([["10.0.0.31", "Living room TV", 0.52], ["10.0.0.23", "Phone", 0.22], ["10.0.0.44", "Kitchen tablet", 0.14]]).map(([ip, name, blocked]) => ({ ip, name, blocked })),
+      topBlockedHosts: share([["example.com", "", 0.46], ["ads.example.com", "", 0.21], ["telemetry.example.net", "", 0.12], ["api.example.com", "", 0.05], ...tail(14, (i) => [`cdn${i}.example.org`, ""])]).map(([host, , count]) => ({ host, count })),
+      topDevices: share([["10.0.0.31", "Living room TV", 0.52], ["10.0.0.23", "Phone", 0.22], ["10.0.0.44", "Kitchen tablet", 0.14], ...tail(4, (i) => [`10.0.0.${60 + i}`, ""])]).map(([ip, name, blocked]) => ({ ip, name, blocked })),
+      topRules: share([["||ads.example.com^", "Example", 0.4], ["||api.example.com/v1/feed^$protobuf-prune-items=element=100;type=2.1;types=9001|9002", "Example", 0.2], ["||telemetry.example.net^", "Telemetry", 0.1], ...tail(12, (i) => [`||ads${i}.example.com^`, "Example"])]).map(([rule, ruleset, count]) => ({ rule, ruleset, count })),
     }),
   };
 }
@@ -112,13 +115,19 @@ function fakeEvent() {
   if (dns) event.qtype = id % 5 === 0 ? "AAAA" : "A";
   else {
     Object.assign(event, { method: id % 4 === 0 ? "POST" : "GET", path: paths[id % paths.length] });
-    if (["blocked", "aborted", "rewritten"].includes(action)) Object.assign(event, { rule: "||example.com/ads^", ruleset: "Example" });
+    if (["blocked", "aborted"].includes(action)) Object.assign(event, { rule: "||example.com/ads^", ruleset: "Example" });
     Object.assign(event, { proto: "HTTP/2.0", userAgent: "ExampleApp/4.2 (Android 15)", status: action === "blocked" ? 204 : 200, contentType: "application/x-protobuf" });
     if (action !== "blocked" && action !== "aborted") event.upstreamMs = 20 + (id % 60);
     if (action === "aborted") delete event.status, delete event.contentType;
     if (action === "rewritten") {
       event.removed = 1 + (id % 5);
-      Object.assign(event, { sizeBefore: 48210 + id * 13, sizeAfter: 31844 + id * 9, applied: [{ rule: "||example.com/api/feed$protobuf-drop=5", ruleset: "Example", removed: event.removed }] });
+      Object.assign(event, { sizeBefore: 48210 + id * 13, sizeAfter: 31844 + id * 9 });
+    }
+    if (action === "rewritten" || (action === "allowed" && id % 2)) {
+      event.rewriteRules = [
+        { rule: "||example.com/api/feed$protobuf-drop=5", ruleset: "Example", removed: event.removed ?? 0 },
+        { rule: "||example.com/api/feed$protobuf-drop-entries=field=2;contains=promo", ruleset: "Example", removed: 0 },
+      ];
     }
   }
 

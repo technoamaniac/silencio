@@ -28,7 +28,8 @@ const (
 // ErrRange is returned for a range other than Range24h, Range7d or Range30d.
 var ErrRange = errors.New("range must be 24h, 7d or 30d")
 
-const topCount = 6
+// topCount is how many hosts, devices and rules each top list holds; the overview's cards scroll, so it can be more than they show at once.
+const topCount = 50
 
 // Counts is how often each thing happened.
 type Counts struct {
@@ -68,6 +69,13 @@ type TopDevice struct {
 	Blocked int64  `json:"blocked"`
 }
 
+// TopRule is a rule and how many requests it decided or, for a rewrite rule, responses it ran on.
+type TopRule struct {
+	Ruleset string `json:"ruleset"`
+	Rule    string `json:"rule"`
+	Count   int64  `json:"count"`
+}
+
 // Snapshot is what a range of the metrics adds up to; Buckets run oldest first.
 type Snapshot struct {
 	Range      Range
@@ -75,6 +83,7 @@ type Snapshot struct {
 	Totals     Counts
 	TopHosts   []*TopHost
 	TopDevices []*TopDevice
+	TopRules   []*TopRule
 }
 
 // DeviceActivity is what silencio did today for the device at IP.
@@ -231,6 +240,16 @@ func (r *service) GetSnapshot(ctx context.Context, input *SnapshotInput) (*Snaps
 		device := &TopDevice{IP: d.Key, Name: hostnames[d.Key], Blocked: d.Value}
 
 		snap.TopDevices = append(snap.TopDevices, device)
+	}
+
+	rules, err := r.db.Metrics.GetTopMetrics(ctx, &db.GetTopMetricsInput{Name: models.MetricRuleHits, First: first, Last: last, Limit: topCount})
+	if err != nil {
+		return nil, err
+	}
+
+	for _, rule := range rules {
+		ruleset, text := models.SplitRuleKey(rule.Key)
+		snap.TopRules = append(snap.TopRules, &TopRule{Ruleset: ruleset, Rule: text, Count: rule.Value})
 	}
 
 	return snap, nil

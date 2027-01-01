@@ -78,17 +78,17 @@ func (d Decision) IsRewritable() bool {
 	return len(d.rewrites) > 0
 }
 
-// Applied is a rewrite rule that removed something, and how much.
-type Applied struct {
+// Ran is a rewrite rule run on a response and how many items it removed, which may be none.
+type Ran struct {
 	Rule    rule.Rule
 	Removed int
 }
 
-// Rewrite is what rewriting one response did; its zero value means the response was left alone.
+// Rewrite is what rewriting one response did; its zero value means no rule ran, and the body changed only if Removed is above zero.
 type Rewrite struct {
-	Applied    []Applied
-	Removed    int // Items removed by all the applied rules together.
-	SizeBefore int // Decoded body size before and after, in bytes.
+	Ran        []Ran // Every rule run on the body, in order; none removed anything if one failed, as the original body is then kept.
+	Removed    int   // Items removed by all the rules together.
+	SizeBefore int   // Decoded body size before and after a change, in bytes.
 	SizeAfter  int
 }
 
@@ -110,24 +110,31 @@ func (d Decision) RewriteResponse(ctx context.Context, req *http.Request, resp *
 		applied, err := r.Transform.Apply(ctx, req, body)
 		if err != nil {
 			d.log.WarnContext(ctx, "transform failed, forwarding original body", "ruleset", r.Ruleset, "rule", r.Text, "err", err)
+			// The original body goes out, so no rule removed anything.
+			result.Ran = append(result.Ran, Ran{Rule: r})
+			for i := range result.Ran {
+				result.Ran[i].Removed = 0
+			}
 
-			return Rewrite{}
+			return Rewrite{Ran: result.Ran}
 		}
 
+		result.Ran = append(result.Ran, Ran{Rule: r, Removed: applied.Removed})
 		if applied.Removed > 0 {
 			body = applied.Body
 			result.Removed += applied.Removed
-			result.Applied = append(result.Applied, Applied{Rule: r, Removed: applied.Removed})
 		}
 	}
 
 	if result.Removed == 0 {
-		return Rewrite{}
+		return Rewrite{Ran: result.Ran}
 	}
 
-	texts := make([]string, len(result.Applied))
-	for i, a := range result.Applied {
-		texts[i] = a.Rule.Text
+	var texts []string
+	for _, ran := range result.Ran {
+		if ran.Removed > 0 {
+			texts = append(texts, ran.Rule.Text)
+		}
 	}
 
 	d.log.InfoContext(ctx, "response rewritten", "path", req.URL.Path, "rules", texts, "removed", result.Removed)

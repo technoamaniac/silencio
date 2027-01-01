@@ -59,10 +59,14 @@ func http(at time.Time, action activity.Action, host, ip string, removed int) ac
 
 func TestGetSnapshotCountsByRange(t *testing.T) {
 	svc, r := newService(t)
-	r.Record(http(now, activity.HTTPBlocked, "ads.example.com", "10.0.0.2", 0))
-	r.Record(http(now, activity.HTTPBlocked, "ads.example.com", "10.0.0.2", 0))
+	blocked := http(now, activity.HTTPBlocked, "ads.example.com", "10.0.0.2", 0)
+	blocked.Rule, blocked.Ruleset = "||ads.example.com^$redirect=nooptext", "Ads"
+	r.Record(blocked)
+	r.Record(blocked)
 	r.Record(http(now, activity.HTTPAborted, "example.com", "10.0.0.3", 0))
-	r.Record(http(now.Add(-2*time.Hour), activity.HTTPRewritten, "api.example.com", "10.0.0.2", 3))
+	rewritten := http(now.Add(-2*time.Hour), activity.HTTPRewritten, "api.example.com", "10.0.0.2", 3)
+	rewritten.RewriteRules = []activity.RewriteRule{{Rule: "||api.example.com/feed^$feed", Ruleset: "Feeds", Removed: 3}}
+	r.Record(rewritten)
 	r.Record(http(now.Add(-26*time.Hour), activity.HTTPAllowed, "api.example.com", "10.0.0.2", 0))
 	r.Record(activity.Event{Time: now, Kind: activity.KindDNS, Action: activity.DNSForwarded, Host: "example.net"})
 
@@ -94,6 +98,10 @@ func TestGetSnapshotCountsByRange(t *testing.T) {
 
 	if len(week.TopDevices) != 2 || week.TopDevices[0].IP != "10.0.0.2" || week.TopDevices[0].Blocked != 2 || week.TopDevices[0].Name != "Phone" {
 		t.Errorf("top devices = %+v", week.TopDevices)
+	}
+
+	if len(week.TopRules) != 2 || *week.TopRules[0] != (TopRule{Ruleset: "Ads", Rule: "||ads.example.com^$redirect=nooptext", Count: 2}) || *week.TopRules[1] != (TopRule{Ruleset: "Feeds", Rule: "||api.example.com/feed^$feed", Count: 1}) {
+		t.Errorf("top rules = %+v, want the blocking rule with 2, then the rewrite rule with 1", week.TopRules)
 	}
 
 	if _, err := svc.GetSnapshot(adminContext(t), &SnapshotInput{Range: "1y"}); err == nil {

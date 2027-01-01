@@ -20,7 +20,7 @@ type GetMetricsInput struct {
 	Names       []string
 }
 
-// GetTopMetricsInput says which Name's counts to add up by key, over the hours from First to Last inclusive, and how many keys to return.
+// GetTopMetricsInput says which Name's counts to add up by key, over the hours from First to Last inclusive, and how many keys to return, every one if Limit is 0.
 type GetTopMetricsInput struct {
 	Name        string
 	First, Last int64
@@ -125,11 +125,15 @@ func (m *metrics) GetMetrics(ctx context.Context, input *GetMetricsInput) ([]*mo
 }
 
 func (m *metrics) GetTopMetrics(ctx context.Context, input *GetTopMetricsInput) ([]*MetricTotal, error) {
-	rows, err := m.conn.Select("metrics").
+	query := m.conn.Select("metrics").
 		Select("key", goqu.SUM("value")).
 		Where(goqu.C("name").Eq(input.Name), goqu.C("hour").Between(goqu.Range(input.First, input.Last))).
-		GroupBy("key").Order(goqu.SUM("value").Desc(), goqu.C("key").Asc()).Limit(uint(input.Limit)).
-		Executor().QueryContext(ctx)
+		GroupBy("key").Order(goqu.SUM("value").Desc(), goqu.C("key").Asc())
+	if input.Limit > 0 {
+		query = query.Limit(uint(input.Limit))
+	}
+
+	rows, err := query.Executor().QueryContext(ctx)
 	if err != nil {
 		return nil, fault.Errorf(fault.Internal, "reading top counts: %w", err)
 	}

@@ -62,20 +62,28 @@ func TestRecordAndFlush(t *testing.T) {
 	conn := openDB(t, filepath.Join(t.TempDir(), "silencio.db"))
 	r := newRecorder(t, conn)
 	r.now = func() time.Time { return now }
-	r.Record(http(now, activity.HTTPBlocked, "ads.example.com", "10.0.0.2", 0))
-	r.Record(http(now, activity.HTTPBlocked, "ads.example.com", "10.0.0.2", 0))
+	blocked := http(now, activity.HTTPBlocked, "ads.example.com", "10.0.0.2", 0)
+	blocked.Rule, blocked.Ruleset = "||ads.example.com^", "Ads"
+	r.Record(blocked)
+	r.Record(blocked)
 	r.Record(http(now, activity.HTTPAborted, "example.com", "10.0.0.3", 0))
-	r.Record(http(now, activity.HTTPRewritten, "api.example.com", "10.0.0.2", 3))
-	r.Record(http(now.Add(-26*time.Hour), activity.HTTPAllowed, "api.example.com", "10.0.0.2", 0))
+	rewritten := http(now, activity.HTTPRewritten, "api.example.com", "10.0.0.2", 3)
+	rewritten.RewriteRules = []activity.RewriteRule{{Rule: "||api.example.com/feed^$feed", Ruleset: "Feeds", Removed: 3}, {Rule: "||api.example.com/feed^$stale", Ruleset: "Feeds"}}
+	r.Record(rewritten)
+	allowed := http(now.Add(-26*time.Hour), activity.HTTPAllowed, "api.example.com", "10.0.0.2", 0)
+	allowed.RewriteRules = []activity.RewriteRule{{Rule: "||api.example.com/feed^$stale", Ruleset: "Feeds"}}
+	r.Record(allowed)
 	r.Record(activity.Event{Time: now, Kind: activity.KindDNS, Action: activity.DNSForwarded})
 	if err := r.Flush(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 
-	// Then more new hosts, and more new devices, than the hour has room for, while those it stores keep counting.
+	// Then more new hosts, devices and rules than the hour has room for, while those it stores keep counting.
 	flood := maxKeysPerHour + 1
 	for i := range flood {
-		r.Record(http(now, activity.HTTPBlocked, fmt.Sprintf("n%d.example.net", i), "10.0.0.2", 0))
+		byRule := http(now, activity.HTTPBlocked, fmt.Sprintf("n%d.example.net", i), "10.0.0.2", 0)
+		byRule.Rule, byRule.Ruleset = fmt.Sprintf("||n%d.example.net^", i), "Flood"
+		r.Record(byRule)
 		r.Record(http(now, activity.HTTPBlocked, "ads.example.com", netip.AddrFrom4([4]byte{10, 1, byte(i >> 8), byte(i)}).String(), 0))
 	}
 
@@ -88,7 +96,7 @@ func TestRecordAndFlush(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for _, name := range []string{models.MetricHostBlocked, models.MetricDeviceBlocked} {
+	for _, name := range []string{models.MetricHostBlocked, models.MetricDeviceBlocked, models.MetricRuleHits} {
 		rows, err := conn.Metrics.GetMetrics(t.Context(), &db.GetMetricsInput{First: hour, Last: hour, Names: []string{name}})
 		if err != nil || len(rows) != maxKeysPerHour {
 			t.Errorf("saved %s rows for the hour = %d (%v), want %d", name, len(rows), err, maxKeysPerHour)
@@ -108,6 +116,11 @@ func TestRecordAndFlush(t *testing.T) {
 		{models.MetricDeviceBlocked, "10.0.0.2", int64(2 + flood)},
 		{models.MetricDeviceRewritten, "10.0.0.2", 1},
 		{models.MetricDeviceBlocked, "10.0.0.3", 1},
+		{models.MetricRuleHits, models.RuleKey("Ads", "||ads.example.com^"), 2},
+		{models.MetricRuleHits, models.RuleKey("Feeds", "||api.example.com/feed^$feed"), 1},
+		{models.MetricRuleRemoved, models.RuleKey("Feeds", "||api.example.com/feed^$feed"), 3},
+		{models.MetricRuleHits, models.RuleKey("Feeds", "||api.example.com/feed^$stale"), 1},
+		{models.MetricRuleRemoved, models.RuleKey("Feeds", "||api.example.com/feed^$stale"), 0},
 	}
 
 	for _, tt := range tests {
@@ -120,6 +133,10 @@ func TestRecordAndFlush(t *testing.T) {
 
 	if got := saved(t, conn, hour-26, models.MetricAllowed, ""); got != 1 {
 		t.Errorf("saved allowed 26 hours earlier = %d, want 1", got)
+	}
+
+	if got := saved(t, conn, hour-26, models.MetricRuleHits, models.RuleKey("Feeds", "||api.example.com/feed^$stale")); got != 1 {
+		t.Errorf("saved rule hits 26 hours earlier = %d, want 1 for the rewrite rule that ran on an allowed response", got)
 	}
 
 	later := now.Add(2 * time.Hour)

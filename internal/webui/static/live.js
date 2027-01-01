@@ -120,7 +120,7 @@ function start() {
   function matches(event) {
     if (filters.hide.has(event.action)) return false;
     if (filters.device && event.client.ip !== filters.device) return false;
-    if (filters.q && !`${event.host} ${event.path ?? ""} ${event.method ?? ""} ${event.client.name ?? ""} ${event.client.ip} ${event.rule ?? ""}`.toLowerCase().includes(filters.q)) return false;
+    if (filters.q && !`${event.host} ${event.path ?? ""} ${event.method ?? ""} ${event.client.name ?? ""} ${event.client.ip} ${event.rule ?? ""} ${(event.rewriteRules ?? []).map((ran) => ran.rule).join(" ")}`.toLowerCase().includes(filters.q)) return false;
 
     return true;
   }
@@ -285,9 +285,12 @@ function start() {
     fields.push(["Event", `#${event.id}`]);
 
     const note = event.action === "rewritten" ? `silencio cleaned the reply before the app got it, removing ${event.removed ?? 0} ${event.removed === 1 ? "piece" : "pieces"}.` : notes[event.action];
+    // The rule worth copying is the one that decided the request, or else the body-editing rule that did the most.
+    const rewrites = event.rewriteRules ?? [];
+    const copied = event.rule ?? rewrites.find((ran) => ran.removed > 0)?.rule ?? rewrites[0]?.rule;
     const copyButton = h("button", { class: "button big", type: "button" }, icon("copy"), "Copy rule");
     copyButton.addEventListener("click", () => {
-      copyButton.lastChild.textContent = copy(event.rule) ? "Copied" : "Press and hold the rule to copy";
+      copyButton.lastChild.textContent = copy(copied) ? "Copied" : "Press and hold the rule to copy";
     });
     sheet.replaceChildren(
       h(
@@ -301,22 +304,16 @@ function start() {
         ),
         h("p", { class: "muted" }, note),
         h("dl", { class: "fields" }, ...fields.flatMap(([name, value, mono]) => [h("dt", {}, name), h("dd", { class: mono ? "mono" : false }, value)])),
-        event.applied?.length
-          ? [
-              h(
-                "div",
-                {},
-                h("p", { class: "label" }, "Rules applied"),
-                h("ul", { class: "applied" }, ...event.applied.map((a) => h("li", {}, h("code", { class: "rule" }, a.rule), h("span", { class: "muted small" }, `cleaned ${a.removed}${a.ruleset ? ` · ruleset ${a.ruleset}` : ""}`)))),
-              ),
-              copyButton,
-            ]
-          : event.rule
-          ? [
-              h("div", {}, h("p", { class: "label" }, "Matched rule", event.ruleset ? ` · ruleset ${event.ruleset}` : ""), h("code", { class: "rule" }, event.rule)),
-              copyButton,
-            ]
+        event.rule ? h("div", {}, h("p", { class: "label" }, "Matched rule", event.ruleset ? ` · ruleset ${event.ruleset}` : ""), h("code", { class: "rule" }, event.rule)) : null,
+        rewrites.length
+          ? h(
+              "div",
+              {},
+              h("p", { class: "label" }, "Cleaning rules that checked the reply"),
+              h("ul", { class: "applied" }, ...rewrites.map((ran) => h("li", {}, h("code", { class: "rule" }, ran.rule), h("span", { class: "muted small" }, `${ran.removed ? `cleaned ${ran.removed}` : "found nothing to clean"}${ran.ruleset ? ` · ruleset ${ran.ruleset}` : ""}`)))),
+            )
           : null,
+        copied ? copyButton : null,
       ),
     );
     sheet.showModal();

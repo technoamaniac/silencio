@@ -10,6 +10,7 @@ import (
 // Rule is one parsed line of a ruleset.
 type Rule struct {
 	Ruleset   string
+	Line      int    // Where the rule is in its ruleset, counting from 1.
 	Text      string // The line as written, used in logs.
 	Host      string // Host from a "||host" anchor; empty when the rule has none.
 	Match     Match

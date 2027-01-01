@@ -6,6 +6,19 @@ import (
 	"github.com/technoamaniac/silencio/internal/fault"
 )
 
+func TestSplitRuleKey(t *testing.T) {
+	tests := []struct{ key, ruleset, text string }{
+		{RuleKey("Ads", "||ads.example.com^"), "Ads", "||ads.example.com^"},
+		{RuleKey("", "||ads.example.com^"), "", "||ads.example.com^"},
+		{"||ads.example.com^", "", "||ads.example.com^"},
+	}
+	for _, tt := range tests {
+		if ruleset, text := SplitRuleKey(tt.key); ruleset != tt.ruleset || text != tt.text {
+			t.Errorf("SplitRuleKey(%q) = %q, %q, want %q, %q", tt.key, ruleset, text, tt.ruleset, tt.text)
+		}
+	}
+}
+
 func TestMetricValidate(t *testing.T) {
 	tests := []struct {
 		name   string

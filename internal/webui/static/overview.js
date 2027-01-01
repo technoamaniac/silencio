@@ -1,4 +1,4 @@
-// The overview (admin only): persistent totals and a chart, and the top hosts and devices.
+// The overview (admin only): persistent totals and a chart, and the top hosts, devices and rules.
 import { boot, getJSON, h, icon, number, timeZone } from "/shared.js";
 
 const { status, ok } = await boot("overview", { admin: true });
@@ -143,7 +143,8 @@ function draw(data) {
           h(
             "li",
             {},
-            h("div", { class: "line" }, h("span", { class: `name ${row.mono ? "mono" : ""}` }, row.name), h("span", { class: "count" }, number(row.count))),
+            h("div", { class: "line" }, h("span", { class: `name ${row.mono ? "mono" : ""}`, title: row.name }, row.name), h("span", { class: "count" }, number(row.count))),
+            row.detail ? h("span", { class: "detail" }, row.detail) : null,
             h("div", { class: "bar-track", "aria-hidden": "true" }, h("div", { class: `bar-fill ${color}` })),
           ),
         ),
@@ -152,13 +153,22 @@ function draw(data) {
   };
   const hosts = data.topBlockedHosts.map((row) => ({ name: row.host, count: row.count, mono: true }));
   const clients = data.topDevices.map((row) => ({ name: row.name || row.ip, count: row.blocked }));
-  tops.replaceChildren(card("Top blocked hosts", hosts, "blocked"), card("Top devices by blocked requests", clients, "rewritten"));
+  const rules = data.topRules.map((row) => ({ name: row.rule, detail: row.ruleset, count: row.count, mono: true }));
+  const lists = [hosts, clients, rules];
+  tops.replaceChildren(card("Top blocked hosts", hosts, "blocked"), card("Top devices by blocked requests", clients, "rewritten"), card("Top rules by requests matched", rules, "blocked"));
   // Bar widths are set through the CSSOM, which the CSP allows.
   for (const [index, list] of tops.querySelectorAll("ol").entries()) {
-    const rows = index === 0 ? hosts : clients;
+    const rows = lists[index];
     const biggest = Math.max(1, ...rows.map((row) => row.count));
     list.querySelectorAll(".bar-fill").forEach((fill, i) => (fill.style.width = `${(rows[i].count / biggest) * 100}%`));
+    markMore(list);
+    list.addEventListener("scroll", () => markMore(list), { passive: true });
   }
+}
+
+// markMore flags a list that has rows below what it shows, so its end fades out.
+function markMore(list) {
+  list.toggleAttribute("data-more", list.scrollTop + list.clientHeight < list.scrollHeight - 1);
 }
 
 if (ok) {

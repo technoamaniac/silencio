@@ -33,6 +33,13 @@ func (uppercase) Apply(_ context.Context, _ *http.Request, body []byte) (rule.Re
 	return rule.Result{Body: bytes.ToUpper(body), Removed: 1}, nil
 }
 
+// unchanged is a transform that never finds anything to remove.
+type unchanged struct{}
+
+func (unchanged) Apply(context.Context, *http.Request, []byte) (rule.Result, error) {
+	return rule.Result{}, nil
+}
+
 // upstreamDialer sends every connection to the test upstream and records the addresses asked for.
 type upstreamDialer struct {
 	upstream string
@@ -114,6 +121,7 @@ func startProxyWith(t testing.TB, configure func(*Config)) *testSetup {
 			newRule(`/abort$`, rule.Abort, nil),
 			newRule(`/empty$`, rule.Block, nil),
 			newRule(`/rewrite$`, rule.Rewrite, uppercase{}),
+			newRule(`/unchanged$`, rule.Rewrite, unchanged{}),
 		}, nil, log),
 		Certificates: ca,
 		Domains:      testDomains{intercepted: domains.NewSet([]string{"example.com"}), retired: domains.NewSet([]string{"other.test"})},
@@ -295,7 +303,7 @@ func TestRequestsAreRecorded(t *testing.T) {
 	s := startProxy(t)
 	client := s.client(s.roots, false)
 	// The query string must not reach the recorded path.
-	for _, path := range []string{"hello?token=secret", "empty", "abort", "rewrite"} {
+	for _, path := range []string{"hello?token=secret", "empty", "abort", "rewrite", "unchanged"} {
 		_, _, _ = get(t, client, "https://api.example.com/"+path, nil)
 	}
 
@@ -306,7 +314,8 @@ func TestRequestsAreRecorded(t *testing.T) {
 		{activity.HTTPAllowed, "/hello", ""},
 		{activity.HTTPBlocked, "/empty", `/empty$`},
 		{activity.HTTPAborted, "/abort", `/abort$`},
-		{activity.HTTPRewritten, "/rewrite", `/rewrite$`},
+		{activity.HTTPRewritten, "/rewrite", ""},
+		{activity.HTTPAllowed, "/unchanged", ""},
 	}
 	// Requests are recorded as they finish, so they are matched by path; the client retries an aborted GET, which records it twice.
 	got := map[string]activity.Event{}
@@ -327,8 +336,12 @@ func TestRequestsAreRecorded(t *testing.T) {
 	}
 
 	rewritten := got["/rewrite"]
-	if len(rewritten.Applied) != 1 || rewritten.Applied[0].Removed != 1 || rewritten.Applied[0].Rule != `/rewrite$` || rewritten.SizeBefore == 0 || rewritten.SizeAfter == 0 || rewritten.Status != http.StatusOK || rewritten.Proto == "" {
-		t.Errorf("rewritten event = %+v, want the applied rule with 1 removed, both body sizes, the upstream's status and the client's protocol", rewritten)
+	if len(rewritten.RewriteRules) != 1 || rewritten.RewriteRules[0].Removed != 1 || rewritten.RewriteRules[0].Rule != `/rewrite$` || rewritten.SizeBefore == 0 || rewritten.SizeAfter == 0 || rewritten.Status != http.StatusOK || rewritten.Proto == "" {
+		t.Errorf("rewritten event = %+v, want the rewrite rule with 1 removed, both body sizes, the upstream's status and the client's protocol", rewritten)
+	}
+
+	if unchanged := got["/unchanged"]; len(unchanged.RewriteRules) != 1 || unchanged.RewriteRules[0].Rule != `/unchanged$` || unchanged.RewriteRules[0].Removed != 0 || unchanged.Removed != 0 || unchanged.SizeBefore != 0 {
+		t.Errorf("event for a rewrite rule that removed nothing = %+v, want the rule listed with nothing removed and no body sizes", unchanged)
 	}
 
 	if blocked := got["/empty"]; blocked.Status != http.StatusNoContent {

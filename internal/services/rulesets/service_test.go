@@ -2,9 +2,13 @@ package rulesets
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/technoamaniac/silencio/internal/auth"
 	"github.com/technoamaniac/silencio/internal/db"
@@ -15,11 +19,21 @@ import (
 	"github.com/technoamaniac/silencio/internal/ruleset"
 )
 
-// fakeLibrary holds one ruleset that covers example.com and its subdomains.
+// fakeLibrary holds a ruleset that covers example.com and its subdomains, with a blocking rule and a rewrite rule, and another with two rewrite rules.
 type fakeLibrary struct{}
 
 func (fakeLibrary) Rulesets() []*ruleset.Ruleset {
-	return []*ruleset.Ruleset{{Name: "Example", Rules: []rule.Rule{{}, {}}}, {Name: "Other", Rules: []rule.Rule{{}}}}
+	return []*ruleset.Ruleset{
+		{Name: "Example", Key: "example", Rules: []rule.Rule{
+			{Ruleset: "Example", Line: 1, Text: "||ads.example.com^", Action: rule.Abort},
+			{Ruleset: "Example", Line: 2, Text: "||api.example.com/feed^$feed", Action: rule.Rewrite},
+		}},
+		{Name: "Other", Key: "other", Rules: []rule.Rule{
+			{Ruleset: "Other", Line: 1, Text: "||api.example.com/old^$old", Action: rule.Rewrite},
+			{Ruleset: "Other", Line: 2, Text: "||api.example.com/rare^$rare", Action: rule.Rewrite},
+			{Ruleset: "Other", Line: 3, Text: "||api.example.com/old^$old", Action: rule.Rewrite},
+		}},
+	}
 }
 
 func (fakeLibrary) HostCount() int { return 4 }
@@ -33,7 +47,7 @@ func (fakeLibrary) Lookup(host string) []library.Match {
 }
 
 func TestGetLoaded(t *testing.T) {
-	svc := New(newDB(t), fakeLibrary{}, &fakeRemote{})
+	svc := New(newDB(t), fakeLibrary{}, &fakeRemote{}, &fakeFlusher{})
 	if _, err := svc.GetLoaded(t.Context()); fault.KindOf(err) != fault.Unauthorized {
 		t.Errorf("GetLoaded without a caller = %v, want an unauthorized error", err)
 	}
@@ -43,13 +57,59 @@ func TestGetLoaded(t *testing.T) {
 	}
 
 	loaded, err := svc.GetLoaded(adminContext(t))
-	if err != nil || len(loaded.Rulesets) != 2 || loaded.Rules != 3 || loaded.Hosts != 4 {
-		t.Errorf("GetLoaded() = %+v, %v, want 2 rulesets, 3 rules and 4 hosts", loaded, err)
+	if err != nil || len(loaded.Rulesets) != 2 || loaded.Rules != 5 || loaded.Hosts != 4 {
+		t.Errorf("GetLoaded() = %+v, %v, want 2 rulesets, 5 rules and 4 hosts", loaded, err)
+	}
+}
+
+func TestGetStaleRules(t *testing.T) {
+	now := time.Date(2026, 12, 2, 10, 30, 0, 0, time.UTC)
+	thisHour, firstHour := now.Unix()/3600, now.Unix()/3600-7*24+1
+	conn := newDB(t)
+	counts := []*models.Metric{
+		{Hour: thisHour, Name: models.MetricRuleHits, Key: models.RuleKey("Example", "||ads.example.com^"), Value: 50}, // Blocks, so never stale.
+		{Hour: thisHour, Name: models.MetricRuleHits, Key: models.RuleKey("Example", "||api.example.com/feed^$feed"), Value: 30},
+		{Hour: thisHour, Name: models.MetricRuleRemoved, Key: models.RuleKey("Example", "||api.example.com/feed^$feed"), Value: 12},
+		{Hour: thisHour, Name: models.MetricRuleHits, Key: models.RuleKey("Other", "||api.example.com/old^$old"), Value: staleAfterRuns - 1},
+		{Hour: firstHour, Name: models.MetricRuleHits, Key: models.RuleKey("Other", "||api.example.com/old^$old"), Value: 1},
+		{Hour: thisHour, Name: models.MetricRuleHits, Key: models.RuleKey("Other", "||api.example.com/rare^$rare"), Value: staleAfterRuns - 1},
+		{Hour: firstHour - 1, Name: models.MetricRuleHits, Key: models.RuleKey("Other", "||api.example.com/rare^$rare"), Value: 5}, // Before the window.
+	}
+	if err := conn.Metrics.Update(t.Context(), counts); err != nil {
+		t.Fatal(err)
+	}
+
+	flusher := &fakeFlusher{}
+	svc := New(conn, fakeLibrary{}, &fakeRemote{}, flusher)
+	svc.(*service).now = func() time.Time { return now }
+
+	if _, err := svc.GetStaleRules(t.Context()); fault.KindOf(err) != fault.Unauthorized {
+		t.Errorf("GetStaleRules without a caller = %v, want an unauthorized error", err)
+	}
+
+	stale, err := svc.GetStaleRules(adminContext(t))
+	if err != nil || flusher.flushes != 1 {
+		t.Fatalf("GetStaleRules() = %v after %d flushes, want no error after one flush", err, flusher.flushes)
+	}
+
+	var got []string
+	for _, s := range stale {
+		got = append(got, fmt.Sprintf("%s %s:%d ran %d", s.RulesetKey, s.Rule.Ruleset, s.Rule.Line, s.Runs))
+	}
+
+	// Only the rewrite rule that ran staleAfterRuns times in the window, counting its first hour, and removed nothing, listed once though written twice.
+	if want := []string{"other Other:1 ran 20"}; !slices.Equal(got, want) {
+		t.Errorf("GetStaleRules() = %v, want %v", got, want)
+	}
+
+	flusher.err = errors.New("disk full")
+	if _, err := svc.GetStaleRules(adminContext(t)); !errors.Is(err, flusher.err) {
+		t.Errorf("GetStaleRules() when saving counts fails = %v, want that error", err)
 	}
 }
 
 func TestCheckHost(t *testing.T) {
-	svc := New(newDB(t), fakeLibrary{}, &fakeRemote{})
+	svc := New(newDB(t), fakeLibrary{}, &fakeRemote{}, &fakeFlusher{})
 	tests := []struct {
 		name      string
 		input     string
@@ -79,6 +139,18 @@ func TestCheckHost(t *testing.T) {
 			t.Errorf("CheckHost(%q) = %v, want an invalid error, since it isn't a domain like example.com", bad, err)
 		}
 	}
+}
+
+// fakeFlusher counts the flushes asked for and fails them with err.
+type fakeFlusher struct {
+	flushes int
+	err     error
+}
+
+func (f *fakeFlusher) Flush(context.Context) error {
+	f.flushes++
+
+	return f.err
 }
 
 // fakeRemote counts the checks asked for; busy makes Refresh find one already running.
@@ -126,7 +198,7 @@ func newDB(t *testing.T) *db.Client {
 }
 
 func TestGetRemoteRulesets(t *testing.T) {
-	svc := New(newDB(t), fakeLibrary{}, &fakeRemote{})
+	svc := New(newDB(t), fakeLibrary{}, &fakeRemote{}, &fakeFlusher{})
 
 	if _, err := svc.GetRemoteRulesets(t.Context()); fault.KindOf(err) != fault.Unauthorized {
 		t.Errorf("GetRemoteRulesets without a caller = %v, want an unauthorized error", err)
@@ -140,7 +212,7 @@ func TestGetRemoteRulesets(t *testing.T) {
 
 func TestRefreshRemoteRulesets(t *testing.T) {
 	source := &fakeRemote{}
-	svc := New(newDB(t), fakeLibrary{}, source)
+	svc := New(newDB(t), fakeLibrary{}, source, &fakeFlusher{})
 
 	if _, err := svc.RefreshRemoteRulesets(t.Context()); fault.KindOf(err) != fault.Unauthorized || source.updates != 0 {
 		t.Errorf("RefreshRemoteRulesets without a caller = %v after %d checks, want an unauthorized error and none", err, source.updates)

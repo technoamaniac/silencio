@@ -4,6 +4,17 @@ All notable changes to silencio. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Added
+
+- **Rules that stopped working:** the rulesets page flags body-editing rules that ran 20+ times this week and removed nothing (`stale` in `GET /api/rulesets`).
+- **Top rules:** the overview lists the rules that matched the most requests (`topRules` in `GET /api/metrics`).
+- **Live feed:** an event lists every body-editing rule that ran on it.
+
+### Changed
+
+- **Events:** `rule` is only the rule that decided the request; `applied` is now `rewriteRules`.
+- **Overview:** top cards hold 50 entries, up from 6, and scroll.
+
 ## [0.10.0] - 2026-12-30
 
 ### Added

@@ -101,7 +101,8 @@ Settings are `SILENCIO_*` variables, read from the environment or a `.env` file.
 ## Web UI
 
 - **Everyone on the network** sees the setup page and can download the certificate.
-- **The admin** signs in with `SILENCIO_ADMIN_USERNAME` and the password hashed in `SILENCIO_ADMIN_PASSWORD_HASH` to see everything else: the overview with its top hosts and devices, the live feed, devices, rulesets and remote ruleset URLs, and can refresh remote rulesets now.
+- **The admin** signs in with `SILENCIO_ADMIN_USERNAME` and the password hashed in `SILENCIO_ADMIN_PASSWORD_HASH` to see everything else: the overview with its top hosts, devices and rules, the live feed, devices, rulesets and remote ruleset URLs, and can refresh remote rulesets now.
+- **Rules that stopped working:** flagged on the rulesets page.
 - Remote ruleset URLs can hold access tokens, so nobody else ever sees them.
 
 ## Rulesets
@@ -118,7 +119,7 @@ Settings are `SILENCIO_*` variables, read from the environment or a `.env` file.
 - **No reaching into your network:** silencio never connects to local addresses on a device's behalf.
 - **No open relay:** HTTPS for a host silencio doesn't intercept is closed. Only a host a reload stopped intercepting in the last hour is passed through unopened, for devices that still have silencio's address for it.
 - **Remote rulesets choose what is decrypted:** anyone who can change one can make silencio intercept a site. Use sources you trust; each reload logs the hosts it starts intercepting.
-- **Storage a device can't fill:** each hour stores at most 1,000 blocked hosts and 1,000 devices, silencio keeps at most 10,000 devices, and the live feed holds the last 2,000 events with long text cut.
+- **Storage a device can't fill:** each hour stores at most 1,000 blocked hosts, 1,000 devices and 1,000 rules, silencio keeps at most 10,000 devices, and the live feed holds the last 2,000 events with long text cut.
 - **No history:** only counts, and each device's hostname and when it was last seen, are stored, in `silencio.db`. The live feed stays in memory.
 - **Root key:** `data/ca-key.pem` can decrypt traffic for every device that trusts it. Keep it private.
 

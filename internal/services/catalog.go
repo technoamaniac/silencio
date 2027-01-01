@@ -32,6 +32,6 @@ func New(cfg *Config) *Catalog {
 		Devices:  devices.New(cfg.DB),
 		LiveFeed: livefeed.New(cfg.Activity),
 		Metrics:  metrics.New(cfg.DB, cfg.Counts),
-		Rulesets: rulesets.New(cfg.DB, cfg.Library, cfg.Remote),
+		Rulesets: rulesets.New(cfg.DB, cfg.Library, cfg.Remote, cfg.Counts),
 	}
 }

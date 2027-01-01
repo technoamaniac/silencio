@@ -67,8 +67,9 @@ example.com##.ad
 	}
 
 	var actions []rule.Action
+	var lines []int
 	for _, r := range rs.Rules {
-		actions = append(actions, r.Action)
+		actions, lines = append(actions, r.Action), append(lines, r.Line)
 		if r.Ruleset != "Example list" {
 			t.Errorf("rule %q has Ruleset %q", r.Text, r.Ruleset)
 		}
@@ -76,6 +77,10 @@ example.com##.ad
 
 	if want := []rule.Action{rule.Abort, rule.Block, rule.Allow, rule.Allow, rule.Rewrite, rule.Abort}; !slices.Equal(actions, want) {
 		t.Errorf("actions = %v, want %v", actions, want)
+	}
+
+	if want := []int{5, 6, 7, 8, 9, 10}; !slices.Equal(lines, want) {
+		t.Errorf("lines = %v, want %v, counting the header, comments and blank lines", lines, want)
 	}
 
 	rewrite := rs.Rules[4]

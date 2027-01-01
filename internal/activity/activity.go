@@ -59,23 +59,23 @@ type Event struct {
 	Method     string    `json:"method,omitempty"`
 	Path       string    `json:"path,omitempty"` // Without the query string.
 	QType      string    `json:"qtype,omitempty"`
-	Rule       string    `json:"rule,omitempty"`
+	Rule       string    `json:"rule,omitempty"` // The rule that decided the request, a blocking rule or an exception; empty if none did.
 	Ruleset    string    `json:"ruleset,omitempty"`
 	Removed    int       `json:"removed,omitempty"`
 	DurationMs int64     `json:"durationMs"`
 
-	Proto       string        `json:"proto,omitempty"` // The client's HTTP version.
-	UserAgent   string        `json:"userAgent,omitempty"`
-	Status      int           `json:"status,omitempty"`      // What the client received: the upstream's status, or silencio's own for a blocked request.
-	ContentType string        `json:"contentType,omitempty"` // Of the upstream's reply.
-	UpstreamMs  int64         `json:"upstreamMs,omitempty"`  // Until the upstream's reply headers arrived.
-	SizeBefore  int           `json:"sizeBefore,omitempty"`  // A rewritten response's decoded body size before and after.
-	SizeAfter   int           `json:"sizeAfter,omitempty"`
-	Applied     []AppliedRule `json:"applied,omitempty"` // The rewrite rules that changed the response.
+	Proto        string        `json:"proto,omitempty"` // The client's HTTP version.
+	UserAgent    string        `json:"userAgent,omitempty"`
+	Status       int           `json:"status,omitempty"`      // What the client received: the upstream's status, or silencio's own for a blocked request.
+	ContentType  string        `json:"contentType,omitempty"` // Of the upstream's reply.
+	UpstreamMs   int64         `json:"upstreamMs,omitempty"`  // Until the upstream's reply headers arrived.
+	SizeBefore   int           `json:"sizeBefore,omitempty"`  // A rewritten response's decoded body size before and after.
+	SizeAfter    int           `json:"sizeAfter,omitempty"`
+	RewriteRules []RewriteRule `json:"rewriteRules,omitempty"` // The rewrite rules run on the response, in order.
 }
 
-// AppliedRule is a rewrite rule that removed items from a response.
-type AppliedRule struct {
+// RewriteRule is a rewrite rule run on a response and how many items it removed, which may be none.
+type RewriteRule struct {
 	Rule    string `json:"rule"`
 	Ruleset string `json:"ruleset"`
 	Removed int    `json:"removed"`

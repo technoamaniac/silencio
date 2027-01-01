@@ -25,7 +25,7 @@ func (c *Metrics) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/metrics", c.get)
 }
 
-// get reports counts over a range, with the hosts and devices blocked most.
+// get reports counts over a range, with the hosts and devices blocked most and the rules used most.
 func (c *Metrics) get(w http.ResponseWriter, req *http.Request) {
 	rangeName := req.URL.Query().Get("range")
 	if rangeName == "" {
@@ -71,9 +71,11 @@ func (c *Metrics) get(w http.ResponseWriter, req *http.Request) {
 		Loaded     loadedCounts         `json:"loaded"`
 		TopHosts   []*metrics.TopHost   `json:"topBlockedHosts"`
 		TopDevices []*metrics.TopDevice `json:"topDevices"`
+		TopRules   []*metrics.TopRule   `json:"topRules"`
 	}{
 		Range: string(snap.Range), Buckets: snap.Buckets, Totals: snap.Totals,
 		Loaded:   loadedCounts{Rules: loaded.Rules, Hosts: loaded.Hosts, Rulesets: len(loaded.Rulesets)},
 		TopHosts: append([]*metrics.TopHost{}, snap.TopHosts...), TopDevices: append([]*metrics.TopDevice{}, snap.TopDevices...),
+		TopRules: append([]*metrics.TopRule{}, snap.TopRules...),
 	})
 }

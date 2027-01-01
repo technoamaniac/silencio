@@ -104,4 +104,8 @@ func TestMetricsGetTopMetrics(t *testing.T) {
 	if got, err := c.Metrics.GetTopMetrics(t.Context(), &GetTopMetricsInput{Name: "host_blocked", First: 100, Last: 100, Limit: 1}); err != nil || len(got) != 1 || got[0].Key != "b.example.com" {
 		t.Errorf("GetTop(host_blocked, 100, 100, limit 1) = %+v, %v, want b.example.com", got, err)
 	}
+
+	if got, err := c.Metrics.GetTopMetrics(t.Context(), &GetTopMetricsInput{Name: "host_blocked", First: 100, Last: 101}); err != nil || !same(got, want) {
+		t.Errorf("GetTop(host_blocked, 100, 101, no limit) = %+v, %v, want every key: %+v", got, err, want)
+	}
 }

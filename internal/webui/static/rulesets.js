@@ -40,6 +40,7 @@ function show(sets, subs) {
       number(set.hosts),
       set.skipped,
       byKey.get(set.key),
+      set.stale,
     ),
   );
   for (const sub of subs ?? []) {
@@ -50,9 +51,19 @@ function show(sets, subs) {
 }
 
 // row is one ruleset: its name and source, its size and, for the admin, its remote ruleset; anything wrong is listed last.
-function row(name, chip, rules, hosts, skipped, sub) {
+function row(name, chip, rules, hosts, skipped, sub, stale = []) {
   const alerts = [];
   if (sub?.error) alerts.push(`Update failed: ${sub.error}.${sub.lastChanged ? " silencio keeps using the copy it has." : ""}`);
+  if (stale.length) {
+    alerts.push(
+      h(
+        "div",
+        {},
+        `${stale.length === 1 ? "1 rule" : `${stale.length} rules`} may have stopped working: the app or site probably changed what it sends`,
+        h("ul", { class: "skipped" }, ...stale.map((rule) => h("li", {}, h("span", { class: "muted" }, `Line ${rule.line}`), h("code", {}, rule.text), h("span", { class: "reason" }, `checked ${number(rule.runs)} replies this week, cleaned nothing`)))),
+      ),
+    );
+  }
   if (skipped.length) {
     const shown = skipped.slice(0, 5);
     alerts.push(

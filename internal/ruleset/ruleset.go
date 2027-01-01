@@ -99,6 +99,7 @@ func (l *Loader) Load(name string, r io.Reader) (*Ruleset, error) {
 		case err != nil:
 			return nil, fmt.Errorf("line %d %q: %w", lineNumber, line, err)
 		default:
+			parsed.Line = lineNumber
 			rs.Rules = append(rs.Rules, parsed)
 			// Exceptions never add a host: they exist to leave traffic alone.
 			if parsed.Host != "" && parsed.Action != rule.Allow {

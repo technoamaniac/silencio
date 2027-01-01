@@ -29,12 +29,17 @@ func (c *Rulesets) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/remote-rulesets/refresh", c.refreshRemote)
 }
 
-// list lists what is loaded, without any remote ruleset's URL.
+// list lists what is loaded, with the lines each ruleset skipped and its rules that need updating, without any remote ruleset's URL.
 func (c *Rulesets) list(w http.ResponseWriter, req *http.Request) {
 	type skippedLine struct {
 		Line   int    `json:"line"`
 		Text   string `json:"text"`
 		Reason string `json:"reason"`
+	}
+	type staleRule struct {
+		Line int    `json:"line"`
+		Text string `json:"text"`
+		Runs int64  `json:"runs"`
 	}
 	type rulesetInfo struct {
 		Name    string        `json:"name"`
@@ -43,6 +48,7 @@ func (c *Rulesets) list(w http.ResponseWriter, req *http.Request) {
 		Rules   int           `json:"rules"`
 		Hosts   int           `json:"hosts"`
 		Skipped []skippedLine `json:"skipped"`
+		Stale   []staleRule   `json:"stale"`
 	}
 
 	loaded, err := c.service.GetLoaded(req.Context())
@@ -52,12 +58,25 @@ func (c *Rulesets) list(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
+	stale, err := c.service.GetStaleRules(req.Context())
+	if err != nil {
+		// The counts only add warnings, so the rulesets still load without them.
+		c.log.WarnContext(req.Context(), "could not read which rules need updating", "err", err)
+	}
+
+	staleByKey := map[string][]staleRule{}
+	for _, one := range stale {
+		staleByKey[one.RulesetKey] = append(staleByKey[one.RulesetKey], staleRule{Line: one.Rule.Line, Text: one.Rule.Text, Runs: one.Runs})
+	}
+
 	list := []rulesetInfo{}
 	for _, rs := range loaded.Rulesets {
-		info := rulesetInfo{Name: rs.Name, Key: rs.Key, Source: cmp.Or(rs.Source, source.LocalName), Rules: len(rs.Rules), Hosts: rs.Domains.Len(), Skipped: []skippedLine{}}
+		info := rulesetInfo{Name: rs.Name, Key: rs.Key, Source: cmp.Or(rs.Source, source.LocalName), Rules: len(rs.Rules), Hosts: rs.Domains.Len(), Skipped: []skippedLine{}, Stale: []staleRule{}}
 		for _, skipped := range rs.Skipped {
 			info.Skipped = append(info.Skipped, skippedLine{Line: skipped.Line, Text: skipped.Text, Reason: skipped.Reason})
 		}
+
+		info.Stale = append(info.Stale, staleByKey[rs.Key]...)
 
 		list = append(list, info)
 	}

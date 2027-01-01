@@ -2,6 +2,7 @@ package controllers
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -12,16 +13,18 @@ import (
 	"github.com/technoamaniac/silencio/internal/fault"
 	"github.com/technoamaniac/silencio/internal/library"
 	"github.com/technoamaniac/silencio/internal/models"
+	"github.com/technoamaniac/silencio/internal/rule"
 	"github.com/technoamaniac/silencio/internal/ruleset"
 	"github.com/technoamaniac/silencio/internal/ruleset/source"
 	"github.com/technoamaniac/silencio/internal/services/rulesets"
 )
 
-// fakeRulesets has one remote ruleset with one rule and a skipped line, intercepts example.com, reports one good and one failing URL, and counts the refreshes asked for; busy makes a refresh find one already running.
+// fakeRulesets has one remote ruleset with one rule and a skipped line, intercepts example.com, reports one good and one failing URL, and counts the refreshes asked for; busy makes a refresh find one already running, staleErr makes reading stale rules fail.
 type fakeRulesets struct {
 	loaded    *ruleset.Ruleset
 	refreshes int
 	busy      bool
+	staleErr  error
 }
 
 func newFakeRulesets(t *testing.T) *fakeRulesets {
@@ -32,13 +35,22 @@ func newFakeRulesets(t *testing.T) *fakeRulesets {
 		t.Fatal(err)
 	}
 
-	rs.Source = source.RemoteName
+	rs.Source, rs.Key = source.RemoteName, "example"
 
 	return &fakeRulesets{loaded: rs}
 }
 
 func (f *fakeRulesets) GetLoaded(context.Context) (*rulesets.Loaded, error) {
 	return &rulesets.Loaded{Rulesets: []*ruleset.Ruleset{f.loaded}, Rules: 1, Hosts: 2}, nil
+}
+
+// GetStaleRules reports a rewrite rule in the ruleset that ran often without removing anything.
+func (f *fakeRulesets) GetStaleRules(context.Context) ([]*rulesets.StaleRule, error) {
+	if f.staleErr != nil {
+		return nil, f.staleErr
+	}
+
+	return []*rulesets.StaleRule{{RulesetKey: f.loaded.Key, Rule: rule.Rule{Ruleset: "Example", Line: 3, Text: "||example.com/feed^$json-prune=keys=ads", Action: rule.Rewrite}, Runs: 40}}, nil
 }
 
 func (*fakeRulesets) CheckHost(_ context.Context, host string) (*rulesets.Check, error) {
@@ -81,21 +93,53 @@ func serveRulesets(f *fakeRulesets) *http.ServeMux {
 }
 
 func TestRulesetsList(t *testing.T) {
-	w := httptest.NewRecorder()
-	serveRulesets(newFakeRulesets(t)).ServeHTTP(w, httptest.NewRequest("GET", "/api/rulesets", nil))
+	tests := []struct {
+		name      string
+		staleErr  error
+		wantStale int
+	}{
+		{"with stale rules", nil, 1},
+		{"stale rules unreadable", errors.New("database is locked"), 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFakeRulesets(t)
+			f.staleErr = tt.staleErr
 
-	list := decode[[]struct {
-		Name    string
-		Source  string
-		Rules   int
-		Hosts   int
-		Skipped []struct {
-			Line   int
-			Reason string
-		}
-	}](t, w.Result())
-	if len(list) != 1 || list[0].Name != "Example" || list[0].Source != "remote" || list[0].Rules != 1 || list[0].Hosts != 1 || len(list[0].Skipped) != 1 || list[0].Skipped[0].Line != 2 {
-		t.Errorf("rulesets = %+v, want Example from a remote ruleset with one rule on example.com and line 2 skipped", list)
+			w := httptest.NewRecorder()
+			serveRulesets(f).ServeHTTP(w, httptest.NewRequest("GET", "/api/rulesets", nil))
+
+			if w.Code != http.StatusOK {
+				t.Fatalf("GET /api/rulesets = %d, want %d", w.Code, http.StatusOK)
+			}
+
+			list := decode[[]struct {
+				Name    string
+				Source  string
+				Rules   int
+				Hosts   int
+				Skipped []struct {
+					Line   int
+					Reason string
+				}
+				Stale []struct {
+					Line int
+					Text string
+					Runs int64
+				}
+			}](t, w.Result())
+			if len(list) != 1 || list[0].Name != "Example" || list[0].Source != "remote" || list[0].Rules != 1 || list[0].Hosts != 1 || len(list[0].Skipped) != 1 || list[0].Skipped[0].Line != 2 {
+				t.Fatalf("rulesets = %+v, want Example from a remote ruleset with one rule on example.com and line 2 skipped", list)
+			}
+
+			if len(list[0].Stale) != tt.wantStale {
+				t.Fatalf("stale rules = %+v, want %d", list[0].Stale, tt.wantStale)
+			}
+
+			if tt.wantStale > 0 && (list[0].Stale[0].Line != 3 || list[0].Stale[0].Runs != 40 || list[0].Stale[0].Text != "||example.com/feed^$json-prune=keys=ads") {
+				t.Errorf("stale rules = %+v, want line 3, which ran 40 times", list[0].Stale)
+			}
+		})
 	}
 }
 

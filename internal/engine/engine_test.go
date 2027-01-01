@@ -37,6 +37,13 @@ func (appendSuffix) Apply(_ context.Context, _ *http.Request, body []byte) (rule
 	return rule.Result{Body: append(bytes.Clone(body), '!'), Removed: 1}, nil
 }
 
+// unchanged is a transform that never finds anything to remove.
+type unchanged struct{}
+
+func (unchanged) Apply(context.Context, *http.Request, []byte) (rule.Result, error) {
+	return rule.Result{}, nil
+}
+
 // newRule returns a rule whose URL pattern is the regular expression urlPattern.
 func newRule(urlPattern string, action rule.Action, transform rule.Transform) rule.Rule {
 	return rule.Rule{Text: urlPattern, Match: rule.Match{URL: regexp.MustCompile(urlPattern)}, Action: action, Transform: transform}
@@ -118,11 +125,14 @@ func TestRewriteResponse(t *testing.T) {
 		encoding     string
 		wantBody     string
 		wantEncoding string
+		wantRan      []int // What each rule that ran removed, in order.
 	}{
-		{name: "gzip decoded and rewritten", rules: []rule.Rule{newRule(`/x`, rule.Rewrite, uppercase{})}, encoding: "gzip", wantBody: "HELLO"},
-		{name: "plain rewritten", rules: []rule.Rule{newRule(`/x`, rule.Rewrite, uppercase{})}, wantBody: "HELLO"},
-		{name: "matching rules apply in order", rules: []rule.Rule{newRule(`/x`, rule.Rewrite, uppercase{}), newRule(`/x`, rule.Rewrite, appendSuffix{})}, wantBody: "HELLO!"},
-		{name: "any failure keeps the original", rules: []rule.Rule{newRule(`/x`, rule.Rewrite, uppercase{}), newRule(`/x`, rule.Rewrite, uppercase{err: errors.New("boom")})}, encoding: "gzip", wantBody: "hello", wantEncoding: "gzip"},
+		{name: "gzip decoded and rewritten", rules: []rule.Rule{newRule(`/x`, rule.Rewrite, uppercase{})}, encoding: "gzip", wantBody: "HELLO", wantRan: []int{1}},
+		{name: "plain rewritten", rules: []rule.Rule{newRule(`/x`, rule.Rewrite, uppercase{})}, wantBody: "HELLO", wantRan: []int{1}},
+		{name: "matching rules apply in order", rules: []rule.Rule{newRule(`/x`, rule.Rewrite, uppercase{}), newRule(`/x`, rule.Rewrite, appendSuffix{})}, wantBody: "HELLO!", wantRan: []int{1, 1}},
+		{name: "a rule that removes nothing still ran", rules: []rule.Rule{newRule(`/x`, rule.Rewrite, unchanged{}), newRule(`/x`, rule.Rewrite, uppercase{})}, wantBody: "HELLO", wantRan: []int{0, 1}},
+		{name: "nothing removed keeps the original", rules: []rule.Rule{newRule(`/x`, rule.Rewrite, unchanged{})}, encoding: "gzip", wantBody: "hello", wantEncoding: "gzip", wantRan: []int{0}},
+		{name: "any failure keeps the original", rules: []rule.Rule{newRule(`/x`, rule.Rewrite, uppercase{}), newRule(`/x`, rule.Rewrite, uppercase{err: errors.New("boom")})}, encoding: "gzip", wantBody: "hello", wantEncoding: "gzip", wantRan: []int{0, 0}},
 		{name: "unsupported encoding keeps the original", rules: []rule.Rule{newRule(`/x`, rule.Rewrite, uppercase{})}, encoding: "br", wantBody: "hello", wantEncoding: "br"},
 	}
 	for _, tt := range tests {
@@ -131,7 +141,7 @@ func TestRewriteResponse(t *testing.T) {
 			resp := newResponse(t, "hello", tt.encoding)
 
 			req := httptest.NewRequest("GET", "https://example.com/x", nil)
-			e.Decide(t.Context(), req).RewriteResponse(t.Context(), req, resp)
+			rewrite := e.Decide(t.Context(), req).RewriteResponse(t.Context(), req, resp)
 
 			if got := resp.Header.Get("Content-Encoding"); got != tt.wantEncoding {
 				t.Errorf("Content-Encoding = %q, want %q", got, tt.wantEncoding)
@@ -139,6 +149,15 @@ func TestRewriteResponse(t *testing.T) {
 
 			if got := decodedBody(t, resp); got != tt.wantBody {
 				t.Errorf("body = %q, want %q", got, tt.wantBody)
+			}
+
+			var ran []int
+			for _, r := range rewrite.Ran {
+				ran = append(ran, r.Removed)
+			}
+
+			if !slices.Equal(ran, tt.wantRan) {
+				t.Errorf("RewriteResponse ran rules that removed %v, want %v", ran, tt.wantRan)
 			}
 		})
 	}

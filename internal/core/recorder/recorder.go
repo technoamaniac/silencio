@@ -18,7 +18,7 @@ const (
 	retention      = 30 * 24 * time.Hour
 	flushInterval  = 10 * time.Second
 	stripes        = 16   // Parts the counts are split into by device, so devices don't wait for each other.
-	maxKeysPerHour = 1000 // The most hosts, and the most devices, an hour stores, since clients choose them: the first seen, as AdGuard Home stores only 100 of each an hour.
+	maxKeysPerHour = 1000 // The most hosts, devices and rules an hour stores each, since clients choose them, rules by the requests they make: the first seen, as AdGuard Home stores only 100 hosts and clients an hour.
 )
 
 // counts is what has been counted of each kind, for one hour or one device in an hour.
@@ -35,11 +35,22 @@ func (c *counts) add(o *counts) {
 	c.dnsQueries += o.dnsQueries
 }
 
+// ruleKey is a rule as events name it: its ruleset's name and its text.
+type ruleKey struct {
+	ruleset, text string
+}
+
+// ruleCounts is what one rule did: the requests it decided or responses it ran on, and the items it removed.
+type ruleCounts struct {
+	hits, removed int64
+}
+
 // hour is what has been counted for one hour but not yet written.
 type hour struct {
 	counts
 	hosts   map[string]int64
 	devices map[netip.Addr]*counts
+	rules   map[ruleKey]*ruleCounts
 }
 
 // add adds what o counted to h.
@@ -55,6 +66,15 @@ func (h *hour) add(o *hour) {
 		}
 
 		h.devices[ip].add(device)
+	}
+
+	for key, rule := range o.rules {
+		if h.rules[key] == nil {
+			h.rules[key] = &ruleCounts{}
+		}
+
+		h.rules[key].hits += rule.hits
+		h.rules[key].removed += rule.removed
 	}
 }
 
@@ -73,6 +93,18 @@ func (h *hour) device(ip netip.Addr) *counts {
 	return device
 }
 
+// rule returns the counts for the rule in ruleset with text, or nil if the hour has no room for another rule.
+func (h *hour) rule(ruleset, text string) *ruleCounts {
+	key := ruleKey{ruleset, text}
+	rule := h.rules[key]
+	if rule == nil && len(h.rules) < maxKeysPerHour {
+		rule = &ruleCounts{}
+		h.rules[key] = rule
+	}
+
+	return rule
+}
+
 // stripe holds the counts of some of the devices, behind its own lock.
 type stripe struct {
 	mu      sync.Mutex      // Never held while the database is written, so Record never waits on the disk.
@@ -84,17 +116,18 @@ type stripe struct {
 func (s *stripe) hour(key int64) *hour {
 	h := s.pending[key]
 	if h == nil {
-		h = &hour{hosts: map[string]int64{}, devices: map[netip.Addr]*counts{}}
+		h = &hour{hosts: map[string]int64{}, devices: map[netip.Addr]*counts{}, rules: map[ruleKey]*ruleCounts{}}
 		s.pending[key] = h
 	}
 
 	return h
 }
 
-// keys are the hosts and devices one hour stores.
+// keys are the hosts, devices and rules one hour stores.
 type keys struct {
 	hosts   map[string]struct{}
 	devices map[netip.Addr]struct{}
+	rules   map[ruleKey]struct{}
 }
 
 // Recorder counts events in memory and writes them to the database every few seconds; it is safe for concurrent use.
@@ -104,7 +137,7 @@ type Recorder struct {
 	now func() time.Time
 
 	flushing sync.Mutex      // Serialises flushes, so a Flush waits for one already writing.
-	kept     map[int64]*keys // The hosts and devices each recent hour stores, guarded by flushing.
+	kept     map[int64]*keys // The hosts, devices and rules each recent hour stores, guarded by flushing.
 
 	seed    maphash.Seed
 	stripes [stripes]stripe // A device's events always go to the same stripe, chosen by its address.
@@ -135,6 +168,19 @@ func (r *Recorder) Record(event activity.Event) {
 	}
 
 	h.removed += int64(event.Removed)
+	if event.Rule != "" {
+		if rule := h.rule(event.Ruleset, event.Rule); rule != nil {
+			rule.hits++
+		}
+	}
+
+	for _, ran := range event.RewriteRules {
+		if rule := h.rule(ran.Ruleset, ran.Rule); rule != nil {
+			rule.hits++
+			rule.removed += int64(ran.Removed)
+		}
+	}
+
 	switch event.Action {
 	case activity.HTTPBlocked, activity.HTTPAborted:
 		if event.Action == activity.HTTPBlocked {
@@ -235,7 +281,7 @@ func (r *Recorder) prune(ctx context.Context) error {
 	return r.db.Metrics.Delete(ctx, &db.DeleteMetricsInput{Before: r.now().Add(-retention).Unix() / 3600})
 }
 
-// write adds pending to the database, first dropping from it the hosts and devices their hour has no room for.
+// write adds pending to the database, first dropping from it the hosts, devices and rules their hour has no room for.
 func (r *Recorder) write(ctx context.Context, pending map[int64]*hour) error {
 	thisHour := r.now().Unix() / 3600
 	for key := range r.kept {
@@ -248,7 +294,7 @@ func (r *Recorder) write(ctx context.Context, pending map[int64]*hour) error {
 	for key, h := range pending {
 		kept := r.kept[key]
 		if kept == nil {
-			kept = &keys{hosts: map[string]struct{}{}, devices: map[netip.Addr]struct{}{}}
+			kept = &keys{hosts: map[string]struct{}{}, devices: map[netip.Addr]struct{}{}, rules: map[ruleKey]struct{}{}}
 			r.kept[key] = kept
 		}
 
@@ -281,6 +327,20 @@ func (r *Recorder) write(ctx context.Context, pending map[int64]*hour) error {
 			for name, value := range map[string]int64{models.MetricDeviceBlocked: device.blocked, models.MetricDeviceRewritten: device.rewritten} {
 				if value != 0 {
 					metrics = append(metrics, &models.Metric{Hour: key, Name: name, Key: ip.String(), Value: value})
+				}
+			}
+		}
+
+		for rk, rule := range h.rules {
+			if !keep(kept.rules, rk) {
+				delete(h.rules, rk)
+
+				continue
+			}
+
+			for name, value := range map[string]int64{models.MetricRuleHits: rule.hits, models.MetricRuleRemoved: rule.removed} {
+				if value != 0 {
+					metrics = append(metrics, &models.Metric{Hour: key, Name: name, Key: models.RuleKey(rk.ruleset, rk.text), Value: value})
 				}
 			}
 		}

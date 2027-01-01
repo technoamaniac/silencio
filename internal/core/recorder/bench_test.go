@@ -10,14 +10,14 @@ import (
 	"github.com/technoamaniac/silencio/internal/activity"
 )
 
-// BenchmarkRecord times counting events from many devices at once, for DNS lookups and for blocked requests, which are counted by host and device too.
+// BenchmarkRecord times counting events from many devices at once, for DNS lookups and for blocked requests, which are counted by host, device and rule too.
 func BenchmarkRecord(b *testing.B) {
 	for _, bm := range []struct {
 		name  string
 		event activity.Event
 	}{
 		{name: "dns", event: activity.Event{Kind: activity.KindDNS, Host: "example.com", Action: activity.DNSForwarded}},
-		{name: "blocked", event: activity.Event{Kind: activity.KindHTTP, Host: "ads.example.com", Action: activity.HTTPBlocked}},
+		{name: "blocked", event: activity.Event{Kind: activity.KindHTTP, Host: "ads.example.com", Action: activity.HTTPBlocked, Rule: "||ads.example.com^", Ruleset: "Example"}},
 	} {
 		b.Run(bm.name, func(b *testing.B) {
 			r := New(nil, slog.New(slog.DiscardHandler))

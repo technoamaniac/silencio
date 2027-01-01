@@ -53,6 +53,10 @@ Modifiers follow the last `$`, separated by commas. Escape a literal `,` or `$` 
 
 A hostname comes from the reverse DNS lookup silencio makes for each device, so a hostname rule applies once that lookup has an answer and never to a device whose network gives it no name; use its address for those.
 
+## Checking rules
+
+The rulesets page flags a body-editing rule that ran 20+ times in 7 days and removed nothing: the site probably changed, so capture a response and update the rule. An edited rule's counts start from zero.
+
 ## Errors and skipped lines
 
 - **Skipped and reported:** standard syntax silencio doesn't support, as ad blockers do with syntax they don't know. This covers cosmetic rules (`##`), regular-expression rules (`/…/`), and modifiers such as `$third-party` or `$script` that a proxy can't evaluate. A blocking rule anchored on a public suffix, such as `||co.uk^`, is skipped too, because silencio would have to decrypt every site under it, and so is a body edit in a remote ruleset that isn't trusted.

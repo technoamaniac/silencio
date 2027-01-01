@@ -30,6 +30,7 @@ func (fakeMetrics) GetSnapshot(_ context.Context, input *metrics.SnapshotInput) 
 		Totals:     metrics.Counts{Blocked: 3, Removed: 7},
 		TopHosts:   []*metrics.TopHost{{Host: "ads.example.com", Count: 3}},
 		TopDevices: []*metrics.TopDevice{{IP: phone.String(), Name: "Phone", Blocked: 3}},
+		TopRules:   []*metrics.TopRule{{Ruleset: "Example", Rule: "||ads.example.com^", Count: 3}},
 	}, nil
 }
 
@@ -47,6 +48,7 @@ func TestMetricsGet(t *testing.T) {
 		Loaded          struct{ Rules, Hosts, Rulesets int }
 		TopBlockedHosts []struct{ Host string }
 		TopDevices      []struct{ IP string }
+		TopRules        []struct{ Ruleset, Rule string }
 	}
 
 	get := func(query string) *http.Response {
@@ -62,7 +64,7 @@ func TestMetricsGet(t *testing.T) {
 	}
 
 	week := decode[response](t, get(""))
-	if week.Range != "7d" || len(week.TopBlockedHosts) != 1 || len(week.TopDevices) != 1 {
+	if week.Range != "7d" || len(week.TopBlockedHosts) != 1 || len(week.TopDevices) != 1 || len(week.TopRules) != 1 || week.TopRules[0].Ruleset != "Example" || week.TopRules[0].Rule != "||ads.example.com^" {
 		t.Errorf("metrics = %+v, want the 7d default with tops", week)
 	}
 
