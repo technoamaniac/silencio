@@ -50,6 +50,7 @@ const scenarios = {
     rulesets: [
       { name: "A ruleset whose title just keeps going and going so the layout has to wrap it somewhere sensible", key: "long", source: "local", rules: 1200000, hosts: manyHosts("long", 40), hostCount: 2400000, skippedCount: 48213, skipped: Array.from({ length: 7 }, (_, i) => ({ line: 10 + i, text: `example.com##.ad-${i}`, reason: "cosmetic filters are not supported" })) },
       ...Array.from({ length: 24 }, (_, i) => ({ name: `Community list ${i + 1}`, key: `list-${i}-1a2b3c4d`, source: "remote", rules: 100 + i * 37, hosts: manyHosts(`list${i}`, 5), hostCount: 100 + i * 37, skipped: i % 5 === 0 ? [{ line: 3, text: "example.com#@#.x", reason: "element hiding exceptions are not supported" }] : [] })),
+      { name: "Remote ruleset 7d8e9f0a", key: "huge-7d8e9f0a", source: "remote", rules: 0, hosts: [], hostCount: 0, skipped: [], dropped: true },
     ],
     remoteRulesets: Array.from({ length: 24 }, (_, i) => sub(`list-${i}-1a2b3c4d`, `https://lists.example.com/community/${"deeply/nested/".repeat(i % 4)}list-${i + 1}.txt?token=${"x".repeat(40)}`, i % 6 === 0 ? { error: "Get \"https://lists.example.com/community\": context deadline exceeded" } : {})),
     clients: Array.from({ length: 30 }, (_, i) => [`10.0.1.${i + 10}`, i % 3 ? `device-${i + 1}-with-a-rather-long-hostname-that-goes-on.example.lan` : "", i * 211, i * 17]),

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/technoamaniac/silencio/internal/domains"
 	"github.com/technoamaniac/silencio/internal/fault"
 	"github.com/technoamaniac/silencio/internal/library"
 	"github.com/technoamaniac/silencio/internal/models"
@@ -23,6 +24,7 @@ import (
 // fakeRulesets has one remote ruleset with one rule and a skipped line, intercepts example.com, reports one good and one failing URL, and counts the refreshes asked for, reporting one running after any, staleErr makes reading stale rules fail.
 type fakeRulesets struct {
 	loaded    *ruleset.Ruleset
+	dropped   *ruleset.Ruleset // Loaded after loaded, when set.
 	refreshes int
 	staleErr  error
 	loadErr   error
@@ -42,7 +44,12 @@ func newFakeRulesets(t *testing.T) *fakeRulesets {
 }
 
 func (f *fakeRulesets) GetLoaded(context.Context) (*rulesets.Loaded, error) {
-	return &rulesets.Loaded{Rulesets: []*ruleset.Ruleset{f.loaded}, Rules: 1, Hosts: 2}, nil
+	loaded := []*ruleset.Ruleset{f.loaded}
+	if f.dropped != nil {
+		loaded = append(loaded, f.dropped)
+	}
+
+	return &rulesets.Loaded{Rulesets: loaded, Rules: 1, Hosts: 2}, nil
 }
 
 // GetStaleRules reports a rewrite rule in the ruleset that ran often without removing anything.
@@ -108,6 +115,7 @@ func TestRulesetsList(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newFakeRulesets(t)
 			f.staleErr = tt.staleErr
+			f.dropped = &ruleset.Ruleset{Name: "Too many", Source: source.RemoteName, Key: "too-many", Domains: domains.NewSet(nil), Dropped: true}
 
 			w := httptest.NewRecorder()
 			serveRulesets(f).ServeHTTP(w, httptest.NewRequest("GET", "/api/rulesets", nil))
@@ -131,8 +139,13 @@ func TestRulesetsList(t *testing.T) {
 					Text string
 					Runs int64
 				}
+				Dropped bool
 			}](t, w.Result())
-			if len(list) != 1 || list[0].Name != "Example" || list[0].Source != "remote" || list[0].Rules != 1 || list[0].Hosts != 1 || list[0].SkippedCount != 1 || len(list[0].Skipped) != 1 || list[0].Skipped[0].Line != 2 {
+			if len(list) != 2 || list[0].Dropped || !list[1].Dropped || list[1].Hosts != 0 {
+				t.Fatalf("rulesets = %+v, want Example, then Too many left out", list)
+			}
+
+			if list[0].Name != "Example" || list[0].Source != "remote" || list[0].Rules != 1 || list[0].Hosts != 1 || list[0].SkippedCount != 1 || len(list[0].Skipped) != 1 || list[0].Skipped[0].Line != 2 {
 				t.Fatalf("rulesets = %+v, want Example from a remote ruleset with one rule on example.com and line 2 skipped", list)
 			}
 

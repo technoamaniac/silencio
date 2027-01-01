@@ -14,9 +14,11 @@ import (
 
 	"github.com/technoamaniac/silencio/internal/domains"
 	"github.com/technoamaniac/silencio/internal/engine"
+	"github.com/technoamaniac/silencio/internal/limits"
 	"github.com/technoamaniac/silencio/internal/rule"
 	"github.com/technoamaniac/silencio/internal/ruleset"
 	"github.com/technoamaniac/silencio/internal/ruleset/source"
+	"github.com/technoamaniac/silencio/internal/transform"
 )
 
 // maxLoggedHosts is how many newly intercepted hosts a reload names in its log line.
@@ -27,11 +29,11 @@ const retiredFor = time.Hour
 
 // Library is the current rules, the hosts they intercept and the rulesets they came from; it is safe for concurrent use.
 type Library struct {
-	loader  *ruleset.Loader
-	sources []source.RulesetSource
-	namer   engine.Namer
-	log     *slog.Logger
-	now     func() time.Time
+	transforms *transform.Registry
+	sources    []source.RulesetSource
+	namer      engine.Namer
+	log        *slog.Logger
+	now        func() time.Time
 
 	current atomic.Pointer[snapshot]
 	status  atomic.Pointer[Status]
@@ -61,9 +63,9 @@ type retired struct {
 	until time.Time
 }
 
-// New loads the rulesets of every source, in order, and fails if any ruleset is invalid; namer, which may be nil, finds the hostnames rules can name clients by.
-func New(loader *ruleset.Loader, namer engine.Namer, log *slog.Logger, sources ...source.RulesetSource) (*Library, error) {
-	l := &Library{loader: loader, sources: sources, namer: namer, log: log, now: time.Now}
+// New loads the rulesets of every source, in order, with body-editing modifiers from transforms, and fails if any ruleset is invalid; namer, which may be nil, finds the hostnames rules can name clients by.
+func New(transforms *transform.Registry, namer engine.Namer, log *slog.Logger, sources ...source.RulesetSource) (*Library, error) {
+	l := &Library{transforms: transforms, sources: sources, namer: namer, log: log, now: time.Now}
 	if err := l.Reload(); err != nil {
 		return nil, err
 	}
@@ -183,14 +185,18 @@ func (l *Library) load() error {
 	var rulesets []*ruleset.Ruleset
 	var rules []rule.Rule
 	var hosts []string
-	hostList := domains.NewBlocklistBuilder()
+	loader, hostList := ruleset.NewLoader(l.transforms), domains.NewBlocklistBuilder()
 	for _, source := range l.sources {
-		loaded, err := source.Load(l.loader, hostList)
+		loaded, err := source.Load(loader, hostList)
 		if err != nil {
 			return fmt.Errorf("loading %s rulesets: %w", source.Name(), err)
 		}
 
 		for _, rs := range loaded {
+			if rs.Dropped {
+				l.log.Warn("left out a host list, as the host lists reached the most entries kept at it or one before it", "ruleset", rs.Name, "max_entries", limits.BlocklistEntries)
+			}
+
 			if rs.SkippedCount > 0 {
 				first := rs.Skipped[0]
 				l.log.Warn("skipped unsupported ruleset lines", "ruleset", rs.Name, "count", rs.SkippedCount, "first_line", first.Line, "reason", first.Reason)

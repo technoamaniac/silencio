@@ -19,7 +19,7 @@ const maxHostLength = 253
 const notAHost = "not a site: downloaded lists can only block whole sites"
 
 // LoadHostListFile parses the host list at path as LoadHostList does.
-func LoadHostListFile(path, name string, add func(host string, kind domains.Kind)) (*Ruleset, error) {
+func LoadHostListFile(path, name string, add func(host string, kind domains.Kind) bool) (*Ruleset, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -34,8 +34,8 @@ func LoadHostListFile(path, name string, add func(host string, kind domains.Kind
 	return rs, nil
 }
 
-// LoadHostList parses a list of hosts to block at DNS, calling add for each entry: hosts-file lines and plain domains block that name, "||domain^" blocks it and its subdomains, "@@||domain^" allows them, and every other line is skipped; it is named name unless it has a "! Title:" or "# Title:" line.
-func LoadHostList(name string, r io.Reader, add func(host string, kind domains.Kind)) (*Ruleset, error) {
+// LoadHostList parses a list of hosts to block at DNS, calling add for each entry: hosts-file lines and plain domains block that name, "||domain^" blocks it and its subdomains, "@@||domain^" allows them, and every other line is skipped, until add returns false, which leaves the list Dropped; it is named name unless it has a "! Title:" or "# Title:" line.
+func LoadHostList(name string, r io.Reader, add func(host string, kind domains.Kind) bool) (*Ruleset, error) {
 	rs := &Ruleset{Name: name, Domains: domains.NewSet(nil)}
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(nil, 1<<20)
@@ -55,7 +55,9 @@ func LoadHostList(name string, r io.Reader, add func(host string, kind domains.K
 
 		hosts, kind, reason := parseHostLine(line)
 		for _, host := range hosts {
-			add(host, kind)
+			if !add(host, kind) {
+				return &Ruleset{Name: rs.Name, Domains: rs.Domains, Dropped: true}, nil
+			}
 		}
 
 		rs.Entries += len(hosts)

@@ -44,7 +44,11 @@ notahost
 		kind domains.Kind
 	}
 	var got []added
-	rs, err := LoadHostList("remote", strings.NewReader(list), func(host string, kind domains.Kind) { got = append(got, added{host, kind}) })
+	rs, err := LoadHostList("remote", strings.NewReader(list), func(host string, kind domains.Kind) bool {
+		got = append(got, added{host, kind})
+
+		return true
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,12 +88,23 @@ notahost
 		fmt.Fprintf(&long, "||example.com/ad%d\n", i)
 	}
 
-	rs, err = LoadHostList("remote", strings.NewReader(long.String()), func(string, domains.Kind) {})
+	rs, err = LoadHostList("remote", strings.NewReader(long.String()), func(string, domains.Kind) bool { return true })
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	if len(rs.Skipped) != maxSkipped || rs.SkippedCount != maxSkipped+50 {
 		t.Errorf("LoadHostList() kept %d skipped lines of %d, want %d of %d", len(rs.Skipped), rs.SkippedCount, maxSkipped, maxSkipped+50)
+	}
+
+	// A refused entry stops the read and leaves the whole list out.
+	calls := 0
+	rs, err = LoadHostList("remote", strings.NewReader(list), func(string, domains.Kind) bool {
+		calls++
+
+		return calls < 3
+	})
+	if err != nil || !rs.Dropped || rs.Entries != 0 || rs.SkippedCount != 0 || calls != 3 || rs.Name != "Example hosts" {
+		t.Errorf("LoadHostList() with its third entry refused = %+v, %v after %d calls, want Example hosts Dropped, with no entries or skipped lines, after 3", rs, err, calls)
 	}
 }

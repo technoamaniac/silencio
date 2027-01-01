@@ -57,9 +57,9 @@ func BenchmarkBlocksHost(b *testing.B) {
 	}
 
 	hosts := domains.NewBlocklistBuilder()
-	listed := hosts.NewList()
+	hosts.StartList()
 	for i := range 1_000_000 {
-		hosts.Add(listed, fmt.Sprintf("tracker%d.example.net", i), domains.BlockSubdomains)
+		hosts.Add(fmt.Sprintf("tracker%d.example.net", i), domains.BlockSubdomains)
 	}
 
 	hostList := hosts.Build()

@@ -33,7 +33,6 @@ import (
 	"github.com/technoamaniac/silencio/internal/models"
 	"github.com/technoamaniac/silencio/internal/proxy"
 	"github.com/technoamaniac/silencio/internal/resolver"
-	"github.com/technoamaniac/silencio/internal/ruleset"
 	"github.com/technoamaniac/silencio/internal/ruleset/source"
 	"github.com/technoamaniac/silencio/internal/services"
 	"github.com/technoamaniac/silencio/internal/transform/builtin"
@@ -59,7 +58,6 @@ func New(ctx context.Context, cfg *config.Config, log *slog.Logger, version stri
 	}
 
 	startedAt := time.Now()
-	loader := ruleset.NewLoader(builtin.Registry())
 	remoteDir := filepath.Join(cfg.RulesetDir, "remote")
 
 	database, err := db.New(ctx, filepath.Join(cfg.DataDir, "silencio.db"))
@@ -88,7 +86,7 @@ func New(ctx context.Context, cfg *config.Config, log *slog.Logger, version stri
 		return nil, err
 	}
 
-	lib, err := library.New(loader, deviceRoster, log, source.LocalRuleset{Path: cfg.RulesetDir}, source.RemoteRuleset{Path: remoteDir})
+	lib, err := library.New(builtin.Registry(), deviceRoster, log, source.LocalRuleset{Path: cfg.RulesetDir}, source.RemoteRuleset{Path: remoteDir, Keys: downloader.Keys()})
 	if err != nil {
 		return nil, err
 	}

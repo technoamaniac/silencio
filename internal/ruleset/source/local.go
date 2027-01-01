@@ -19,7 +19,12 @@ func (l LocalRuleset) Name() string { return LocalName }
 
 // Load parses every *.txt file in the directory, each named after its file unless it has a "! Title:" line.
 func (l LocalRuleset) Load(loader *ruleset.Loader, _ *domains.BlocklistBuilder) ([]*ruleset.Ruleset, error) {
-	return loadDir(l.Path, LocalName, func(base string) string { return base }, loader.LoadFileAs)
+	files, err := rulesetFiles(l.Path)
+	if err != nil {
+		return nil, err
+	}
+
+	return loadFiles(files, LocalName, func(key string) string { return key }, loader.LoadFileAs)
 }
 
 // Fingerprint writes the name, size and contents of each *.txt file in the directory, as CoreDNS's reload plugin hashes its Corefile, so an edit is noticed even within the same second.

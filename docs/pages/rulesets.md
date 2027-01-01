@@ -9,6 +9,7 @@ The rulesets silencio has loaded, where each came from, and whether they work. T
 - **Updated … ago:** when a remote ruleset was last downloaded.
 - **A chip beside the name** when something needs a look; tap it for details:
   - **Update failed:** the last download didn't work, so the previous copy is still used.
+  - **Not loaded:** remote rulesets reached 10 million sites, the most silencio keeps, at this list or one listed before it. Remove a list to make room.
   - **N rules may be broken:** cleaning rules that ran all week and removed nothing, usually because the site changed what it sends.
   - **N lines ignored** (grey): lines silencio doesn't support, skipped so the rest still loads. In a remote list, that is every line that isn't a whole site, such as a path or a `$` option.
 

@@ -65,6 +65,7 @@ function show(sets, subs) {
       set.skippedCount,
       byKey.get(set.key),
       set.stale,
+      set.dropped,
     ),
   );
   for (const sub of subs ?? []) {
@@ -74,10 +75,17 @@ function show(sets, subs) {
   list.replaceChildren(...(rows.length ? rows : [h("p", { class: "muted" }, "No rulesets are loaded, so no site is filtered.")]));
 }
 
-// row is one ruleset: its name and source, how many sites it covers and, for the admin, its remote ruleset; what needs a look is one line that opens to the details, where skipped holds the first few of the skippedCount lines ignored.
-function row(name, tag, hosts, skipped, skippedCount, sub, stale = []) {
+// row is one ruleset: its name and source, how many sites it covers and, for the admin, its remote ruleset; what needs a look is one line that opens to the details, where skipped holds the first few of the skippedCount lines ignored, and dropped says a remote ruleset was left out, as the remote rulesets reached the most sites silencio keeps at it or one before it.
+function row(name, tag, hosts, skipped, skippedCount, sub, stale = [], dropped = false) {
   const plural = (n, one, many) => `${number(n)} ${n === 1 ? one : many}`;
   const issues = [];
+  if (dropped) {
+    issues.push({
+      summary: "Too many sites to load",
+      chip: "Not loaded",
+      lines: [h("li", {}, h("span", { class: "reason" }, "Remote rulesets reached 10 million sites, the most silencio keeps, at this list or one listed before it. Remove a list to make room."))],
+    });
+  }
   if (sub?.error) issues.push({ summary: "Last update failed", chip: "Update failed", lines: [h("li", {}, h("span", { class: "reason" }, sub.error))] });
   if (stale.length) {
     issues.push({

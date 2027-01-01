@@ -25,9 +25,9 @@ func BenchmarkContains(b *testing.B) {
 // BenchmarkBlocklistFind times the check every DNS query makes, against a million listed names, as large lists hold.
 func BenchmarkBlocklistFind(b *testing.B) {
 	builder := NewBlocklistBuilder()
-	list := builder.NewList()
+	builder.StartList()
 	for i := range 1_000_000 {
-		builder.Add(list, fmt.Sprintf("ads%d.tracker%d.example.com", i, i%1000), BlockSubdomains)
+		builder.Add(fmt.Sprintf("ads%d.tracker%d.example.com", i, i%1000), BlockSubdomains)
 	}
 
 	blocklist := builder.Build()

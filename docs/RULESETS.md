@@ -66,6 +66,8 @@ A remote ruleset, downloaded from a URL in `SILENCIO_REMOTE_RULESETS`, is a list
 
 `#` and `!` start comments, and `# Title:` or `! Title:` names the list. Every other line, such as a path, a `$` option, a cosmetic rule or a hosts line pointing at a real address, is skipped and counted. A list may hold millions of sites: silencio keeps a 64-bit hash of each name, not the name, about 16 bytes each. A download that lists no sites keeps the previous copy.
 
+Remote rulesets load in the order their URLs are listed, up to 10 million sites in all: the one that passes that, and every one after it, isn't loaded. Local rulesets hold at most 50,000 rules in all; more fails the load.
+
 ## Checking rules
 
 The rulesets page flags a body-editing rule that ran 20+ times in 7 days and removed nothing: the site probably changed, so capture a response and update the rule. An edited rule's counts start from zero.

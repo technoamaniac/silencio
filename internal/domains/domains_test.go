@@ -59,15 +59,32 @@ func TestRegistrable(t *testing.T) {
 
 func TestBlocklist(t *testing.T) {
 	b := NewBlocklistBuilder()
-	first, second := b.NewList(), b.NewList()
-	b.Add(first, "Ads.Example.com.", BlockName)
-	b.Add(first, "tracker.example.net", BlockSubdomains)
-	b.Add(first, "ok.tracker.example.net", Allow)
-	b.Add(second, "ads.example.com", BlockName)
-	b.Add(second, "ads.example.com", BlockSubdomains)
-	b.Add(second, "example.org", BlockSubdomains)
-	b.NameList(first, "First")
-	b.NameList(second, "Second")
+	b.max = 7
+	lists := []struct {
+		name    string
+		entries []Entry
+		wantAdd bool
+	}{
+		{"First", []Entry{{Name: "Ads.Example.com.", Kind: BlockName}, {Name: "tracker.example.net", Kind: BlockSubdomains}, {Name: "ok.tracker.example.net", Kind: Allow}}, true},
+		{"Second", []Entry{{Name: "ads.example.com", Kind: BlockName}, {Name: "ads.example.com", Kind: BlockSubdomains}, {Name: "example.org", Kind: BlockSubdomains}}, true},
+		// The eighth entry doesn't fit, so its whole list is left out, and every list after it.
+		{"Too many", []Entry{{Name: "a.example.net", Kind: BlockName}, {Name: "b.example.net", Kind: BlockName}}, false},
+		{"After", []Entry{{Name: "c.example.net", Kind: BlockName}}, false},
+	}
+	for _, l := range lists {
+		b.StartList()
+		added := true
+		for _, e := range l.entries {
+			added = b.Add(e.Name, e.Kind)
+		}
+
+		if added != l.wantAdd {
+			t.Errorf("Add of %s's last entry = %v, want %v", l.name, added, l.wantAdd)
+		}
+
+		b.NameList(l.name)
+	}
+
 	list := b.Build()
 
 	if got, want := list.Len(), 5; got != want {
@@ -87,6 +104,8 @@ func TestBlocklist(t *testing.T) {
 		{host: "a.ok.tracker.example.net", want: Entry{Name: "ok.tracker.example.net", Kind: Allow, List: "First"}, wantOK: true},
 		{host: "example.org", want: Entry{Name: "example.org", Kind: BlockSubdomains, List: "Second"}, wantOK: true},
 		{host: "example.com"},
+		{host: "a.example.net"},
+		{host: "c.example.net"},
 		{host: "ads.example.community"},
 		{host: strings.Repeat("a.", 127) + "example.org"},
 	}

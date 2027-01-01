@@ -109,6 +109,17 @@ example.com##.ad
 	if want := []int{11, 12}; !slices.Equal(skippedLines, want) {
 		t.Errorf("skipped lines = %v, want %v", skippedLines, want)
 	}
+
+	// One Loader parses at most its maxRules rules, over every ruleset it loads.
+	loader := testLoader()
+	loader.maxRules = 8
+	if _, err := loader.Load("first", strings.NewReader(list)); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := loader.Load("second", strings.NewReader("||a.example.com^\n||b.example.com^\n||c.example.com^\n")); err == nil || !strings.HasPrefix(err.Error(), "line 3:") {
+		t.Errorf("Load() of a ninth rule = %v, want an error on line 3", err)
+	}
 }
 
 func TestRuleMatches(t *testing.T) {

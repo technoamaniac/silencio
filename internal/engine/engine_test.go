@@ -346,8 +346,8 @@ func TestBlocksHost(t *testing.T) {
 			}
 
 			hosts := domains.NewBlocklistBuilder()
-			list := hosts.NewList()
-			if _, err := ruleset.LoadHostList("hosts", strings.NewReader(tt.hosts), func(host string, kind domains.Kind) { hosts.Add(list, host, kind) }); err != nil {
+			hosts.StartList()
+			if _, err := ruleset.LoadHostList("hosts", strings.NewReader(tt.hosts), hosts.Add); err != nil {
 				t.Fatal(err)
 			}
 

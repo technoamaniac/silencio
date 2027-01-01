@@ -51,6 +51,7 @@ func (c *Rulesets) list(w http.ResponseWriter, req *http.Request) {
 		SkippedCount int           `json:"skippedCount"`
 		Skipped      []skippedLine `json:"skipped"` // The first few of SkippedCount.
 		Stale        []staleRule   `json:"stale"`
+		Dropped      bool          `json:"dropped,omitempty"` // A host list left out, as the host lists reached limits.BlocklistEntries at it or one before it.
 	}
 
 	loaded, err := c.service.GetLoaded(req.Context())
@@ -76,7 +77,7 @@ func (c *Rulesets) list(w http.ResponseWriter, req *http.Request) {
 		// A host list's entries are its rules and the sites it names.
 		info := rulesetInfo{
 			Name: rs.Name, Key: rs.Key, Source: cmp.Or(rs.Source, source.LocalName), Rules: len(rs.Rules) + rs.Entries, Hosts: rs.Domains.Len() + rs.Entries,
-			SkippedCount: rs.SkippedCount, Skipped: []skippedLine{}, Stale: []staleRule{},
+			SkippedCount: rs.SkippedCount, Skipped: []skippedLine{}, Stale: []staleRule{}, Dropped: rs.Dropped,
 		}
 		for _, skipped := range rs.Skipped {
 			info.Skipped = append(info.Skipped, skippedLine{Line: skipped.Line, Text: skipped.Text, Reason: skipped.Reason})

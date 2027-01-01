@@ -5,6 +5,8 @@ import (
 	"hash/maphash"
 	"slices"
 	"strings"
+
+	"github.com/technoamaniac/silencio/internal/limits"
 )
 
 // Kind says what a Blocklist entry does to its name.
@@ -38,6 +40,9 @@ type BlocklistBuilder struct {
 	seed    maphash.Seed
 	entries []entry
 	lists   []string
+	start   int  // Where the list started last begins in entries.
+	full    bool // Set once a list didn't fit, so no list after it is added either.
+	max     int  // limits.BlocklistEntries, lower in tests.
 }
 
 // entry is one name's hash, what it does, and the number of its list; 16 bytes.
@@ -49,25 +54,34 @@ type entry struct {
 
 // NewBlocklistBuilder returns an empty BlocklistBuilder.
 func NewBlocklistBuilder() *BlocklistBuilder {
-	return &BlocklistBuilder{seed: maphash.MakeSeed()}
+	return &BlocklistBuilder{seed: maphash.MakeSeed(), max: limits.BlocklistEntries}
 }
 
-// NewList starts a list and returns its number, which Add and NameList take.
-func (b *BlocklistBuilder) NewList() int {
+// StartList starts a list, which Add and NameList then act on.
+func (b *BlocklistBuilder) StartList() {
 	b.lists = append(b.lists, "")
-
-	return len(b.lists) - 1
+	b.start = len(b.entries)
 }
 
-// NameList sets the name that Find reports for list.
-func (b *BlocklistBuilder) NameList(list int, name string) {
-	b.lists[list] = name
+// NameList sets the name that Find reports for the list started last.
+func (b *BlocklistBuilder) NameList(name string) {
+	b.lists[len(b.lists)-1] = name
 }
 
-// Add adds name, in lower case and without a trailing dot, to list.
-func (b *BlocklistBuilder) Add(list int, name string, kind Kind) {
+// Add adds name, in lower case and without a trailing dot, to the list started last and returns true; once there would be more than limits.BlocklistEntries, it removes that list's entries instead and returns false, as it does for every list after.
+func (b *BlocklistBuilder) Add(name string, kind Kind) bool {
+	if !b.full && len(b.entries) == b.max {
+		b.entries, b.full = b.entries[:b.start], true
+	}
+
+	if b.full {
+		return false
+	}
+
 	name = strings.ToLower(strings.TrimSuffix(name, "."))
-	b.entries = append(b.entries, entry{hash: maphash.String(b.seed, name), list: uint32(list), kind: kind})
+	b.entries = append(b.entries, entry{hash: maphash.String(b.seed, name), list: uint32(len(b.lists) - 1), kind: kind})
+
+	return true
 }
 
 // Build returns the Blocklist of everything added, keeping only the earliest list's entry where lists repeat a name; b must not be used afterwards.

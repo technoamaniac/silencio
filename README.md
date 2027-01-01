@@ -114,6 +114,7 @@ Each page has a guide in [docs/pages/](docs/pages/): [Overview](docs/pages/overv
 - `silencio validate [file or directory…]` checks rulesets without starting silencio, and exits 1 on any problem. With no arguments it checks the settings and `SILENCIO_RULESETS`.
 - Remote rulesets are lists of sites to block at DNS: hosts files, plain domains and `||domain^`, with `@@||domain^` exceptions. Other lines are skipped. They never make silencio decrypt a site, and millions of sites are fine.
 - Remote rulesets are saved in `rulesets/remote/`, and how each check went in the database; removing one deletes its saved copy at the next start.
+- At most 100 remote rulesets of 256 MiB each, listing 10 million sites in all; the one that passes that, and those after it in `SILENCIO_REMOTE_RULESETS`, aren't loaded, and the rulesets page says so. Local rulesets hold at most 50,000 rules in all, or they don't load.
 - To find what a rule should match, set `SILENCIO_CAPTURE_DIR` for a while. Each start saves into its own folder, named for when it started, and deletes folders older than a week. The saved bodies hold account data: keep the directory private and delete them when you're done.
 
 ## Security

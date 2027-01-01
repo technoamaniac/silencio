@@ -13,7 +13,6 @@ import (
 
 	"github.com/technoamaniac/silencio/internal/atomicfile"
 	"github.com/technoamaniac/silencio/internal/rule"
-	"github.com/technoamaniac/silencio/internal/ruleset"
 	"github.com/technoamaniac/silencio/internal/ruleset/source"
 	"github.com/technoamaniac/silencio/internal/transform"
 	"github.com/technoamaniac/silencio/internal/transform/jsonbody"
@@ -36,7 +35,7 @@ func TestReloadSwapsRulesetsAndKeepsOldOnError(t *testing.T) {
 	jsonbody.Register(registry)
 
 	var logged bytes.Buffer
-	book, err := New(ruleset.NewLoader(registry), nil, slog.New(slog.NewTextHandler(&logged, nil)), source.LocalRuleset{Path: first}, source.LocalRuleset{Path: second})
+	book, err := New(registry, nil, slog.New(slog.NewTextHandler(&logged, nil)), source.LocalRuleset{Path: first}, source.LocalRuleset{Path: second})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +93,7 @@ func TestReloadIfChanged(t *testing.T) {
 
 	registry := transform.NewRegistry()
 	jsonbody.Register(registry)
-	book, err := New(ruleset.NewLoader(registry), nil, slog.New(slog.DiscardHandler), source.LocalRuleset{Path: dir}, source.RemoteRuleset{Path: remote})
+	book, err := New(registry, nil, slog.New(slog.DiscardHandler), source.LocalRuleset{Path: dir}, source.RemoteRuleset{Path: remote})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +144,7 @@ func TestLookupNamesTheListsThatCoverAHost(t *testing.T) {
 	remote := t.TempDir()
 	write(t, remote, "hosts-1a2b3c4d.txt", "# Title: Hosts\n0.0.0.0 ads.example.net\n||tracker.example.org^\n||only-a.example.com^\n")
 
-	book, err := New(ruleset.NewLoader(transform.NewRegistry()), nil, slog.New(slog.DiscardHandler), source.LocalRuleset{Path: dir}, source.RemoteRuleset{Path: remote})
+	book, err := New(transform.NewRegistry(), nil, slog.New(slog.DiscardHandler), source.LocalRuleset{Path: dir}, source.RemoteRuleset{Path: remote})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -180,7 +179,7 @@ func TestWasIntercepted(t *testing.T) {
 	dir := t.TempDir()
 	write(t, dir, "a.txt", "||old.example.com^\n")
 
-	book, err := New(ruleset.NewLoader(transform.NewRegistry()), nil, slog.New(slog.DiscardHandler), source.LocalRuleset{Path: dir})
+	book, err := New(transform.NewRegistry(), nil, slog.New(slog.DiscardHandler), source.LocalRuleset{Path: dir})
 	if err != nil {
 		t.Fatal(err)
 	}

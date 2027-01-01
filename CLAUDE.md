@@ -48,7 +48,7 @@ Layers; packages import downward only, and only `internal/apiserver` knows concr
   activity  capture                             events: what silencio did, in memory and streamed; debug dumps of responses
   engine                                        decisions: what to do with each request and response
   rule                                          the model: Rule, Match, Action, Transform
-  domains  iprange  atomicfile  fault           host and address matching; crash-safe file writes; errors with a Kind
+  domains  iprange  atomicfile  fault  limits   host and address matching; crash-safe file writes; errors with a Kind; every resource cap
 ```
 
 | Package               | One job                                                                                                                                                       |
@@ -93,6 +93,7 @@ Layers; packages import downward only, and only `internal/apiserver` knows concr
 | `models`              | Types stored in the database, each with `Validate()`                                                                                                          |
 | `fault`               | Errors with a `Kind` callers act on                                                                                                                           |
 | `atomicfile`          | Writes files so readers never see half of one                                                                                                                 |
+| `limits`              | Every fixed cap on what silencio keeps, as constants in one place                                                                                             |
 
 Request lifecycle: `dnsserver` answers `0.0.0.0` when `engine.BlocksHost` finds a rule or host list entry blocking the whole host, its own address for intercepted names, and forwards the rest → `proxy` reads SNI and splices, closes or issues a leaf → `engine.Decide` returns `Allow`, or the first matching blocking rule's action (`Abort` = drop the connection, `Block` = empty response) → `resolver` finds the real server → if `Decision.IsRewritable`, the proxy buffers the body and `Decision.RewriteResponse` runs every matching rewrite rule in order.
 
@@ -128,7 +129,7 @@ Principles:
 - **Each edge limits every client with a token bucket,** one `limiter` per edge with its rate in `config` (as CoreDNS's `ratelimit` and BIND's response rate limiting): DNS drops, the proxy hangs up, the API answers 429, and sign-in attempts use the same limiter.
 - **A bypass lets a device go around silencio, not through it unfiltered:** its lookups are forwarded with TTLs capped at a minute and its connections spliced, so ending one takes effect within a minute; a device's bypass is deleted with it by a foreign key.
 - **Store counts and settings only,** never request history; the live feed stays in memory.
-- **Whatever clients choose is capped where it is kept:** names longer than DNS allows are never intercepted, the live feed cuts long text, each hour stores a fixed number of hosts, devices and rules, and the roster, like the limiter, forgets the least recently seen when full.
+- **Whatever clients or rulesets choose is capped where it is kept,** by a constant in `limits`, not a setting, so every cap is reviewed in one place (as Mimir and Loki keep theirs in one `Limits`): names longer than DNS allows are never intercepted, the live feed cuts long text, each hour stores a fixed number of hosts, devices and rules, the roster, like the limiter, forgets the least recently seen when full, and a load takes at most 50,000 local rules and 10 million host-list entries, leaving out whole lists that don't fit.
 - **Nothing every request touches takes a lock that every core shares:** state on that path is striped by client, kept in a `sync.Map` or atomics, copied on write, or claimed with an atomic counter (as CoreDNS shards its cache and the LMAX Disruptor claims ring slots), and a change to it is shown with parallel benchmarks at `-cpu 1` and at every core.
 - **DNS answers are cached as wire-format packets** patched for each client (as dnsdist's packet cache does), a question already being asked upstream is not asked again (as in dnsmasq), and on Linux one UDP socket for every two cores shares the port (as CoreDNS's `multisocket`, sized by load tests).
 - **All database access goes through `db.Client`,** built once by `apiserver` and passed to every service that keeps state. Each entity is an interface-typed field of it (`s.dbClient.Devices.Update`), declared in `db` beside its queries, so a test can replace one with a fake; no database or driver type leaves `db` (a client of entity fields as in Mattermost's `Store.User()`, transactions as sqlc's `WithTx`).

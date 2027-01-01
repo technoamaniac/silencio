@@ -4,6 +4,10 @@ All notable changes to silencio. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Added
+
+- **Ruleset limits:** at most 100 remote rulesets, listing 10 million sites in all; a list past that isn't loaded, and the rulesets page says so (`dropped` in `GET /api/rulesets`). Local rulesets hold at most 50,000 rules. Remote rulesets now load in the order their URLs are listed.
+
 ### Changed
 
 - **Remote rulesets are lists of sites blocked at DNS:** hosts files, plain domains, `||domain^` and `@@||domain^`. They never make silencio decrypt a site, and other lines are skipped and counted (`skippedCount` in `GET /api/rulesets`). Lists of millions of sites fit in a few hundred megabytes, and downloads of up to 256 MiB go straight to disk.

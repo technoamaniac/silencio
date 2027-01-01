@@ -1,15 +1,18 @@
 package remoterulesets
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/technoamaniac/silencio/internal/db"
+	"github.com/technoamaniac/silencio/internal/limits"
 	"github.com/technoamaniac/silencio/internal/models"
 )
 
@@ -61,6 +64,11 @@ func stored(t *testing.T, database *db.Client, raw string) *models.RemoteRuleset
 
 func TestNewRejectsBadURLs(t *testing.T) {
 	const list = "https://example.com/list.txt"
+	var tooMany []string
+	for i := range limits.RemoteRulesets + 1 {
+		tooMany = append(tooMany, fmt.Sprintf("https://example.com/list%d.txt", i))
+	}
+
 	tests := []struct {
 		name string
 		urls []string
@@ -70,6 +78,7 @@ func TestNewRejectsBadURLs(t *testing.T) {
 		{"no scheme", []string{"example.com/list.txt"}},
 		{"no host", []string{"https://"}},
 		{"listed twice", []string{list, list}},
+		{"too many", tooMany},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -205,6 +214,18 @@ func TestRefreshRecordsEachCheck(t *testing.T) {
 	newDownloader(t, database, dir, server, raw)
 	if got := stored(t, database, raw); got.Bytes != int64(len(body)) || got.LastChanged == nil || got.LastChecked == nil {
 		t.Errorf("stored after a restart = %+v, want the saved copy's size and times", got)
+	}
+}
+
+func TestKeys(t *testing.T) {
+	first, second := "https://lists.example.com/b.txt", "https://lists.example.com/a.txt"
+	d, err := New(t.Context(), &Config{URLs: []string{first, second}, Dir: t.TempDir(), DB: newDB(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got, want := d.Keys(), []string{keyFor(first), keyFor(second)}; !slices.Equal(got, want) {
+		t.Errorf("Keys() = %v, want %v, in the order the URLs are listed", got, want)
 	}
 }
 

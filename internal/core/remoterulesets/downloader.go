@@ -22,6 +22,7 @@ import (
 	"github.com/technoamaniac/silencio/internal/atomicfile"
 	"github.com/technoamaniac/silencio/internal/db"
 	"github.com/technoamaniac/silencio/internal/domains"
+	"github.com/technoamaniac/silencio/internal/limits"
 	"github.com/technoamaniac/silencio/internal/models"
 	"github.com/technoamaniac/silencio/internal/ruleset"
 )
@@ -52,8 +53,12 @@ type Downloader struct {
 	maxBytes int64 // The largest download saved.
 }
 
-// New returns a Downloader and forgets the saved copies of URLs no longer listed, failing if a URL isn't HTTPS, since a list decides which sites are blocked and must not be tampered with in transit.
+// New returns a Downloader and forgets the saved copies of URLs no longer listed, failing if a URL isn't HTTPS, since a list decides which sites are blocked and must not be tampered with in transit, or if more than limits.RemoteRulesets are listed.
 func New(ctx context.Context, cfg *Config) (*Downloader, error) {
+	if len(cfg.URLs) > limits.RemoteRulesets {
+		return nil, fmt.Errorf("%d remote rulesets listed, more than the %d silencio downloads", len(cfg.URLs), limits.RemoteRulesets)
+	}
+
 	for i, raw := range cfg.URLs {
 		if u, err := url.Parse(raw); err != nil || u.Scheme != "https" || u.Host == "" {
 			return nil, fmt.Errorf("remote ruleset %q: use an https:// URL", raw)
@@ -120,6 +125,16 @@ func (d *Downloader) Refresh(ctx context.Context) {
 			d.cfg.Log.Warn("could not save how a remote ruleset was checked", "key", remote.Key, "err", err)
 		}
 	}
+}
+
+// Keys returns the key of each URL's saved copy, in the order the URLs are listed.
+func (d *Downloader) Keys() []string {
+	keys := make([]string, len(d.cfg.URLs))
+	for i, raw := range d.cfg.URLs {
+		keys[i] = keyFor(raw)
+	}
+
+	return keys
 }
 
 // sync makes the stored remote rulesets and the saved files match the URLs listed, so a copy left from a URL no longer listed is not loaded and its hosts are not intercepted.
@@ -254,7 +269,7 @@ func (d *Downloader) fetch(ctx context.Context, remote *models.RemoteRuleset) er
 			return err
 		}
 
-		list, err := ruleset.LoadHostList("remote", f, func(string, domains.Kind) {})
+		list, err := ruleset.LoadHostList("remote", f, func(string, domains.Kind) bool { return true })
 		switch {
 		case err != nil:
 			return fmt.Errorf("not a list of sites, keeping the previous copy: %w", err)

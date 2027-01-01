@@ -22,7 +22,8 @@ func TestRemoteRulesetLoad(t *testing.T) {
 	}
 
 	hosts := domains.NewBlocklistBuilder()
-	loaded, err := RemoteRuleset{Path: dir}.Load(ruleset.NewLoader(nil), hosts)
+	// The list whose URL comes first loads first, and one no URL names loads after.
+	loaded, err := RemoteRuleset{Path: dir, Keys: []string{"titled-5e6f7a8b", "gone-00000000"}}.Load(ruleset.NewLoader(nil), hosts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -35,7 +36,7 @@ func TestRemoteRulesetLoad(t *testing.T) {
 		}
 	}
 
-	want := []string{"Remote ruleset 1a2b3c4d (remote, secret-token-1a2b3c4d)", "Shared list (remote, titled-5e6f7a8b)"}
+	want := []string{"Shared list (remote, titled-5e6f7a8b)", "Remote ruleset 1a2b3c4d (remote, secret-token-1a2b3c4d)"}
 	if !slices.Equal(got, want) {
 		t.Errorf("Load() = %q, want %q", got, want)
 	}

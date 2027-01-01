@@ -12,6 +12,7 @@ import (
 
 	"github.com/technoamaniac/silencio/internal/domains"
 	"github.com/technoamaniac/silencio/internal/iprange"
+	"github.com/technoamaniac/silencio/internal/limits"
 	"github.com/technoamaniac/silencio/internal/rule"
 	"github.com/technoamaniac/silencio/internal/transform"
 )
@@ -30,6 +31,7 @@ type Ruleset struct {
 	Rules        []rule.Rule
 	Domains      *domains.Set // Hosts anchored by blocking and rewrite rules, which the network resolver must forward to silencio.
 	Entries      int          // Hosts a host list blocks or allows at DNS, which go to a domains.Blocklist instead of Rules.
+	Dropped      bool         // A host list left out whole, as its add refused an entry.
 	Skipped      []Skipped    // The first maxSkipped lines skipped.
 	SkippedCount int          // Every line skipped.
 }
@@ -41,14 +43,16 @@ type Skipped struct {
 	Reason string
 }
 
-// Loader parses rulesets, building body-editing modifiers from a transform registry.
+// Loader parses rulesets, building body-editing modifiers from a transform registry; it parses at most limits.LocalRules rules in all, so each load of a set of rulesets takes a new one.
 type Loader struct {
 	transforms *transform.Registry
+	rules      int // Rules in the rulesets loaded so far.
+	maxRules   int // limits.LocalRules, lower in tests.
 }
 
 // NewLoader returns a Loader that builds body-editing modifiers from the given registry.
 func NewLoader(transforms *transform.Registry) *Loader {
-	return &Loader{transforms: transforms}
+	return &Loader{transforms: transforms, maxRules: limits.LocalRules}
 }
 
 // LoadFile parses the ruleset at path, named after the file unless it has a "! Title:" line.
@@ -94,6 +98,8 @@ func (l *Loader) Load(name string, r io.Reader) (*Ruleset, error) {
 			rs.skip(Skipped{Line: lineNumber, Text: line, Reason: err.Error()})
 		case err != nil:
 			return nil, fmt.Errorf("line %d %q: %w", lineNumber, line, err)
+		case l.rules+len(rs.Rules) == l.maxRules:
+			return nil, fmt.Errorf("line %d: more than %d rules in all, the most silencio loads", lineNumber, l.maxRules)
 		default:
 			parsed.Line = lineNumber
 			rs.Rules = append(rs.Rules, parsed)
@@ -113,6 +119,7 @@ func (l *Loader) Load(name string, r io.Reader) (*Ruleset, error) {
 	}
 
 	rs.Domains = domains.NewSet(hosts)
+	l.rules += len(rs.Rules)
 
 	return rs, nil
 }

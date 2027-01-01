@@ -29,16 +29,11 @@ type RulesetSource interface {
 	Fingerprint(w io.Writer) error
 }
 
-// loadDir parses every *.txt file in dir with load, each named name(file name without extension) unless it has a title line, and marks it with source and that file name as its Key.
-func loadDir(dir, source string, name func(base string) string, load func(file, name string) (*ruleset.Ruleset, error)) ([]*ruleset.Ruleset, error) {
-	files, err := rulesetFiles(dir)
-	if err != nil {
-		return nil, err
-	}
-
+// loadFiles parses files with load, in order, each named name(its key) unless it has a title line, and marks it with source and that key.
+func loadFiles(files []string, source string, name func(key string) string, load func(file, name string) (*ruleset.Ruleset, error)) ([]*ruleset.Ruleset, error) {
 	rulesets := make([]*ruleset.Ruleset, 0, len(files))
 	for _, file := range files {
-		base := strings.TrimSuffix(filepath.Base(file), filepath.Ext(file))
+		base := keyOf(file)
 		rs, err := load(file, name(base))
 		if err != nil {
 			return nil, fmt.Errorf("loading ruleset: %w", err)
@@ -70,4 +65,9 @@ func fingerprintDir(w io.Writer, dir string, stamp func(w io.Writer, file string
 // rulesetFiles returns the *.txt files in dir, sorted.
 func rulesetFiles(dir string) ([]string, error) {
 	return filepath.Glob(filepath.Join(dir, "*.txt"))
+}
+
+// keyOf returns a ruleset file's key: its name without the extension.
+func keyOf(file string) string {
+	return strings.TrimSuffix(filepath.Base(file), filepath.Ext(file))
 }
