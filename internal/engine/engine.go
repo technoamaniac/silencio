@@ -30,6 +30,7 @@ type Engine struct {
 	rewriteRules ruleIndex
 	hostBlocks   map[string]int      // For each host, the position in blockRules of the earliest rule that drops every request to it, as BlocksHost describes.
 	hostKept     map[string]struct{} // Hosts an exception or $redirect rule is anchored on or names, so requests to them and their subdomains may not all be dropped.
+	hostAllowed  map[string]struct{} // Hosts an exception lets through whole, from every client, which alone lifts a host list's block.
 	hostList     *domains.Blocklist  // Hosts that host lists block at DNS, or allow.
 	namer        Namer
 	log          *slog.Logger
@@ -41,12 +42,16 @@ func New(rules []rule.Rule, hostList *domains.Blocklist, namer Namer, log *slog.
 		namer = nil
 	}
 
-	e := &Engine{hostBlocks: map[string]int{}, hostKept: map[string]struct{}{}, hostList: hostList, namer: namer, log: log}
+	e := &Engine{hostBlocks: map[string]int{}, hostKept: map[string]struct{}{}, hostAllowed: map[string]struct{}{}, hostList: hostList, namer: namer, log: log}
 	for _, r := range rules {
 		if r.Action == rule.Allow || r.Action == rule.Block {
 			for _, host := range keptBy(r) {
 				e.hostKept[host] = struct{}{}
 			}
+		}
+
+		if r.Action == rule.Allow && isWholeHost(r) {
+			e.hostAllowed[r.Host] = struct{}{}
 		}
 
 		switch r.Action {
@@ -90,17 +95,21 @@ func (e *Engine) Decide(ctx context.Context, req *http.Request) Decision {
 	return Decision{Action: r.Action, Rule: &r, log: e.log}
 }
 
-// BlocksHost returns the earliest rule that drops every request to host, whoever sends it, or else the host list entry that blocks host, so DNS can refuse host before any connection; only exceptions that name host or a parent domain keep it.
+// BlocksHost returns the earliest rule that drops every request to host, whoever sends it, unless an exception or $redirect rule names host or a parent domain, so the proxy decides each request; or else the host list entry that blocks host, which only an exception for the whole host or a parent lifts, as no request to it reaches the proxy.
 func (e *Engine) BlocksHost(host string) (rule.Rule, bool) {
 	listed, isListed := e.hostList.Find(host)
 	if isListed && listed.Kind == domains.Allow {
 		return rule.Rule{}, false
 	}
 
-	best := -1
+	best, kept := -1, false
 	for name := range domainsOf(host) {
-		if _, ok := e.hostKept[name]; ok {
+		if _, ok := e.hostAllowed[name]; ok {
 			return rule.Rule{}, false
+		}
+
+		if _, ok := e.hostKept[name]; ok {
+			kept = true
 		}
 
 		if p, ok := e.hostBlocks[name]; ok && (best < 0 || p < best) {
@@ -109,7 +118,7 @@ func (e *Engine) BlocksHost(host string) (rule.Rule, bool) {
 	}
 
 	switch {
-	case best >= 0:
+	case best >= 0 && !kept:
 		return e.blockRules.rules[best], true
 	case isListed:
 		return listedRule(listed), true
@@ -331,9 +340,14 @@ func listedRule(entry domains.Entry) rule.Rule {
 
 // dropsWholeHost reports whether r aborts every request to its host and subdomains from any client.
 func dropsWholeHost(r rule.Rule) bool {
+	return r.Action == rule.Abort && isWholeHost(r)
+}
+
+// isWholeHost reports whether r matches every request to its host and subdomains from any client.
+func isWholeHost(r rule.Rule) bool {
 	m := r.Match
 
-	return r.Action == rule.Abort && r.HostOnly && len(m.Methods) == 0 && len(m.NotMethods) == 0 && m.Clients.IsEmpty() && m.NotClients.IsEmpty()
+	return r.HostOnly && len(m.Methods) == 0 && len(m.NotMethods) == 0 && m.Clients.IsEmpty() && m.NotClients.IsEmpty()
 }
 
 // namesClients reports whether any rule matches clients by hostname.

@@ -64,6 +64,8 @@ A remote ruleset, downloaded from a URL in `SILENCIO_REMOTE_RULESETS`, is a list
 | `\|\|example.com^`                                       | blocks the domain and its subdomains                                 |
 | `@@\|\|example.com^`                                     | keeps any ruleset from blocking the domain and its subdomains at DNS |
 
+A local exception lifts a remote list's block only when it lets the whole site through, such as `@@||example.com^` without `$method` or `$client`: no request to a listed site reaches silencio, so an exception for a path has nothing to act on.
+
 `#` and `!` start comments, and `# Title:` or `! Title:` names the list. Every other line, such as a path, a `$` option, a cosmetic rule or a hosts line pointing at a real address, is skipped and counted. A list may hold millions of sites: silencio keeps a 64-bit hash of each name, not the name, about 16 bytes each. A download that lists no sites keeps the previous copy.
 
 Remote rulesets load in the order their URLs are listed, up to 10 million sites in all: the one that passes that, and every one after it, isn't loaded. Local rulesets hold at most 50,000 rules in all; more fails the load.

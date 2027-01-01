@@ -334,7 +334,12 @@ func TestBlocksHost(t *testing.T) {
 		{name: "a subdomain of a hosts line", hosts: "0.0.0.0 ads.example.net", host: "x.ads.example.net"},
 		{name: "a subdomain of a listed domain", hosts: "||ads.example.net^", host: "x.ads.example.net", want: "||ads.example.net^"},
 		{name: "a rule before a host list", list: "||example.com^", hosts: "||ads.example.com^", host: "ads.example.com", want: "||example.com^"},
-		{name: "a rule's exception on a listed host", list: "@@||ads.example.net/ok", hosts: "0.0.0.0 ads.example.net", host: "ads.example.net"},
+		{name: "a rule's exception on a listed host", list: "@@||ads.example.net^", hosts: "0.0.0.0 ads.example.net", host: "ads.example.net"},
+		{name: "a rule's exception on a listed host's parent", list: "@@||example.net^", hosts: "||ads.example.net^", host: "x.ads.example.net"},
+		{name: "a rule's exception on a path of a listed host", list: "@@||ads.example.net/ok", hosts: "0.0.0.0 ads.example.net", host: "ads.example.net", want: "ads.example.net"},
+		{name: "a rule's exception on a path of a listed host's parent", list: "@@||example.net/ok", hosts: "||ads.example.net^", host: "ads.example.net", want: "||ads.example.net^"},
+		{name: "a rule's exception for one device on a listed host", list: "@@||ads.example.net^$client=192.0.2.1", hosts: "0.0.0.0 ads.example.net", host: "ads.example.net", want: "ads.example.net"},
+		{name: "an empty reply on a path of a listed host's parent", list: "||example.net/x$redirect=nooptext", hosts: "||ads.example.net^", host: "ads.example.net", want: "||ads.example.net^"},
 		{name: "a host list's exception on a rule", list: "||ads.example.com^", hosts: "@@||example.com^", host: "ads.example.com"},
 		{name: "a host list's exception on its own entry", hosts: "||example.net^\n@@||ok.example.net^", host: "a.ok.example.net"},
 	}
