@@ -113,8 +113,8 @@ func (d Decision) IsRewritable() bool {
 	return len(d.rewrites) > 0
 }
 
-// Ran is a rewrite rule run on a response and how many items it removed, which may be none.
-type Ran struct {
+// RuleRun is one rewrite rule run on a response and how many items it removed, which may be none.
+type RuleRun struct {
 	Rule    rule.Rule
 	Removed int
 	Failed  bool // The rule couldn't edit the body, so the original went out and no rule's edits were kept.
@@ -122,9 +122,9 @@ type Ran struct {
 
 // Rewrite is what rewriting one response did; its zero value means no rule ran, and the body changed only if Removed is above zero.
 type Rewrite struct {
-	Ran        []Ran // Every rule run on the body, in order, up to one that failed, after which none removed anything, as the original body is kept.
-	Removed    int   // Items removed by all the rules together.
-	SizeBefore int   // Decoded body size before and after a change, in bytes.
+	Runs       []RuleRun // Every rule run on the body, in order, up to one that failed, after which none removed anything, as the original body is kept.
+	Removed    int       // Items removed by all the rules together.
+	SizeBefore int       // Decoded body size before and after a change, in bytes.
 	SizeAfter  int
 }
 
@@ -147,15 +147,15 @@ func (d Decision) RewriteResponse(ctx context.Context, req *http.Request, resp *
 		if err != nil {
 			d.log.WarnContext(ctx, "transform failed, forwarding original body", "ruleset", r.Ruleset, "rule", r.Text, "err", err)
 			// The original body goes out, so no rule removed anything.
-			result.Ran = append(result.Ran, Ran{Rule: r, Failed: true})
-			for i := range result.Ran {
-				result.Ran[i].Removed = 0
+			result.Runs = append(result.Runs, RuleRun{Rule: r, Failed: true})
+			for i := range result.Runs {
+				result.Runs[i].Removed = 0
 			}
 
-			return Rewrite{Ran: result.Ran}
+			return Rewrite{Runs: result.Runs}
 		}
 
-		result.Ran = append(result.Ran, Ran{Rule: r, Removed: applied.Removed})
+		result.Runs = append(result.Runs, RuleRun{Rule: r, Removed: applied.Removed})
 		if applied.Removed > 0 {
 			body = applied.Body
 			result.Removed += applied.Removed
@@ -163,13 +163,13 @@ func (d Decision) RewriteResponse(ctx context.Context, req *http.Request, resp *
 	}
 
 	if result.Removed == 0 {
-		return Rewrite{Ran: result.Ran}
+		return Rewrite{Runs: result.Runs}
 	}
 
 	var texts []string
-	for _, ran := range result.Ran {
-		if ran.Removed > 0 {
-			texts = append(texts, ran.Rule.Text)
+	for _, run := range result.Runs {
+		if run.Removed > 0 {
+			texts = append(texts, run.Rule.Text)
 		}
 	}
 

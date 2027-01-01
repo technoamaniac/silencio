@@ -343,8 +343,8 @@ func (p *Proxy) serveHTTP(w http.ResponseWriter, req *http.Request) {
 		event.UpstreamMs = answer.headersAt.Sub(start).Milliseconds()
 	}
 
-	for _, ran := range answer.rewrite.Ran {
-		event.RewriteRules = append(event.RewriteRules, activity.RewriteRule{Rule: ran.Rule.Text, Ruleset: ran.Rule.Ruleset, Removed: ran.Removed, Failed: ran.Failed})
+	for _, run := range answer.rewrite.Runs {
+		event.RewriteRules = append(event.RewriteRules, activity.RewriteRule{Rule: run.Rule.Text, Ruleset: run.Rule.Ruleset, Removed: run.Removed, Failed: run.Failed})
 	}
 
 	if answer.rewrite.Removed > 0 {

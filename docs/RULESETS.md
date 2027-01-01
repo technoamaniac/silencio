@@ -33,7 +33,7 @@ Each rule's pattern is matched against the full URL, such as `https://api.exampl
 | `@@pattern`                     | exception: never block this, whatever the order of rules                              |
 | `\|\|host/path$<body modifier>` | forward, then edit the response body; every matching body rule applies, in file order |
 
-`||host^` alone, without `$method` or `$client`, is blocked at DNS: silencio answers `0.0.0.0` and `::`, so devices never connect, even apps that pin certificates. An exception or `$redirect` rule on the host or a parent keeps it in the proxy; as in AdGuard Home, exceptions without `||host` don't.
+`||host^` alone, without `$method` or `$client`, is blocked at DNS: silencio answers `0.0.0.0` and `::`, so devices never connect, even apps that pin certificates. An exception or `$redirect` rule that names the host or a parent keeps it in the proxy; as in AdGuard Home, one that names no host, such as `@@/ok/`, doesn't.
 
 Rules that edit bodies must start with `||host`, so they only ever touch that host, and should name the exact path: the same field numbers mean different things on different endpoints.
 

@@ -60,7 +60,6 @@ function show(sets, subs) {
     row(
       h("strong", {}, set.name),
       h("span", { class: "source-chip" }, set.source === "remote" ? "remote" : "local"),
-      number(set.rules),
       number(set.hosts),
       set.skipped,
       byKey.get(set.key),
@@ -68,14 +67,14 @@ function show(sets, subs) {
     ),
   );
   for (const sub of subs ?? []) {
-    if (!loaded.has(sub.key)) rows.push(row(h("strong", {}, "Not loaded yet"), h("span", { class: "source-chip" }, "remote"), "0", "0", [], sub));
+    if (!loaded.has(sub.key)) rows.push(row(h("strong", {}, "Not loaded yet"), h("span", { class: "source-chip" }, "remote"), "0", [], sub));
   }
 
   list.replaceChildren(...(rows.length ? rows : [h("p", { class: "muted" }, "No rulesets are loaded, so silencio isn't filtering any site.")]));
 }
 
 // row is one ruleset: its name and source, how many sites it covers and, for the admin, its remote ruleset; what needs a look is one line that opens to the details.
-function row(name, tag, rules, hosts, skipped, sub, stale = []) {
+function row(name, tag, hosts, skipped, sub, stale = []) {
   const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
   const issues = [];
   if (sub?.error) issues.push({ summary: "Last update failed", chip: "Update failed", lines: [h("li", {}, h("span", { class: "reason" }, sub.error))] });

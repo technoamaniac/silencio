@@ -209,7 +209,7 @@ func (d *Downloader) sync(ctx context.Context) error {
 	return nil
 }
 
-// fetch downloads remote's URL if it changed and saves it, updating remote and reporting whether the saved file changed.
+// fetch downloads remote's URL if it changed and saves it, updating remote.
 func (d *Downloader) fetch(ctx context.Context, remote *models.RemoteRuleset) error {
 	file := d.file(remote.Key)
 	existing, readErr := os.ReadFile(file)

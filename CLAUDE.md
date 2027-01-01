@@ -91,7 +91,7 @@ Layers; packages import downward only, and only `internal/apiserver` knows concr
 | `fault`               | Errors with a `Kind` callers act on                                                                                                                           |
 | `atomicfile`          | Writes files so readers never see half of one                                                                                                                 |
 
-Request lifecycle: `dnsserver` answers for owned names (`0.0.0.0` when `engine.BlocksHost` finds a rule blocking the whole host) and forwards the rest → `proxy` reads SNI and splices, closes or issues a leaf → `engine.ActionFor` returns `Allow`, or the first matching blocking rule's action (`Abort` = drop the connection, `Block` = empty response) → `resolver` finds the real server → if `engine.IsRewritable`, the proxy buffers the body and `engine.RewriteResponse` runs every matching rewrite rule in order.
+Request lifecycle: `dnsserver` answers for owned names (`0.0.0.0` when `engine.BlocksHost` finds a rule blocking the whole host) and forwards the rest → `proxy` reads SNI and splices, closes or issues a leaf → `engine.Decide` returns `Allow`, or the first matching blocking rule's action (`Abort` = drop the connection, `Block` = empty response) → `resolver` finds the real server → if `Decision.IsRewritable`, the proxy buffers the body and `Decision.RewriteResponse` runs every matching rewrite rule in order.
 
 Principles:
 
@@ -110,7 +110,7 @@ Principles:
 - **Rules can be scoped to devices with `$client`** (as AdGuard's `$client`), by address, range or hostname; the engine declares a `Namer` that the roster implements and asks it per request, so DHCP changes need no reload.
 - **Traffic is steered by DNS, with each device using silencio as its DNS server,** not router rules or client proxy settings, so silencio needs nothing from the router and only declared hosts reach it.
 - **Behaviour lives in rulesets; code provides generic transforms.** Rulesets are Adblock Plus–style filter lists, so existing network rules work unchanged and a site change needs no release.
-- **A rule that blocks a whole host is answered at DNS** with `0.0.0.0` and `::`, as AdGuard Home does, so pinned apps are blocked too; only exceptions anchored on the host keep it in the proxy, as in AdGuard Home.
+- **A rule that blocks a whole host is answered at DNS** with `0.0.0.0` and `::`, as AdGuard Home does, so pinned apps are blocked too; only exceptions that name the host keep it in the proxy, as in AdGuard Home.
 - **Go, standard library first.** Third-party modules are rare, justified and confined to one package: `miekg/dns` in `dnsserver`, `modernc.org/sqlite` and `goqu` in `db`, `caarlos0/env` in `config`, `x/net/publicsuffix` in `domains`, `x/time/rate` in `limiter`, `x/sys/unix` in `dnsserver` for the socket option the standard library lacks (`SO_REUSEPORT`), `google/uuid` for the IDs of models others refer to (users so far, as strings from `uuid.NewString()`).
 - **Follow established practice for networking and TLS** (CoreDNS, dnsmasq, Caddy, mitmproxy, the RFCs) and cite it in the commit.
 - **Remote rulesets are untrusted by default:** they may block, but only local rulesets and `SILENCIO_TRUSTED_REMOTE_RULESETS` may edit bodies (as uBlock Origin and AdGuard allow `$replace` only from trusted lists), and every reload logs the hosts it starts intercepting.
@@ -142,7 +142,7 @@ Principles:
 
 - `cmd/<binary>/` holds `main` packages, `internal/` holds everything else.
 - One package per concept, named for what it provides: short, lowercase, one word where possible, no `util`, `common`, `helpers`, `types`, `base` or `misc`.
-- Names explain themselves (`domains.Set.IsIntercepted`, `engine.ActionFor`, not `steering.Table.Owns`) and don't repeat the package name (`rule.Action`, not `rule.RuleAction`). Methods that do something start with a verb, with `Get`, `Create`, `Update` and `Delete` for stored data (`GetTopHosts`, not `TopHosts`); a method that answers yes or no reads as a question: `IsIntercepted`, `HasAddr`, `AreDone`.
+- Names explain themselves (`domains.Set.IsIntercepted`, `engine.BlocksHost`, not `steering.Table.Owns`) and don't repeat the package name (`rule.Action`, not `rule.RuleAction`). Methods that do something start with a verb, with `Get`, `Create`, `Update` and `Delete` for stored data (`GetTopHosts`, not `TopHosts`); a method that answers yes or no reads as a question: `IsIntercepted`, `HasAddr`, `AreDone`.
 - Order a file's declarations: consts, vars, structs, interfaces, the implementing struct and its `New` constructor, exported methods, unexported methods, exported functions, unexported functions.
 - Split files by responsibility, not one-type-per-file; avoid both huge files and many tiny ones.
 - Every package has exactly one package doc comment, in its main file or in `doc.go`.

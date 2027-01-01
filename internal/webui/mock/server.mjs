@@ -126,6 +126,8 @@ function fakeEvent() {
     if (action === "rewritten") {
       event.removed = 1 + (id % 5);
       Object.assign(event, { sizeBefore: 48210 + id * 13, sizeAfter: 31844 + id * 9 });
+      // Some are let through by an exception first, which a cleaning rule still runs after.
+      if (id % 3 === 0) Object.assign(event, { rule: "@@||example.com/api/feed", ruleset: "Example" });
     }
     if (action === "rewritten" || (action === "allowed" && id % 2)) {
       event.rewriteRules = [

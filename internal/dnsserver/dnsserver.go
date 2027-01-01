@@ -1,4 +1,4 @@
-// Package dnsserver answers DNS for intercepted hosts with silencio's own address, with no usable address when a rule blocks them outright or with the upstream's answer when it does, and forwards every other query upstream, caching the answers.
+// Package dnsserver answers DNS for intercepted hosts with silencio's own address, with 0.0.0.0 and :: when a rule blocks them outright or the upstream's answer when the upstream blocks them, and forwards every other query upstream, caching the answers.
 package dnsserver
 
 import (

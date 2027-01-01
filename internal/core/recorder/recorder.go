@@ -118,6 +118,21 @@ func (h *hour) countRule(event activity.Event) {
 	}
 }
 
+// countRewrites counts each rewrite rule run on event's response and what it removed; when one failed, only its run counts, as the others' edits were thrown away.
+func (h *hour) countRewrites(event activity.Event) {
+	failed := slices.ContainsFunc(event.RewriteRules, func(run activity.RewriteRule) bool { return run.Failed })
+	for _, run := range event.RewriteRules {
+		if failed && !run.Failed {
+			continue
+		}
+
+		if rule := h.rule(run.Ruleset, run.Rule); rule != nil {
+			rule.hits++
+			rule.removed += int64(run.Removed)
+		}
+	}
+}
+
 // countBlocked counts a blocked request or denied lookup for its host and device.
 func (h *hour) countBlocked(event activity.Event) {
 	if hasRoom(h.hosts, event.Host) {
@@ -197,21 +212,8 @@ func (r *Recorder) Record(event activity.Event) {
 	}
 
 	h.countRule(event)
+	h.countRewrites(event)
 	h.removed += int64(event.Removed)
-
-	// When a rule failed, the others' edits were thrown away, so only the failed rule's run counts, and it is the one that looks stale.
-	failed := slices.ContainsFunc(event.RewriteRules, func(ran activity.RewriteRule) bool { return ran.Failed })
-	for _, ran := range event.RewriteRules {
-		if failed && !ran.Failed {
-			continue
-		}
-
-		if rule := h.rule(ran.Ruleset, ran.Rule); rule != nil {
-			rule.hits++
-			rule.removed += int64(ran.Removed)
-		}
-	}
-
 	switch event.Action {
 	case activity.HTTPBlocked, activity.HTTPAborted:
 		if event.Action == activity.HTTPBlocked {

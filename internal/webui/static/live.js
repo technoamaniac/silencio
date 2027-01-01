@@ -124,7 +124,7 @@ function start() {
   function matches(event) {
     if (filters.hide.has(event.action)) return false;
     if (filters.device && event.client.ip !== filters.device) return false;
-    if (filters.q && !`${event.host} ${event.path ?? ""} ${event.method ?? ""} ${event.client.name ?? ""} ${event.client.ip} ${event.rule ?? ""} ${(event.rewriteRules ?? []).map((ran) => ran.rule).join(" ")}`.toLowerCase().includes(filters.q)) return false;
+    if (filters.q && !`${event.host} ${event.path ?? ""} ${event.method ?? ""} ${event.client.name ?? ""} ${event.client.ip} ${event.rule ?? ""} ${(event.rewriteRules ?? []).map((run) => run.rule).join(" ")}`.toLowerCase().includes(filters.q)) return false;
 
     return true;
   }
@@ -342,9 +342,15 @@ function start() {
     details.push(["Event", `#${event.id}`]);
 
     const rewrites = event.rewriteRules ?? [];
-    const anyFailed = rewrites.some((ran) => ran.failed);
+    const anyFailed = rewrites.some((run) => run.failed);
     // When a rule fails, silencio sends the original reply, so the others' edits are dropped too.
-    const outcome = (ran) => (ran.failed ? "Failed, so the reply was sent unchanged" : anyFailed ? "Undone, as another rule failed" : ran.removed ? `Removed ${items(ran.removed)}` : "Removed nothing");
+    const outcome = (run) => (run.failed ? "Failed, so the reply was sent unchanged" : anyFailed ? "Undone, as another rule failed" : run.removed ? `Removed ${items(run.removed)}` : "Removed nothing");
+    // The rule that decided the request comes first, then the cleaning rules in the order they ran; on a cleaned reply, that rule is an exception, which let it through.
+    const decided = labels[event.action === "rewritten" ? "allowed" : event.action];
+    const cards = [
+      ...(event.rule ? [ruleCard(event.rule, decided[0].toUpperCase() + decided.slice(1), event.ruleset)] : []),
+      ...rewrites.map((run) => ruleCard(run.rule, outcome(run), run.ruleset, !run.removed)),
+    ];
     let note = notes[event.action];
     if (event.action === "rewritten") note = `silencio removed ${items(event.removed ?? 0)} from this before the app got it.`;
     else if (event.action === "allowed" && event.rule) note = "An exception rule let this through unchanged.";
@@ -362,15 +368,7 @@ function start() {
         ),
         h("p", { class: "muted" }, note),
         fieldList(fields),
-        event.rule ? h("div", {}, h("p", { class: "label" }, "Rule used"), h("ul", { class: "applied" }, ruleCard(event.rule, labels[event.action][0].toUpperCase() + labels[event.action].slice(1), event.ruleset))) : null,
-        rewrites.length
-          ? h(
-              "div",
-              {},
-              h("p", { class: "label" }, rewrites.length === 1 ? "Rule used" : "Rules used, in order"),
-              h("ul", { class: "applied" }, ...rewrites.map((ran) => ruleCard(ran.rule, outcome(ran), ran.ruleset, !ran.removed))),
-            )
-          : null,
+        cards.length ? h("div", {}, h("p", { class: "label" }, cards.length === 1 ? "Rule used" : "Rules used, in order"), h("ul", { class: "applied" }, ...cards)) : null,
         h("details", { class: "tech" }, h("summary", {}, "Technical details"), fieldList(details)),
       ),
     );

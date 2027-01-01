@@ -125,14 +125,14 @@ func TestRewriteResponse(t *testing.T) {
 		encoding     string
 		wantBody     string
 		wantEncoding string
-		wantRan      []int // What each rule that ran removed, in order, with -1 for one that failed.
+		wantRuns     []int // What each rule that ran removed, in order, with -1 for one that failed.
 	}{
-		{name: "gzip decoded and rewritten", rules: []rule.Rule{newRule(`/x`, rule.Rewrite, uppercase{})}, encoding: "gzip", wantBody: "HELLO", wantRan: []int{1}},
-		{name: "plain rewritten", rules: []rule.Rule{newRule(`/x`, rule.Rewrite, uppercase{})}, wantBody: "HELLO", wantRan: []int{1}},
-		{name: "matching rules apply in order", rules: []rule.Rule{newRule(`/x`, rule.Rewrite, uppercase{}), newRule(`/x`, rule.Rewrite, appendSuffix{})}, wantBody: "HELLO!", wantRan: []int{1, 1}},
-		{name: "a rule that removes nothing still ran", rules: []rule.Rule{newRule(`/x`, rule.Rewrite, unchanged{}), newRule(`/x`, rule.Rewrite, uppercase{})}, wantBody: "HELLO", wantRan: []int{0, 1}},
-		{name: "nothing removed keeps the original", rules: []rule.Rule{newRule(`/x`, rule.Rewrite, unchanged{})}, encoding: "gzip", wantBody: "hello", wantEncoding: "gzip", wantRan: []int{0}},
-		{name: "any failure keeps the original", rules: []rule.Rule{newRule(`/x`, rule.Rewrite, uppercase{}), newRule(`/x`, rule.Rewrite, uppercase{err: errors.New("boom")})}, encoding: "gzip", wantBody: "hello", wantEncoding: "gzip", wantRan: []int{0, -1}},
+		{name: "gzip decoded and rewritten", rules: []rule.Rule{newRule(`/x`, rule.Rewrite, uppercase{})}, encoding: "gzip", wantBody: "HELLO", wantRuns: []int{1}},
+		{name: "plain rewritten", rules: []rule.Rule{newRule(`/x`, rule.Rewrite, uppercase{})}, wantBody: "HELLO", wantRuns: []int{1}},
+		{name: "matching rules apply in order", rules: []rule.Rule{newRule(`/x`, rule.Rewrite, uppercase{}), newRule(`/x`, rule.Rewrite, appendSuffix{})}, wantBody: "HELLO!", wantRuns: []int{1, 1}},
+		{name: "a rule that removes nothing still ran", rules: []rule.Rule{newRule(`/x`, rule.Rewrite, unchanged{}), newRule(`/x`, rule.Rewrite, uppercase{})}, wantBody: "HELLO", wantRuns: []int{0, 1}},
+		{name: "nothing removed keeps the original", rules: []rule.Rule{newRule(`/x`, rule.Rewrite, unchanged{})}, encoding: "gzip", wantBody: "hello", wantEncoding: "gzip", wantRuns: []int{0}},
+		{name: "any failure keeps the original", rules: []rule.Rule{newRule(`/x`, rule.Rewrite, uppercase{}), newRule(`/x`, rule.Rewrite, uppercase{err: errors.New("boom")})}, encoding: "gzip", wantBody: "hello", wantEncoding: "gzip", wantRuns: []int{0, -1}},
 		{name: "unsupported encoding keeps the original", rules: []rule.Rule{newRule(`/x`, rule.Rewrite, uppercase{})}, encoding: "br", wantBody: "hello", wantEncoding: "br"},
 	}
 	for _, tt := range tests {
@@ -151,17 +151,17 @@ func TestRewriteResponse(t *testing.T) {
 				t.Errorf("body = %q, want %q", got, tt.wantBody)
 			}
 
-			var ran []int
-			for _, r := range rewrite.Ran {
-				if r.Failed {
-					ran = append(ran, -1)
+			var runs []int
+			for _, run := range rewrite.Runs {
+				if run.Failed {
+					runs = append(runs, -1)
 				} else {
-					ran = append(ran, r.Removed)
+					runs = append(runs, run.Removed)
 				}
 			}
 
-			if !slices.Equal(ran, tt.wantRan) {
-				t.Errorf("RewriteResponse ran rules that removed %v, want %v", ran, tt.wantRan)
+			if !slices.Equal(runs, tt.wantRuns) {
+				t.Errorf("RewriteResponse ran rules that removed %v, want %v", runs, tt.wantRuns)
 			}
 		})
 	}
