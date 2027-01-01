@@ -174,6 +174,31 @@ export function copy(text) {
   return copied;
 }
 
+let tips = 0;
+
+// info is an (i) that explains what something is: shown on hover or focus, and toggled by a tap, which touch screens need; Escape or a tap elsewhere hides it.
+export function info(text) {
+  const id = `tip-${++tips}`;
+  const tip = h("span", { class: "info-tip", role: "tooltip", id }, text);
+  const button = h("button", { class: "info-button", type: "button", "aria-label": "What is this?", "aria-describedby": id, "aria-expanded": "false" }, icon("info"));
+  button.addEventListener("click", (event) => {
+    event.stopPropagation();
+    const open = button.getAttribute("aria-expanded") !== "true";
+    hideTips();
+    button.setAttribute("aria-expanded", String(open));
+    placeTip(tip);
+  });
+  const wrap = h("span", { class: "info" }, button, tip);
+  wrap.addEventListener("mouseenter", () => placeTip(tip));
+  wrap.addEventListener("focusin", () => placeTip(tip));
+  if (tips === 1) {
+    addEventListener("click", hideTips);
+    addEventListener("keydown", (event) => event.key === "Escape" && hideTips());
+  }
+
+  return wrap;
+}
+
 // closeButton is the round × that closes dialog.
 export function closeButton(dialog) {
   return h("button", { class: "close", type: "button", "aria-label": "Close", onclick: () => dialog.close() }, icon("close"));
@@ -333,7 +358,7 @@ function about(status) {
       closeButton(dialog),
       h("img", { src: "/favicon.svg", alt: "", width: 64, height: 64 }),
       h("h2", { id: "about-title" }, "silencio"),
-      h("p", { class: "muted" }, "A TLS content filter for the hosts you choose."),
+      h("p", { class: "muted" }, "Keep the app. Lose the ads."),
       h(
         "dl",
         { class: "about-facts" },
@@ -344,7 +369,7 @@ function about(status) {
         "ul",
         { class: "about-links" },
         h("li", {}, external(repository, icon("code"), "Source")),
-        h("li", {}, external(`${repository}/blob/main/docs/RULESETS.md`, icon("book"), "Rulesets")),
+        h("li", {}, external(`${repository}/tree/main/docs`, icon("book"), "Docs")),
         h("li", {}, external(`${repository}/issues`, icon("issue"), "Issues")),
       ),
       h("p", { class: "muted small" }, `© ${copyrightYears()} Aman Singh · `, external(`${repository}/blob/main/LICENSE`, "MIT License")),
@@ -376,4 +401,19 @@ function banner(state) {
       dismiss,
     ),
   );
+}
+
+// hideTips hides every tip a tap opened.
+function hideTips() {
+  for (const button of document.querySelectorAll('.info-button[aria-expanded="true"]')) button.setAttribute("aria-expanded", "false");
+}
+
+// placeTip moves a shown tip sideways as far as it takes to keep it on screen.
+function placeTip(tip) {
+  tip.style.translate = "";
+  const rect = tip.getBoundingClientRect();
+  const margin = 8;
+  const over = rect.right - (document.documentElement.clientWidth - margin);
+  if (rect.left < margin) tip.style.translate = `${margin - rect.left}px 0`;
+  else if (over > 0) tip.style.translate = `${-Math.min(over, rect.left - margin)}px 0`;
 }

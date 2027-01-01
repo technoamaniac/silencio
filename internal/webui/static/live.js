@@ -8,11 +8,11 @@ function start() {
   const maxRows = 300;
   const maxEvents = 2000;
   const groups = [
-    { title: "Web requests", actions: ["blocked", "rewritten", "allowed", "aborted"] },
-    { title: "Address lookups", actions: ["steered", "denied", "forwarded", "failed"] },
+    { title: "Web requests", kind: "HTTPS", about: "A device asked a site in your rulesets for something.", actions: ["blocked", "aborted", "rewritten", "allowed"] },
+    { title: "Address lookups", kind: "DNS", about: "A device asked where a site is before visiting it.", actions: ["steered", "denied", "forwarded", "failed"] },
   ];
   // What each action is called on screen, in words anyone can follow; the API keeps its own names.
-  const labels = { blocked: "emptied", aborted: "cut off", rewritten: "cleaned", allowed: "let through", steered: "filtered", denied: "site blocked", forwarded: "passed on", failed: "no answer" };
+  const labels = { blocked: "emptied", aborted: "cut off", rewritten: "cleaned", allowed: "let through", steered: "sent to silencio", denied: "site blocked", forwarded: "passed on", failed: "no answer" };
   const allActions = groups.flatMap((group) => group.actions);
   // Address lookups are many, so they start hidden, except the few a rule blocked.
   const hiddenAtFirst = groups[1].actions.filter((name) => name !== "denied");
@@ -83,6 +83,8 @@ function start() {
     else showWaiting();
   };
   freezeButton.addEventListener("click", () => setFrozen(!frozen));
+  $("legend").prepend(icon("info"));
+  $("legend").addEventListener("click", openLegend);
 
   $("search").addEventListener("input", (event) => {
     filters.q = event.target.value.trim().toLowerCase();
@@ -266,10 +268,41 @@ function start() {
     aborted: "Blocked by cutting the connection, so the app saw a network error; some apps only give up on an error.",
     allowed: "No rule matched, so silencio let this through unchanged.",
     forwarded: "silencio doesn't filter this site, so it looked it up as usual.",
-    steered: "silencio filters this site, so the device's visit to it goes through silencio.",
+    steered: "silencio gave its own address for this site, so the device connects to silencio, which checks each request against your rules.",
     denied: "Blocked before the device could connect: a rule blocks this whole site.",
     failed: "The lookup got no answer, so the device may not have reached this site.",
   };
+  // What each action means in general, for the legend; notes say what happened to one event.
+  const meanings = {
+    blocked: ["A rule blocked it with an empty reply, so the app shows nothing there. Only rules ending in ", h("code", {}, "$redirect=nooptext"), " do this."],
+    aborted: "A rule blocked it by dropping the connection, so the app sees a network error. Blocking rules do this unless they ask for an empty reply.",
+    rewritten: "silencio removed ads or other unwanted parts from the reply before the app got it.",
+    allowed: "No rule applied, or the cleaning rules found nothing to remove, so it went through unchanged.",
+    steered: "silencio gave its own address instead of the real one, so the device connects to silencio, which checks each request against your rules. Nothing is blocked yet; each request shows up as its own row.",
+    denied: "silencio gave no address, because a rule blocks the whole site, so the device can't connect at all.",
+    forwarded: "silencio doesn't filter this site, so it looked it up as usual and stays out of the way.",
+    failed: "The lookup got no answer, so the device may not reach the site.",
+  };
+  function openLegend() {
+    const group = ({ title, kind, about, actions }) =>
+      h(
+        "section",
+        { class: "legend-group" },
+        h("h3", {}, title, " ", h("span", { class: "ev-kind" }, kind)),
+        h("p", { class: "muted" }, about),
+        h("dl", { class: "fields legend" }, ...actions.flatMap((name) => [h("dt", {}, badge(name)), h("dd", {}, ...[meanings[name]].flat())])),
+      );
+    sheet.replaceChildren(
+      h(
+        "div",
+        { class: "sheet-body" },
+        h("div", { class: "sheet-head" }, h("h2", { id: "sheet-title", class: "plain" }, "What these mean"), closeButton(sheet)),
+        h("p", { class: "muted" }, "silencio only acts on the sites in your rulesets. Tap any row to see why it happened."),
+        ...groups.map(group),
+      ),
+    );
+    sheet.showModal();
+  }
   const items = (n) => `${n} ${n === 1 ? "item" : "items"}`;
   // ruleCard shows one rule as a card: what it did beside its ruleset, then the rule beside a button that copies it.
   function ruleCard(text, outcome, ruleset, quiet = false) {

@@ -1,5 +1,5 @@
 // The overview (admin only): persistent totals and a chart, and the top hosts, devices and rules.
-import { boot, getJSON, h, icon, number, timeZone } from "/shared.js";
+import { boot, getJSON, h, icon, info, number, timeZone } from "/shared.js";
 
 const { status, ok } = await boot("overview", { admin: true });
 const days = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -59,15 +59,17 @@ async function load() {
 
 function draw(data) {
   const { totals, buckets, loaded } = data;
-  const tile = (name, iconName, value) =>
-    h("div", { class: "tile" }, h("span", { class: "label" }, icon(iconName), name), h("span", { class: "number" }, number(value)));
+  const tile = (name, iconName, value, about) =>
+    h("div", { class: "tile" }, h("span", { class: "label" }, icon(iconName), name, info(about)), h("span", { class: "number" }, number(value)));
   document.getElementById("tiles").replaceChildren(
-    tile("Blocked", "blocked", totals.blocked + totals.aborted + totals.dnsDenied),
-    tile("Cleaned", "rewritten", totals.rewritten),
-    tile("Let through", "allowed", totals.allowed),
-    tile("Sites looked up", "dns", totals.dnsQueries),
-    tile("Sites filtered", "rules", loaded.hosts),
+    tile("Blocked", "blocked", totals.blocked + totals.aborted + totals.dnsDenied, "Requests silencio stopped: cut off, emptied, or to a site a rule blocks whole."),
+    tile("Cleaned", "rewritten", totals.rewritten, "Replies silencio removed ads or other parts from before the app got them."),
+    tile("Let through", "allowed", totals.allowed, "Requests to sites in your rulesets that no rule changed, sent on as they were."),
+    tile("DNS lookups", "dns", totals.dnsQueries, "Every time a device asked silencio where a site is, for any site, in your rulesets or not."),
   );
+  // Blocked, cleaned and let through cover only the sites in the rulesets; lookups cover every site.
+  const sites = loaded.hosts === 1 ? "1 site" : `${number(loaded.hosts)} sites`;
+  document.getElementById("scope").replaceChildren("Blocked, cleaned and let through count only the ", h("a", { href: "/rulesets/" }, `${sites} in your rulesets`), ". silencio leaves every other site alone.");
 
   const stack = (bucket) => ({ blocked: bucket.blocked + bucket.aborted + bucket.dnsDenied, rewritten: bucket.rewritten, allowed: bucket.allowed });
   const max = Math.max(1, ...buckets.map((bucket) => Object.values(stack(bucket)).reduce((a, b) => a + b, 0)));

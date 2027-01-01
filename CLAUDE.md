@@ -196,6 +196,7 @@ Principles:
 | Ruleset format change     | `docs/RULESETS.md` + `examples/rulesets/example.txt` (a test loads every example and fails on skipped lines)             |
 | New dependency            | justify why the standard library isn't enough, confine it to one package, add it under [Decisions](#decisions)           |
 | TLS/HTTP behaviour        | `internal/proxy`                                                                                                         |
+| Web UI page               | `internal/webui/static/` + that page's guide in `docs/pages/`                                                            |
 
 A new body edit's file holds an unexported type implementing `rule.Transform` and a `newX(value string) (rule.Transform, error)` constructor that parses the modifier value (use `transform.ParseOptions` for `key=value;…` options) and fails on anything invalid. Add table tests with synthetic bodies beside it, a line in `examples/rulesets/example.txt`, and a row in `docs/RULESETS.md`.
 

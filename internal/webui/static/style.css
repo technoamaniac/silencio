@@ -663,6 +663,67 @@ main {
   height: 1rem;
 }
 
+/* An (i) that explains what something is. */
+.info {
+  position: relative;
+  display: inline-flex;
+}
+
+/* In a tile, the (i) sits at the right edge and its tip opens leftward. */
+.tile .label .info {
+  margin-left: auto;
+}
+
+.tile .info-tip {
+  right: -0.5rem;
+  left: auto;
+}
+
+.info-button {
+  display: inline-flex;
+  padding: 0.15rem;
+  color: var(--muted);
+  background: none;
+  border: 0;
+  border-radius: 50%;
+  cursor: help;
+}
+
+.info-button .icon {
+  width: 0.9rem;
+  height: 0.9rem;
+}
+
+.info-tip {
+  position: absolute;
+  top: calc(100% + 0.35rem);
+  left: -0.5rem;
+  z-index: 10;
+  display: none;
+  width: max-content;
+  max-width: min(16rem, 70vw);
+  padding: 0.5rem 0.65rem;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  box-shadow: 0 6px 20px rgb(0 0 0 / 0.18);
+  font-size: 0.8rem;
+  font-weight: 400;
+  line-height: 1.4;
+  white-space: normal;
+}
+
+.info:hover .info-tip,
+.info-button:focus-visible + .info-tip,
+.info-button[aria-expanded="true"] + .info-tip {
+  display: block;
+}
+
+.scope {
+  margin-top: -0.25rem;
+}
+
 .tile .number {
   font-size: 1.75rem;
   font-weight: 650;
@@ -2249,4 +2310,36 @@ body [data-state="error"] > [data-when~="error"] {
 
 .skipped .reason {
   color: var(--muted);
+}
+
+/* Live legend: what each decision means, in the detail sheet. */
+.sheet h2.plain {
+  font-family: inherit;
+}
+
+.legend-group {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.legend-group h3 {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+  font-size: 0.95rem;
+  font-weight: 600;
+}
+
+.legend-group > p {
+  font-size: 0.9rem;
+}
+
+.fields.legend {
+  grid-template-columns: max-content minmax(0, 1fr);
+  column-gap: 1rem;
+}
+
+.fields.legend dt {
+  color: inherit;
 }

@@ -100,6 +100,8 @@ Settings are `SILENCIO_*` variables, read from the environment or a `.env` file.
 
 ## Web UI
 
+Each page has a guide in [docs/pages/](docs/pages/): [Overview](docs/pages/overview.md), [Live](docs/pages/live.md), [Rulesets](docs/pages/rulesets.md), [Devices](docs/pages/devices.md) and [Setup](docs/pages/setup.md), which also explains why devices accept silencio's answers.
+
 - **Everyone on the network** sees the setup page and can download the certificate.
 - **The admin** signs in with `SILENCIO_ADMIN_USERNAME` and the password hashed in `SILENCIO_ADMIN_PASSWORD_HASH` to see everything else: the overview with its top hosts, devices and rules, the live feed, devices, rulesets and remote ruleset URLs, and can update rulesets now.
 - **Rules that stopped working:** flagged on the rulesets page.
@@ -176,6 +178,7 @@ make build  # bin/silencio
 make ui     # preview the web UI with fake data
 ```
 
+- [docs/pages/](docs/pages/): what each web UI page shows, and the questions people ask about it
 - [docs/RULESETS.md](docs/RULESETS.md): the ruleset format
 - [CLAUDE.md](CLAUDE.md): architecture, decisions and contributor rules
 - [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md)
