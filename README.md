@@ -124,6 +124,7 @@ Each page has a guide in [docs/pages/](docs/pages/): [Overview](docs/pages/overv
 - **No open relay:** HTTPS for a host silencio doesn't intercept is closed. Only a host a reload stopped intercepting in the last hour is passed through unopened, for devices that still have silencio's address for it.
 - **Only local rulesets choose what is decrypted.** A remote list can only block sites at DNS; each reload logs the hosts it starts intercepting.
 - **Storage a device can't fill:** each hour stores at most 1,000 blocked hosts, 1,000 devices and 1,000 rules, silencio keeps at most 10,000 devices, and the live feed holds the last 2,000 events with long text cut.
+- **No device can take everyone's share:** the proxy holds at most 10,000 connections, 1,000 from one device, and closes new ones past that. Responses being edited hold at most 256 MiB, 64 MiB for one device; one past that is sent on unedited.
 - **No history:** only counts, and each device's hostname and when it was last seen, are stored, in `silencio.db`. The live feed stays in memory.
 - **Root key:** `data/ca-key.pem` can decrypt traffic for every device that trusts it. Keep it private.
 

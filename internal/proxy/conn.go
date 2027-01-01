@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"sync"
+	"sync/atomic"
 )
 
 // errServerNameRead stops the handshake once the ClientHello has been read.
@@ -49,6 +50,21 @@ func (l *connListener) Close() error {
 // Addr returns the address of the listener the connections came from.
 func (l *connListener) Addr() net.Addr {
 	return l.addr
+}
+
+// countedConn calls release when first closed, taking itself off a count of open connections, as netutil.LimitListener releases a connection's slot.
+type countedConn struct {
+	net.Conn
+	release func()
+	closed  atomic.Bool
+}
+
+func (c *countedConn) Close() error {
+	if c.closed.CompareAndSwap(false, true) {
+		c.release()
+	}
+
+	return c.Conn.Close()
 }
 
 // bufferPool reuses the buffers ReverseProxy copies bodies through, as httputil.BufferPool is meant for; its zero value is ready to use.

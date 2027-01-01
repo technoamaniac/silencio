@@ -7,6 +7,7 @@ All notable changes to silencio. The format follows [Keep a Changelog](https://k
 ### Added
 
 - **Ruleset limits:** at most 100 remote rulesets, listing 10 million sites in all; a list past that isn't loaded, and the rulesets page says so (`dropped` in `GET /api/rulesets`). Local rulesets hold at most 50,000 rules. Remote rulesets now load in the order their URLs are listed.
+- **Proxy limits:** at most 10,000 connections at once, 1,000 from one device, closing new ones past that; responses being edited hold at most 256 MiB together, 64 MiB for one device, and one past that is sent on unedited.
 
 ### Changed
 

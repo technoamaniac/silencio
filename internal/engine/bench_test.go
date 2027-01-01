@@ -1,13 +1,19 @@
 package engine
 
 import (
+	"bytes"
+	"compress/gzip"
 	"fmt"
+	"io"
 	"log/slog"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/technoamaniac/silencio/internal/domains"
+	"github.com/technoamaniac/silencio/internal/limits"
+	"github.com/technoamaniac/silencio/internal/rule"
 	"github.com/technoamaniac/silencio/internal/ruleset"
 	"github.com/technoamaniac/silencio/internal/transform"
 )
@@ -77,6 +83,40 @@ func BenchmarkBlocksHost(b *testing.B) {
 			b.RunParallel(func(pb *testing.PB) {
 				for pb.Next() {
 					e.BlocksHost(bm.host)
+				}
+			})
+		})
+	}
+}
+
+// BenchmarkRewriteResponse times rewriting a 64 KiB body, plain and gzipped, from all cores at once, as every rewrite counts what it buffers in its client's Budget and the one they all share.
+func BenchmarkRewriteResponse(b *testing.B) {
+	plain := bytes.Repeat([]byte("hello "), 64<<10/6)
+	var gzipped bytes.Buffer
+	zw := gzip.NewWriter(&gzipped)
+	_, _ = zw.Write(plain)
+	_ = zw.Close()
+
+	e := newEngine(newRule(`/x`, rule.Rewrite, uppercase{}))
+	whole := NewBudget(limits.RewriteBuffers, nil)
+	for _, bm := range []struct {
+		name     string
+		encoding string
+		body     []byte
+	}{
+		{name: "plain", body: plain},
+		{name: "gzip", encoding: "gzip", body: gzipped.Bytes()},
+	} {
+		b.Run(bm.name, func(b *testing.B) {
+			b.SetBytes(int64(len(plain)))
+			b.RunParallel(func(pb *testing.PB) {
+				req := httptest.NewRequest("GET", "https://example.com/x", nil)
+				decision := e.Decide(b.Context(), req)
+				budget := NewBudget(limits.RewriteBuffersPerClient, whole)
+				for pb.Next() {
+					resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Encoding": {bm.encoding}}, Body: io.NopCloser(bytes.NewReader(bm.body))}
+					decision.RewriteResponse(b.Context(), req, resp, budget)
+					resp.Body.Close()
 				}
 			})
 		})

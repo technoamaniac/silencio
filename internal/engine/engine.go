@@ -147,13 +147,14 @@ type Rewrite struct {
 	SizeAfter  int
 }
 
-// RewriteResponse applies the request's rewrite rules to resp in order and leaves the original response untouched if any step fails.
-func (d Decision) RewriteResponse(ctx context.Context, req *http.Request, resp *http.Response) Rewrite {
+// RewriteResponse applies the request's rewrite rules to resp in order, buffering its body within budget until the body is closed, and leaves the original response untouched if any step fails.
+func (d Decision) RewriteResponse(ctx context.Context, req *http.Request, resp *http.Response, budget *Budget) Rewrite {
 	if len(d.rewrites) == 0 || resp.StatusCode != http.StatusOK || req.Method == http.MethodHead {
 		return Rewrite{}
 	}
 
-	body, err := readDecodedBody(resp)
+	body, taken, err := readDecodedBody(resp, budget)
+	defer holdBody(resp, budget, taken)
 	if err != nil {
 		d.log.WarnContext(ctx, "could not read response body", "path", req.URL.Path, "err", err)
 

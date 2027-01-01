@@ -2,6 +2,7 @@ package engine
 
 import (
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"errors"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/technoamaniac/silencio/internal/domains"
 	"github.com/technoamaniac/silencio/internal/iprange"
+	"github.com/technoamaniac/silencio/internal/limits"
 	"github.com/technoamaniac/silencio/internal/rule"
 	"github.com/technoamaniac/silencio/internal/ruleset"
 	"github.com/technoamaniac/silencio/internal/transform"
@@ -127,6 +129,8 @@ func TestRewriteResponse(t *testing.T) {
 		wantBody     string
 		wantEncoding string
 		wantRuns     []int // What each rule that ran removed, in order, with -1 for one that failed.
+		budget       int64 // Bytes this client's responses being rewritten may hold, limits.RewriteBuffersPerClient if 0.
+		whole        int64 // Bytes every client's may hold, limits.RewriteBuffers if 0.
 	}{
 		{name: "gzip decoded and rewritten", rules: []rule.Rule{newRule(`/x`, rule.Rewrite, uppercase{})}, encoding: "gzip", wantBody: "HELLO", wantRuns: []int{1}},
 		{name: "plain rewritten", rules: []rule.Rule{newRule(`/x`, rule.Rewrite, uppercase{})}, wantBody: "HELLO", wantRuns: []int{1}},
@@ -135,6 +139,9 @@ func TestRewriteResponse(t *testing.T) {
 		{name: "nothing removed keeps the original", rules: []rule.Rule{newRule(`/x`, rule.Rewrite, unchanged{})}, encoding: "gzip", wantBody: "hello", wantEncoding: "gzip", wantRuns: []int{0}},
 		{name: "any failure keeps the original", rules: []rule.Rule{newRule(`/x`, rule.Rewrite, uppercase{}), newRule(`/x`, rule.Rewrite, uppercase{err: errors.New("boom")})}, encoding: "gzip", wantBody: "hello", wantEncoding: "gzip", wantRuns: []int{0, -1}},
 		{name: "unsupported encoding keeps the original", rules: []rule.Rule{newRule(`/x`, rule.Rewrite, uppercase{})}, encoding: "br", wantBody: "hello", wantEncoding: "br"},
+		{name: "no room to buffer keeps the original", rules: []rule.Rule{newRule(`/x`, rule.Rewrite, uppercase{})}, budget: 4, wantBody: "hello"},
+		{name: "no room left by other clients keeps the original", rules: []rule.Rule{newRule(`/x`, rule.Rewrite, uppercase{})}, whole: 4, wantBody: "hello"},
+		{name: "no room to decode keeps the original", rules: []rule.Rule{newRule(`/x`, rule.Rewrite, uppercase{})}, encoding: "gzip", budget: 32, wantBody: "hello", wantEncoding: "gzip"}, // Room for the 30 bytes gzip makes of hello, not the 5 decoded too.
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -142,7 +149,9 @@ func TestRewriteResponse(t *testing.T) {
 			resp := newResponse(t, "hello", tt.encoding)
 
 			req := httptest.NewRequest("GET", "https://example.com/x", nil)
-			rewrite := e.Decide(t.Context(), req).RewriteResponse(t.Context(), req, resp)
+			whole := NewBudget(cmp.Or(tt.whole, limits.RewriteBuffers), nil)
+			budget := NewBudget(cmp.Or(tt.budget, limits.RewriteBuffersPerClient), whole)
+			rewrite := e.Decide(t.Context(), req).RewriteResponse(t.Context(), req, resp, budget)
 
 			if got := resp.Header.Get("Content-Encoding"); got != tt.wantEncoding {
 				t.Errorf("Content-Encoding = %q, want %q", got, tt.wantEncoding)
@@ -150,6 +159,11 @@ func TestRewriteResponse(t *testing.T) {
 
 			if got := decodedBody(t, resp); got != tt.wantBody {
 				t.Errorf("body = %q, want %q", got, tt.wantBody)
+			}
+
+			resp.Body.Close()
+			if used, wholeUsed := budget.used.Load(), whole.used.Load(); used != 0 || wholeUsed != 0 {
+				t.Errorf("budgets hold %d and %d bytes once the body is closed, want 0", used, wholeUsed)
 			}
 
 			var runs []int

@@ -6,7 +6,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
-	"github.com/technoamaniac/silencio/internal/limiter"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -25,6 +25,7 @@ import (
 	"github.com/technoamaniac/silencio/internal/domains"
 	"github.com/technoamaniac/silencio/internal/engine"
 	"github.com/technoamaniac/silencio/internal/iprange"
+	"github.com/technoamaniac/silencio/internal/limiter"
 	"github.com/technoamaniac/silencio/internal/rule"
 )
 
@@ -172,6 +173,23 @@ func (s *testSetup) client(roots *x509.CertPool, http2 bool) *http.Client {
 	}
 
 	return &http.Client{Transport: transport}
+}
+
+// proxiedClient is an HTTP/1.1 client whose connections start with a PROXY header naming from as the client, as a trusted proxy's do.
+func (s *testSetup) proxiedClient(from string) *http.Client {
+	client := s.client(s.roots, false)
+	client.Transport.(*http.Transport).DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		conn, err := (&net.Dialer{}).DialContext(ctx, network, s.proxyAddr)
+		if err != nil {
+			return nil, err
+		}
+
+		_, err = fmt.Fprintf(conn, "PROXY TCP4 %s 192.0.2.10 5555 443\r\n", from)
+
+		return conn, err
+	}
+
+	return client
 }
 
 func get(t *testing.T, client *http.Client, url string, header http.Header) (*http.Response, string, error) {
@@ -412,19 +430,7 @@ func TestTrustedProxiesNameTheClient(t *testing.T) {
 		cfg.Proxies = iprange.Set{netip.MustParsePrefix("127.0.0.0/8")}
 		cfg.AllowedClients = iprange.Set{netip.MustParsePrefix("10.0.0.0/8")}
 	})
-	client := s.client(s.roots, false)
-	client.Transport.(*http.Transport).DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
-		conn, err := (&net.Dialer{}).DialContext(ctx, network, s.proxyAddr)
-		if err != nil {
-			return nil, err
-		}
-
-		_, err = conn.Write([]byte("PROXY TCP4 10.1.2.3 192.0.2.10 5555 443\r\n"))
-
-		return conn, err
-	}
-
-	if resp, body, err := get(t, client, "https://api.example.com/hello", nil); err != nil || body != "hello" {
+	if resp, body, err := get(t, s.proxiedClient("10.1.2.3"), "https://api.example.com/hello", nil); err != nil || body != "hello" {
 		t.Fatalf("GET through a trusted proxy = (%v, %q, %v), want 200 hello", resp, body, err)
 	}
 
@@ -559,5 +565,81 @@ func TestClientsOverTheirLimitAreHungUpOn(t *testing.T) {
 
 	if _, _, err := get(t, client, "https://api.example.com/hello", nil); err == nil {
 		t.Error("third connection within a moment succeeded, want it closed")
+	}
+}
+
+func TestConnectionsPastTheMostHeldAreClosed(t *testing.T) {
+	tests := []struct {
+		name      string
+		configure func(*Config)
+		from      string // Who connects while 10.0.0.1 holds a connection.
+		wantOK    bool
+	}{
+		{name: "past the proxy's most", configure: func(cfg *Config) { cfg.maxConns = 1 }, from: "10.0.0.2"},
+		{name: "past a client's most", configure: func(cfg *Config) { cfg.maxClientConns = 1 }, from: "10.0.0.1"},
+		{name: "another client within its most", configure: func(cfg *Config) { cfg.maxClientConns = 1 }, from: "10.0.0.2", wantOK: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := startProxyWith(t, func(cfg *Config) {
+				cfg.Proxies = iprange.Set{netip.MustParsePrefix("127.0.0.0/8")}
+				tt.configure(cfg)
+			})
+			holder := s.proxiedClient("10.0.0.1")
+			if _, body, err := get(t, holder, "https://api.example.com/hello", nil); err != nil || body != "hello" {
+				t.Fatalf("GET from 10.0.0.1 = (%q, %v), want hello", body, err)
+			}
+
+			other := s.proxiedClient(tt.from)
+			_, body, err := get(t, other, "https://api.example.com/hello", nil)
+			if got := err == nil && body == "hello"; got != tt.wantOK {
+				t.Fatalf("GET from %s while 10.0.0.1 holds a connection = (%q, %v), want it through %v", tt.from, body, err, tt.wantOK)
+			}
+
+			// The proxy closes a connection a client hung up on only after a grace period, so its place is freed a little later.
+			holder.CloseIdleConnections()
+			for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+				if _, body, err := get(t, other, "https://api.example.com/hello", nil); err == nil && body == "hello" {
+					break
+				}
+
+				if time.Now().After(deadline) {
+					t.Fatalf("GET from %s after 10.0.0.1 hung up kept failing, want its place freed", tt.from)
+				}
+			}
+		})
+	}
+}
+
+func TestRewritesPastTheBudgetPassUntouched(t *testing.T) {
+	budgets := map[string]func(*Config){
+		"the proxy's": func(cfg *Config) { cfg.rewriteBuffers = 5 },
+		"a client's":  func(cfg *Config) { cfg.clientRewriteBuffers = 5 },
+	}
+	for name, configure := range budgets {
+		t.Run(name, func(t *testing.T) {
+			s := startProxyWith(t, configure) // Room for one hello, not the longer gzip of it.
+			client := s.client(s.roots, false)
+			requests := []struct {
+				acceptEncoding string
+				wantBody       string
+				wantEncoding   string
+			}{
+				{acceptEncoding: "br", wantBody: "HELLO"},
+				{acceptEncoding: "br", wantBody: "HELLO"}, // The first gave its room back once sent.
+				{acceptEncoding: "gzip", wantEncoding: "gzip"},
+				{acceptEncoding: "br", wantBody: "HELLO"},
+			}
+			for i, r := range requests {
+				resp, body, err := get(t, client, "https://api.example.com/rewrite", http.Header{"Accept-Encoding": {r.acceptEncoding}})
+				if err != nil {
+					t.Fatalf("GET %d accepting %s: %v", i+1, r.acceptEncoding, err)
+				}
+
+				if got := resp.Header.Get("Content-Encoding"); got != r.wantEncoding || (r.wantBody != "" && body != r.wantBody) {
+					t.Errorf("GET %d accepting %s = (%q, encoding %q), want (%q, encoding %q)", i+1, r.acceptEncoding, body, got, r.wantBody, r.wantEncoding)
+				}
+			}
+		})
 	}
 }

@@ -2,6 +2,7 @@
 package proxy
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -13,11 +14,13 @@ import (
 	"net/netip"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/technoamaniac/silencio/internal/activity"
 	"github.com/technoamaniac/silencio/internal/engine"
 	"github.com/technoamaniac/silencio/internal/iprange"
+	"github.com/technoamaniac/silencio/internal/limits"
 	"github.com/technoamaniac/silencio/internal/rule"
 )
 
@@ -92,6 +95,11 @@ type Config struct {
 	Proxies        iprange.Set // Proxies whose connections must start with a PROXY protocol header naming the real client.
 	Bypasser       Bypasser    // When set, the connections of a client bypassing silencio are passed through, and requests on those already decrypted go out untouched.
 	Log            *slog.Logger
+
+	maxConns             int64 // Tests lower these from the limits of the same names.
+	maxClientConns       int
+	rewriteBuffers       int64
+	clientRewriteBuffers int64
 }
 
 // Proxy accepts TLS connections meant for real servers and either intercepts or splices them.
@@ -99,6 +107,9 @@ type Proxy struct {
 	cfg       *Config
 	tlsConfig *tls.Config
 	upstream  *httputil.ReverseProxy
+	maxConns  int64
+	open      atomic.Int64 // Connections accepted and not yet closed.
+	shares    *shares
 }
 
 // New returns a Proxy for cfg, which it fills in and keeps, so the caller must not change it afterwards.
@@ -141,7 +152,7 @@ func New(cfg *Config) *Proxy {
 
 			result := replyTo(resp.Request)
 			result.status, result.contentType, result.headersAt = resp.StatusCode, resp.Header.Get("Content-Type"), time.Now()
-			result.rewrite = result.decision.RewriteResponse(resp.Request.Context(), resp.Request, resp)
+			result.rewrite = result.decision.RewriteResponse(resp.Request.Context(), resp.Request, resp, result.budget)
 
 			return nil
 		},
@@ -165,6 +176,12 @@ func New(cfg *Config) *Proxy {
 			MinVersion:     tls.VersionTLS12,
 		},
 		upstream: upstream,
+		maxConns: cmp.Or(cfg.maxConns, limits.ProxyConnections),
+		shares: newShares(
+			cmp.Or(cfg.maxClientConns, limits.ProxyConnectionsPerClient),
+			cmp.Or(cfg.clientRewriteBuffers, limits.RewriteBuffersPerClient),
+			engine.NewBudget(cmp.Or(cfg.rewriteBuffers, limits.RewriteBuffers), nil),
+		),
 	}
 }
 
@@ -205,7 +222,17 @@ func (p *Proxy) Serve(ctx context.Context, ln net.Listener) error {
 			return err
 		}
 
-		wg.Go(func() { p.handleConn(ctx, conn, intercepted) })
+		// Past the most connections held at once, a new one is closed before anything is read, which clients take for the network failing.
+		if p.open.Add(1) > p.maxConns {
+			p.open.Add(-1)
+			p.cfg.Log.DebugContext(ctx, "closing connection over the most held at once", "client", conn.RemoteAddr())
+			conn.Close()
+
+			continue
+		}
+
+		counted := &countedConn{Conn: conn, release: func() { p.open.Add(-1) }}
+		wg.Go(func() { p.handleConn(ctx, counted, intercepted) })
 	}
 }
 
@@ -238,6 +265,16 @@ func (p *Proxy) handleConn(ctx context.Context, conn net.Conn, intercepted *conn
 
 		return
 	}
+
+	addr := client.Addr()
+	if !p.shares.acquire(addr) {
+		p.cfg.Log.DebugContext(ctx, "closing connection over the most one client holds at once", "client", addr)
+		conn.Close()
+
+		return
+	}
+
+	conn = &countedConn{Conn: conn, release: func() { p.shares.release(addr) }}
 
 	serverName, replay, err := readServerName(conn)
 	if err != nil || serverName == "" {
@@ -364,6 +401,9 @@ func (p *Proxy) serveHTTP(w http.ResponseWriter, req *http.Request) {
 	}
 
 	answer := &reply{decision: decision}
+	if decision.IsRewritable() {
+		answer.budget = p.shares.budgetOf(event.Client.IP)
+	}
 	p.upstream.ServeHTTP(w, req.WithContext(context.WithValue(req.Context(), resultKey{}, answer)))
 
 	event.Action = activity.HTTPAllowed
@@ -391,6 +431,7 @@ type resultKey struct{}
 // reply is what was decided for a request, what the upstream answered and what rewriting it did.
 type reply struct {
 	decision    engine.Decision
+	budget      *engine.Budget // The client's share of the memory for rewriting, if the decision rewrites.
 	status      int
 	contentType string
 	headersAt   time.Time
