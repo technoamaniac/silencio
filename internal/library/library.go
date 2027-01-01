@@ -2,10 +2,15 @@
 package library
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
+	"os"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -31,6 +36,16 @@ type Library struct {
 	now     func() time.Time
 
 	current atomic.Pointer[snapshot]
+	status  atomic.Pointer[Status]
+
+	reloading sync.Mutex // Held for a whole reload, so two never build on the same state.
+	tried     []byte     // The fingerprint of the files the last reload read; reloading guards it.
+}
+
+// Status is how the last reload went.
+type Status struct {
+	LoadedAt time.Time // When the rulesets in use were loaded.
+	Err      error     // Why the last reload failed, so the rulesets in use are older than the files; nil if it succeeded.
 }
 
 // snapshot is one loaded state, never modified after it is built.
@@ -59,53 +74,28 @@ func New(loader *ruleset.Loader, namer engine.Namer, log *slog.Logger, sources .
 
 // Reload loads the rulesets again and swaps them in; if any is invalid, the current ones stay.
 func (l *Library) Reload() error {
-	var rulesets []*ruleset.Ruleset
-	var rules []rule.Rule
-	var hosts []string
-	for _, source := range l.sources {
-		loaded, err := source.Load(l.loader)
-		if err != nil {
-			return fmt.Errorf("loading %s rulesets: %w", source.Name(), err)
-		}
+	l.reloading.Lock()
+	defer l.reloading.Unlock()
 
-		for _, rs := range loaded {
-			for _, skipped := range rs.Skipped {
-				l.log.Warn("skipped unsupported ruleset line", "ruleset", rs.Name, "line", skipped.Line, "reason", skipped.Reason)
-			}
+	return l.reload(l.fingerprint())
+}
 
-			rulesets = append(rulesets, rs)
-			rules = append(rules, rs.Rules...)
-			hosts = append(hosts, rs.Domains.List()...)
-		}
+// ReloadIfChanged reloads the rulesets if their files changed since the last reload, as CoreDNS's reload plugin compares a hash of its Corefile, and reports whether it tried.
+func (l *Library) ReloadIfChanged() (bool, error) {
+	l.reloading.Lock()
+	defer l.reloading.Unlock()
+
+	stamp := l.fingerprint()
+	if bytes.Equal(stamp, l.tried) {
+		return false, nil
 	}
 
-	next := &snapshot{rulesets: rulesets, engine: engine.New(rules, l.namer, l.log), hosts: domains.NewSet(hosts)}
-	if previous := l.current.Load(); previous != nil {
-		now := l.now()
-		for _, r := range previous.retired {
-			if now.Before(r.until) {
-				next.retired = append(next.retired, r)
-			}
-		}
+	return true, l.reload(stamp)
+}
 
-		next.retired = append(next.retired, retired{hosts: previous.hosts, until: now.Add(retiredFor)})
-
-		// A changed ruleset can make silencio decrypt a new site, so every new host is logged where the admin can see it.
-		var added []string
-		for _, host := range next.hosts.List() {
-			if !previous.hosts.IsIntercepted(host) {
-				added = append(added, host)
-			}
-		}
-
-		if len(added) > 0 {
-			l.log.Warn("now intercepting new hosts", "count", len(added), "hosts", added[:min(len(added), maxLoggedHosts)])
-		}
-	}
-
-	l.current.Store(next)
-
-	return nil
+// Status returns how the last reload went.
+func (l *Library) Status() Status {
+	return *l.status.Load()
 }
 
 // Rulesets returns the loaded rulesets; callers must not modify them.
@@ -166,4 +156,113 @@ func (l *Library) BlocksHost(host string) (rule.Rule, bool) {
 // Decide returns what to do with req and its response, by the rules loaded now; see engine.Engine.
 func (l *Library) Decide(ctx context.Context, req *http.Request) engine.Decision {
 	return l.current.Load().engine.Decide(ctx, req)
+}
+
+// reload loads the rulesets, whose files had fingerprint stamp, and records how it went; the caller holds reloading.
+func (l *Library) reload(stamp []byte) error {
+	l.tried = stamp
+	if err := l.load(); err != nil {
+		failed := &Status{Err: err}
+		if previous := l.status.Load(); previous != nil {
+			failed.LoadedAt = previous.LoadedAt
+		}
+
+		l.status.Store(failed)
+
+		return err
+	}
+
+	l.status.Store(&Status{LoadedAt: l.now()})
+
+	return nil
+}
+
+// load loads the rulesets and swaps them in; if any is invalid, the current ones stay.
+func (l *Library) load() error {
+	var rulesets []*ruleset.Ruleset
+	var rules []rule.Rule
+	var hosts []string
+	for _, source := range l.sources {
+		loaded, err := source.Load(l.loader)
+		if err != nil {
+			return fmt.Errorf("loading %s rulesets: %w", source.Name(), err)
+		}
+
+		for _, rs := range loaded {
+			for _, skipped := range rs.Skipped {
+				l.log.Warn("skipped unsupported ruleset line", "ruleset", rs.Name, "line", skipped.Line, "reason", skipped.Reason)
+			}
+
+			rulesets = append(rulesets, rs)
+			rules = append(rules, rs.Rules...)
+			hosts = append(hosts, rs.Domains.List()...)
+		}
+	}
+
+	next := &snapshot{rulesets: rulesets, engine: engine.New(rules, l.namer, l.log), hosts: domains.NewSet(hosts)}
+	if previous := l.current.Load(); previous != nil {
+		now := l.now()
+		for _, r := range previous.retired {
+			if now.Before(r.until) {
+				next.retired = append(next.retired, r)
+			}
+		}
+
+		next.retired = append(next.retired, retired{hosts: previous.hosts, until: now.Add(retiredFor)})
+
+		// A changed ruleset can make silencio decrypt a new site, so every new host is logged where the admin can see it.
+		var added []string
+		for _, host := range next.hosts.List() {
+			if !previous.hosts.IsIntercepted(host) {
+				added = append(added, host)
+			}
+		}
+
+		if len(added) > 0 {
+			l.log.Warn("now intercepting new hosts", "count", len(added), "hosts", added[:min(len(added), maxLoggedHosts)])
+		}
+	}
+
+	l.current.Store(next)
+
+	return nil
+}
+
+// fingerprint hashes the name and contents of every file the sources would read.
+func (l *Library) fingerprint() []byte {
+	hash := sha256.New()
+	for _, source := range l.sources {
+		files, err := source.Files()
+		for _, file := range files {
+			if err = hashFile(hash, file); err != nil {
+				break
+			}
+		}
+
+		// A file that can't be read is hashed as its error, so the load that fails on it is tried, and logged, once.
+		if err != nil {
+			fmt.Fprintf(hash, "%v\x00", err)
+		}
+	}
+
+	return hash.Sum(nil)
+}
+
+// hashFile writes file's name, size and contents to w.
+func hashFile(w io.Writer, file string) error {
+	f, err := os.Open(file)
+	if err != nil {
+		return err
+	}
+
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+
+	fmt.Fprintf(w, "%s\x00%d\x00", file, info.Size())
+	_, err = io.Copy(w, f)
+
+	return err
 }

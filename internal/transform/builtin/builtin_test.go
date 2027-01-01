@@ -1,4 +1,4 @@
-package apiserver
+package builtin
 
 import (
 	"path/filepath"
@@ -7,13 +7,13 @@ import (
 	"github.com/technoamaniac/silencio/internal/ruleset"
 )
 
-func TestExampleRulesetsLoadWithBuiltinTransforms(t *testing.T) {
-	files, err := filepath.Glob("../../examples/rulesets/*.txt")
+func TestRegistryLoadsEveryExampleRuleset(t *testing.T) {
+	files, err := filepath.Glob("../../../examples/rulesets/*.txt")
 	if err != nil || len(files) == 0 {
 		t.Fatalf("no example rulesets found: %v", err)
 	}
 
-	loader := ruleset.NewLoader(builtinTransforms())
+	loader := ruleset.NewLoader(Registry())
 	for _, f := range files {
 		rs, err := loader.LoadFile(f)
 		if err != nil {

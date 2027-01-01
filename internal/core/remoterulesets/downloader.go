@@ -36,10 +36,8 @@ type Config struct {
 	URLs        []string
 	TrustedURLs []string        // Downloaded like URLs, and the only remote rulesets whose rules may edit response bodies.
 	Dir         string          // Where the downloaded files are kept as <name>-<hash>.txt.
-	Interval    time.Duration   // How often every URL is checked.
 	Loader      *ruleset.Loader // Rejects a download that isn't a valid ruleset, so it never replaces a working copy.
 	DB          *db.Client
-	OnChange    func() // Called after a pass that changed any file.
 	Client      *http.Client
 	Log         *slog.Logger
 }
@@ -105,23 +103,7 @@ func (d *Downloader) IsTrusted(key string) bool {
 	return d.trusted[key]
 }
 
-// Run updates every URL now and then every Interval, until ctx is cancelled.
-func (d *Downloader) Run(ctx context.Context) {
-	ticker := time.NewTicker(d.cfg.Interval)
-	defer ticker.Stop()
-
-	for {
-		d.Refresh(ctx)
-
-		select {
-		case <-ticker.C:
-		case <-ctx.Done():
-			return
-		}
-	}
-}
-
-// Refresh downloads every URL once and calls OnChange if any file changed; a URL that fails keeps its previous copy.
+// Refresh downloads every URL once; a URL that fails keeps its previous copy.
 // It returns false, downloading nothing, while another Refresh is still running.
 func (d *Downloader) Refresh(ctx context.Context) bool {
 	if !d.updating.CompareAndSwap(false, true) {
@@ -137,9 +119,8 @@ func (d *Downloader) Refresh(ctx context.Context) bool {
 		return true
 	}
 
-	changed := false
 	for _, remote := range stored {
-		updated, err := d.fetch(ctx, remote)
+		err := d.fetch(ctx, remote)
 		// A pass cut short by shutdown or a closed request says nothing about the URL, so it isn't recorded.
 		if ctx.Err() != nil {
 			break
@@ -155,12 +136,6 @@ func (d *Downloader) Refresh(ctx context.Context) bool {
 		if _, err := d.cfg.DB.RemoteRulesets.Update(ctx, []*models.RemoteRuleset{remote}); err != nil {
 			d.cfg.Log.Warn("could not save how a remote ruleset was checked", "key", remote.Key, "err", err)
 		}
-
-		changed = changed || updated
-	}
-
-	if changed && d.cfg.OnChange != nil {
-		d.cfg.OnChange()
 	}
 
 	return true
@@ -235,13 +210,13 @@ func (d *Downloader) sync(ctx context.Context) error {
 }
 
 // fetch downloads remote's URL if it changed and saves it, updating remote and reporting whether the saved file changed.
-func (d *Downloader) fetch(ctx context.Context, remote *models.RemoteRuleset) (bool, error) {
+func (d *Downloader) fetch(ctx context.Context, remote *models.RemoteRuleset) error {
 	file := d.file(remote.Key)
 	existing, readErr := os.ReadFile(file)
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, remote.URL, nil)
 	if err != nil {
-		return false, err
+		return err
 	}
 
 	// Without the saved copy, ask for the whole file again.
@@ -257,30 +232,30 @@ func (d *Downloader) fetch(ctx context.Context, remote *models.RemoteRuleset) (b
 
 	resp, err := d.cfg.Client.Do(req)
 	if urlErr := (*url.Error)(nil); errors.As(err, &urlErr) {
-		return false, fmt.Errorf("%s: %w", urlErr.Op, urlErr.Err) // Without the URL, which may hold an access token and ends up in logs.
+		return fmt.Errorf("%s: %w", urlErr.Op, urlErr.Err) // Without the URL, which may hold an access token and ends up in logs.
 	}
 
 	if err != nil {
-		return false, err
+		return err
 	}
 
 	defer resp.Body.Close()
 
 	if resp.StatusCode == http.StatusNotModified {
-		return false, nil
+		return nil
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return false, fmt.Errorf("server answered %s", resp.Status)
+		return fmt.Errorf("server answered %s", resp.Status)
 	}
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
 	if err != nil {
-		return false, err
+		return err
 	}
 
 	if len(body) > maxBytes {
-		return false, fmt.Errorf("larger than %d MiB", maxBytes>>20)
+		return fmt.Errorf("larger than %d MiB", maxBytes>>20)
 	}
 
 	loader := d.cfg.Loader
@@ -289,23 +264,23 @@ func (d *Downloader) fetch(ctx context.Context, remote *models.RemoteRuleset) (b
 	}
 
 	if _, err := loader.Load("remote", bytes.NewReader(body)); err != nil {
-		return false, fmt.Errorf("not a valid ruleset, keeping the previous copy: %w", err)
+		return fmt.Errorf("not a valid ruleset, keeping the previous copy: %w", err)
 	}
 
 	remote.ETag, remote.LastModified = resp.Header.Get("ETag"), resp.Header.Get("Last-Modified")
 	if readErr == nil && bytes.Equal(existing, body) {
-		return false, nil
+		return nil
 	}
 
 	if err := atomicfile.Write(file, body, 0o644); err != nil {
-		return false, err
+		return err
 	}
 
 	changed := d.now()
 	remote.LastChanged, remote.Bytes = &changed, int64(len(body))
 	d.cfg.Log.Info("refreshed remote ruleset", "key", remote.Key, "bytes", len(body))
 
-	return true, nil
+	return nil
 }
 
 // file returns the path of the saved ruleset with key.

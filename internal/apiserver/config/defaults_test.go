@@ -1,4 +1,4 @@
-package apiserver
+package config
 
 import (
 	"net/netip"
@@ -6,8 +6,6 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
-
-	"github.com/technoamaniac/silencio/internal/apiserver/config"
 )
 
 // writeFile writes content to a file in a temporary directory and returns its path.
@@ -22,20 +20,20 @@ func writeFile(t *testing.T, content string) string {
 	return path
 }
 
-func TestWithDefaults(t *testing.T) {
+func TestFillHostDefaults(t *testing.T) {
 	resolvConf := writeFile(t, "# generated\nsearch example.com\nnameserver 192.0.2.53\nnameserver 192.0.2.54\n")
 	tests := []struct {
 		name       string
-		cfg        config.Config
+		cfg        Config
 		resolvConf string
 		wantErr    bool
-		check      func(t *testing.T, cfg *config.Config)
+		check      func(t *testing.T, cfg *Config)
 	}{
 		{
 			name:       "upstream from resolv.conf and local clients by default",
-			cfg:        config.Config{IPv4: netip.MustParseAddr("10.0.0.5"), IPv6: netip.MustParseAddr("2001:db8:1:2::5")},
+			cfg:        Config{IPv4: netip.MustParseAddr("10.0.0.5"), IPv6: netip.MustParseAddr("2001:db8:1:2::5")},
 			resolvConf: resolvConf,
-			check: func(t *testing.T, cfg *config.Config) {
+			check: func(t *testing.T, cfg *Config) {
 				if want := []netip.AddrPort{netip.MustParseAddrPort("192.0.2.53:53"), netip.MustParseAddrPort("192.0.2.54:53")}; !slices.Equal(cfg.UpstreamDNS, want) {
 					t.Errorf("UpstreamDNS = %v, want %v", cfg.UpstreamDNS, want)
 				}
@@ -53,9 +51,9 @@ func TestWithDefaults(t *testing.T) {
 		},
 		{
 			name:       "what is set is kept",
-			cfg:        config.Config{IPv4: netip.MustParseAddr("10.0.0.5"), CAName: "blackhole", UpstreamDNS: []netip.AddrPort{netip.MustParseAddrPort("10.0.0.1:53")}},
+			cfg:        Config{IPv4: netip.MustParseAddr("10.0.0.5"), CAName: "blackhole", UpstreamDNS: []netip.AddrPort{netip.MustParseAddrPort("10.0.0.1:53")}},
 			resolvConf: "/nonexistent/resolv.conf",
-			check: func(t *testing.T, cfg *config.Config) {
+			check: func(t *testing.T, cfg *Config) {
 				if cfg.CAName != "blackhole" {
 					t.Errorf("CAName = %q, want the one set", cfg.CAName)
 				}
@@ -65,16 +63,16 @@ func TestWithDefaults(t *testing.T) {
 				}
 			},
 		},
-		{name: "missing resolv.conf", cfg: config.Config{IPv4: netip.MustParseAddr("10.0.0.5")}, resolvConf: "/nonexistent/resolv.conf", wantErr: true},
-		{name: "resolv.conf without servers", cfg: config.Config{IPv4: netip.MustParseAddr("10.0.0.5")}, resolvConf: writeFile(t, "search example.com\n"), wantErr: true},
-		{name: "upstream is silencio", cfg: config.Config{IPv4: netip.MustParseAddr("10.0.0.5"), UpstreamDNS: []netip.AddrPort{netip.MustParseAddrPort("10.0.0.5:53")}}, resolvConf: resolvConf, wantErr: true},
+		{name: "missing resolv.conf", cfg: Config{IPv4: netip.MustParseAddr("10.0.0.5")}, resolvConf: "/nonexistent/resolv.conf", wantErr: true},
+		{name: "resolv.conf without servers", cfg: Config{IPv4: netip.MustParseAddr("10.0.0.5")}, resolvConf: writeFile(t, "search example.com\n"), wantErr: true},
+		{name: "upstream is silencio", cfg: Config{IPv4: netip.MustParseAddr("10.0.0.5"), UpstreamDNS: []netip.AddrPort{netip.MustParseAddrPort("10.0.0.5:53")}}, resolvConf: resolvConf, wantErr: true},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := withDefaults(&tt.cfg, tt.resolvConf)
+			err := tt.cfg.FillHostDefaults(tt.resolvConf)
 			if (err != nil) != tt.wantErr {
-				t.Fatalf("withDefaults() = %v, want an error = %v", err, tt.wantErr)
+				t.Fatalf("FillHostDefaults() = %v, want an error = %v", err, tt.wantErr)
 			}
 
 			if tt.check != nil {

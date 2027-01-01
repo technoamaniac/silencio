@@ -1,4 +1,4 @@
-package apiserver
+package config
 
 import (
 	"fmt"
@@ -7,12 +7,11 @@ import (
 	"os"
 	"strings"
 
-	"github.com/technoamaniac/silencio/internal/apiserver/config"
 	"github.com/technoamaniac/silencio/internal/iprange"
 )
 
-// withDefaults fills in what cfg leaves empty from this host: its DNS servers (read from resolvConf), its IPv4 address, its name for the root certificate and the local client ranges; it rejects an upstream that is silencio itself.
-func withDefaults(cfg *config.Config, resolvConf string) error {
+// FillHostDefaults fills in what cfg leaves empty from this host: its DNS servers (read from resolvConf), its IPv4 address, its name for the root certificate and the local client ranges; it rejects an upstream that is silencio itself.
+func (cfg *Config) FillHostDefaults(resolvConf string) error {
 	if len(cfg.UpstreamDNS) == 0 {
 		servers, err := readNameservers(resolvConf)
 		if err != nil {
@@ -23,7 +22,7 @@ func withDefaults(cfg *config.Config, resolvConf string) error {
 			return fmt.Errorf("no nameserver in %s, set SILENCIO_UPSTREAM_DNS", resolvConf)
 		}
 
-		if cfg.UpstreamDNS, err = config.ParseUpstreams(servers); err != nil {
+		if cfg.UpstreamDNS, err = parseUpstreams(servers); err != nil {
 			return err
 		}
 	}

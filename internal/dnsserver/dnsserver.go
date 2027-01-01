@@ -62,7 +62,8 @@ type Resolver interface {
 // Config holds the addresses silencio answers with, where IPv6 may be invalid to leave AAAA answers empty, and the servers other queries go to, where none means refusing them; Recorder may be nil.
 type Config struct {
 	Domains        Domains
-	Rules          Rules // When set, an intercepted host one of its rules blocks outright is answered with 0.0.0.0 and ::, as AdGuard Home does, so devices never connect.
+	CheckHost      string // A name answered like an intercepted host though no ruleset names it, so the setup page can tell whether a device uses silencio.
+	Rules          Rules  // When set, an intercepted host one of its rules blocks outright is answered with 0.0.0.0 and ::, as AdGuard Home does, so devices never connect.
 	IPv4           netip.Addr
 	IPv6           netip.Addr
 	Upstream       []netip.AddrPort
@@ -172,7 +173,7 @@ func (s *Server) answer(ctx context.Context, w dns.ResponseWriter, query *dns.Ms
 	var wire []byte
 	var denying *rule.Rule
 	switch {
-	case question.Qclass == dns.ClassINET && s.cfg.Domains.IsIntercepted(name):
+	case question.Qclass == dns.ClassINET && s.isIntercepted(name):
 		action, wire, denying = s.answerIntercepted(ctx, query, name)
 
 	case len(s.cfg.Upstream) == 0:
@@ -214,6 +215,11 @@ func (s *Server) answer(ctx context.Context, w dns.ResponseWriter, query *dns.Ms
 	}
 
 	s.cfg.Recorder.Record(event)
+}
+
+// isIntercepted reports whether silencio answers for name with its own address.
+func (s *Server) isIntercepted(name string) bool {
+	return (s.cfg.CheckHost != "" && name == s.cfg.CheckHost) || s.cfg.Domains.IsIntercepted(name)
 }
 
 // answerIntercepted answers a lookup of name, an intercepted host, and says what it did and which rule denied it, if one did.

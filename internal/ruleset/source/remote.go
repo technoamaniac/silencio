@@ -28,3 +28,6 @@ func (r RemoteRuleset) Load(loader *ruleset.Loader) ([]*ruleset.Ruleset, error) 
 		return untrusted
 	})
 }
+
+// Files returns the downloaded rulesets' files.
+func (r RemoteRuleset) Files() ([]string, error) { return rulesetFiles(r.Path) }

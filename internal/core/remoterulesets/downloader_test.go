@@ -57,7 +57,7 @@ func newDB(t *testing.T) *db.Client {
 func newDownloader(t *testing.T, database *db.Client, dir string, server *httptest.Server, urls ...string) *Downloader {
 	t.Helper()
 
-	d, err := New(t.Context(), &Config{URLs: urls, Dir: dir, Interval: time.Hour, Loader: testLoader(), DB: database, Client: server.Client()})
+	d, err := New(t.Context(), &Config{URLs: urls, Dir: dir, Loader: testLoader(), DB: database, Client: server.Client()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +120,7 @@ func TestIsTrusted(t *testing.T) {
 	}
 }
 
-func TestRefreshDownloadsValidatesAndReportsChanges(t *testing.T) {
+func TestRefreshDownloadsAndValidates(t *testing.T) {
 	body, etag := "||ads.example.com^\n", `"v1"`
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("If-None-Match") == etag {
@@ -134,19 +134,16 @@ func TestRefreshDownloadsValidatesAndReportsChanges(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 
-	dir, database, raw, changes := t.TempDir(), newDB(t), server.URL+"/lists/ads.txt", 0
-	d, err := New(t.Context(), &Config{
-		URLs: []string{raw}, Dir: dir, Interval: time.Hour, Loader: testLoader(), DB: database, Client: server.Client(),
-		OnChange: func() { changes++ },
-	})
+	dir, database, raw := t.TempDir(), newDB(t), server.URL+"/lists/ads.txt"
+	d, err := New(t.Context(), &Config{URLs: []string{raw}, Dir: dir, Loader: testLoader(), DB: database, Client: server.Client()})
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	d.Refresh(t.Context())
 	files, _ := filepath.Glob(filepath.Join(dir, "ads-*.txt"))
-	if len(files) != 1 || changes != 1 {
-		t.Fatalf("after the first Refresh: files = %v, changes = %d, want one file and one change", files, changes)
+	if len(files) != 1 {
+		t.Fatalf("after the first Refresh: files = %v, want one file", files)
 	}
 
 	if got := stored(t, database, raw); got.ETag != `"v1"` || got.Key+".txt" != filepath.Base(files[0]) {
@@ -154,20 +151,20 @@ func TestRefreshDownloadsValidatesAndReportsChanges(t *testing.T) {
 	}
 
 	d.Refresh(t.Context())
-	if changes != 1 {
-		t.Errorf("Refresh with an unchanged list reported %d changes, want still 1", changes)
+	if got, _ := os.ReadFile(files[0]); string(got) != body {
+		t.Errorf("after Refresh with an unchanged list: file = %q, want %q", got, body)
 	}
 
 	etag, body = `"v2"`, "||ads.example.com^\n||more.example.com^\n"
 	d.Refresh(t.Context())
-	if got, _ := os.ReadFile(files[0]); string(got) != body || changes != 2 {
-		t.Errorf("after the list changed: file = %q, changes = %d, want the new body and 2 changes", got, changes)
+	if got, _ := os.ReadFile(files[0]); string(got) != body {
+		t.Errorf("after the list changed: file = %q, want the new body", got)
 	}
 
 	etag, body = `"v3"`, "/ads$test-edit=x"
 	d.Refresh(t.Context())
-	if got, _ := os.ReadFile(files[0]); string(got) == "/ads$test-edit=x" || changes != 2 {
-		t.Errorf("an invalid list replaced the working copy: file = %q, changes = %d", got, changes)
+	if got, _ := os.ReadFile(files[0]); string(got) == "/ads$test-edit=x" {
+		t.Errorf("an invalid list replaced the working copy: file = %q", got)
 	}
 }
 

@@ -17,6 +17,7 @@ import (
 	"github.com/technoamaniac/silencio/internal/auth"
 	"github.com/technoamaniac/silencio/internal/certauthority"
 	"github.com/technoamaniac/silencio/internal/db"
+	"github.com/technoamaniac/silencio/internal/library"
 	"github.com/technoamaniac/silencio/internal/limiter"
 	"github.com/technoamaniac/silencio/internal/models"
 	"github.com/technoamaniac/silencio/internal/services"
@@ -68,6 +69,10 @@ func (fakeServices) GetStaleRules(ctx context.Context) ([]*rulesets.StaleRule, e
 	return nil, requireAdmin(ctx)
 }
 
+func (fakeServices) GetReloadStatus(ctx context.Context) (*library.Status, error) {
+	return &library.Status{}, requireAdmin(ctx)
+}
+
 func (fakeServices) CheckHost(ctx context.Context, host string) (*rulesets.Check, error) {
 	return &rulesets.Check{Host: host}, requireAdmin(ctx)
 }
@@ -76,7 +81,7 @@ func (fakeServices) GetRemoteRulesets(ctx context.Context) ([]*models.RemoteRule
 	return nil, requireAdmin(ctx)
 }
 
-func (fakeServices) RefreshRemoteRulesets(ctx context.Context) (bool, error) {
+func (fakeServices) RefreshRulesets(ctx context.Context) (bool, error) {
 	return true, requireAdmin(ctx)
 }
 
@@ -176,7 +181,7 @@ func TestAPIServicesRefuseVisitors(t *testing.T) {
 		stream       bool // Answered with a stream that lasts as long as the client stays.
 	}{
 		{"GET", "/api/metrics", false}, {"GET", "/api/rulesets", false}, {"GET", "/api/check?host=example.com", false}, {"GET", "/api/devices", false},
-		{"DELETE", "/api/devices/192.168.1.20", false}, {"GET", "/api/remote-rulesets", false}, {"POST", "/api/remote-rulesets/refresh", false}, {"GET", "/api/events", true},
+		{"DELETE", "/api/devices/192.168.1.20", false}, {"GET", "/api/remote-rulesets", false}, {"POST", "/api/rulesets/refresh", false}, {"GET", "/api/rulesets/status", false}, {"GET", "/api/events", true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.method+" "+tt.path, func(t *testing.T) {

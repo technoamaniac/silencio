@@ -10,10 +10,7 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
-	"os"
-	"os/signal"
 	"path/filepath"
-	"syscall"
 	"time"
 
 	"github.com/google/uuid"
@@ -25,6 +22,7 @@ import (
 	"github.com/technoamaniac/silencio/internal/capture"
 	"github.com/technoamaniac/silencio/internal/certauthority"
 	"github.com/technoamaniac/silencio/internal/core/recorder"
+	"github.com/technoamaniac/silencio/internal/core/reloader"
 	"github.com/technoamaniac/silencio/internal/core/remoterulesets"
 	"github.com/technoamaniac/silencio/internal/core/roster"
 	"github.com/technoamaniac/silencio/internal/db"
@@ -37,11 +35,15 @@ import (
 	"github.com/technoamaniac/silencio/internal/ruleset"
 	"github.com/technoamaniac/silencio/internal/ruleset/source"
 	"github.com/technoamaniac/silencio/internal/services"
+	"github.com/technoamaniac/silencio/internal/transform/builtin"
 	"github.com/technoamaniac/silencio/internal/webui"
 )
 
 // checkHost is a name under the private-use .internal domain that only silencio's DNS answers, so the setup page can test a device without touching any real or ad-like host.
 const checkHost = "check.silencio.internal"
+
+// rulesetCheckInterval is how often the ruleset files are checked for changes, as CoreDNS's reload plugin checks its Corefile every 30s.
+const rulesetCheckInterval = 30 * time.Second
 
 // Server is silencio built and ready to run; it holds only what Run needs, as every component is built once in New and handed to those that use it.
 type Server struct {
@@ -51,12 +53,12 @@ type Server struct {
 
 // New builds every component from cfg and opens the listening sockets; the caller must call Run, which closes the database when it returns.
 func New(ctx context.Context, cfg *config.Config, log *slog.Logger, version string) (_ *Server, err error) {
-	if err := withDefaults(cfg, "/etc/resolv.conf"); err != nil {
+	if err := cfg.FillHostDefaults("/etc/resolv.conf"); err != nil {
 		return nil, err
 	}
 
 	startedAt := time.Now()
-	loader := ruleset.NewLoader(builtinTransforms())
+	loader := ruleset.NewLoader(builtin.Registry())
 	remoteDir := filepath.Join(cfg.RulesetDir, "remote")
 
 	database, err := db.New(ctx, filepath.Join(cfg.DataDir, "silencio.db"))
@@ -72,17 +74,15 @@ func New(ctx context.Context, cfg *config.Config, log *slog.Logger, version stri
 
 	deviceRoster := roster.New(database, log)
 
-	var lib *library.Library // Set below, after the downloader, whose changes reload it.
 	// The downloader comes first: it removes copies of remote rulesets no longer configured, which the library would otherwise still load.
 	downloader, err := remoterulesets.New(ctx, &remoterulesets.Config{
-		URLs: cfg.RemoteRulesets, TrustedURLs: cfg.TrustedRemoteRulesets, Dir: remoteDir, Interval: cfg.RemoteRefreshInterval, Loader: loader, DB: database, Log: log,
-		OnChange: func() { reload(lib, log) },
+		URLs: cfg.RemoteRulesets, TrustedURLs: cfg.TrustedRemoteRulesets, Dir: remoteDir, Loader: loader, DB: database, Log: log,
 	})
 	if err != nil {
 		return nil, err
 	}
 
-	lib, err = library.New(loader, deviceRoster, log, source.LocalRuleset{Path: cfg.RulesetDir}, source.RemoteRuleset{Path: remoteDir, IsTrusted: downloader.IsTrusted})
+	lib, err := library.New(loader, deviceRoster, log, source.LocalRuleset{Path: cfg.RulesetDir}, source.RemoteRuleset{Path: remoteDir, IsTrusted: downloader.IsTrusted})
 	if err != nil {
 		return nil, err
 	}
@@ -98,9 +98,10 @@ func New(ctx context.Context, cfg *config.Config, log *slog.Logger, version stri
 		return nil, fmt.Errorf("loading root certificate: %w", err)
 	}
 
+	rulesetReloader := reloader.New(&reloader.Config{Library: lib, Downloader: downloader, Interval: rulesetCheckInterval, DownloadInterval: cfg.RemoteRefreshInterval, Log: log})
 	counts := recorder.New(database, log)
 	feed := activity.New(deviceRoster, deviceRoster, counts)
-	catalog := services.New(&services.Config{DB: database, Counts: counts, Library: lib, Remote: downloader, Activity: feed})
+	catalog := services.New(&services.Config{DB: database, Counts: counts, Library: lib, Refresher: rulesetReloader, Activity: feed})
 
 	if err = saveAdmin(ctx, database, cfg.AdminUsername, cfg.AdminPasswordHash); err != nil {
 		return nil, fmt.Errorf("SILENCIO_ADMIN_USERNAME or SILENCIO_ADMIN_PASSWORD_HASH: %w", err)
@@ -160,7 +161,7 @@ func New(ctx context.Context, cfg *config.Config, log *slog.Logger, version stri
 			Passwords:     passwords,
 			UserSessions:  userSessions,
 			Authenticator: authenticator,
-			Limiter:       perClient(cfg.APIRate),
+			Limiter:       limiter.PerSecond(cfg.APIRate),
 			Services:      catalog,
 			Log:           log,
 		}),
@@ -180,33 +181,19 @@ func New(ctx context.Context, cfg *config.Config, log *slog.Logger, version stri
 				Dialer:         dialer,
 				Resolver:       dialer,
 				AllowedClients: cfg.AllowedClients,
-				Limiter:        perClient(cfg.HTTPSRate),
+				Limiter:        limiter.PerSecond(cfg.HTTPSRate),
 				Proxies:        cfg.HTTPSProxies,
 				Log:            log,
 			}).Serve(ctx, sock.proxy)
 		},
 		func(ctx context.Context) error {
-			return dnsserver.New(&dnsserver.Config{Domains: withHost{lib, checkHost}, Rules: lib, IPv4: cfg.IPv4, IPv6: cfg.IPv6, Upstream: cfg.UpstreamDNS, Recorder: feed, Resolver: dialer, AllowedClients: cfg.AllowedClients, Limiter: perClient(cfg.DNSRate), Log: log}).Serve(ctx, sock.dnsUDP, sock.dnsTCP)
+			return dnsserver.New(&dnsserver.Config{Domains: lib, CheckHost: checkHost, Rules: lib, IPv4: cfg.IPv4, IPv6: cfg.IPv6, Upstream: cfg.UpstreamDNS, Recorder: feed, Resolver: dialer, AllowedClients: cfg.AllowedClients, Limiter: limiter.PerSecond(cfg.DNSRate), Log: log}).Serve(ctx, sock.dnsUDP, sock.dnsTCP)
 		},
 		func(ctx context.Context) error {
 			return web.Serve(ctx, sock.web)
 		},
 		func(ctx context.Context) error {
-			hangups := make(chan os.Signal, 1)
-			signal.Notify(hangups, syscall.SIGHUP)
-			defer signal.Stop(hangups)
-
-			for {
-				select {
-				case <-hangups:
-					reload(lib, log)
-				case <-ctx.Done():
-					return nil
-				}
-			}
-		},
-		func(ctx context.Context) error {
-			downloader.Run(ctx)
+			rulesetReloader.Run(ctx)
 
 			return nil
 		},
@@ -269,19 +256,15 @@ func listen(cfg *config.Config, webCert tls.Certificate) (s sockets, err error) 
 	}
 
 	opened = append(opened, s.proxy)
-	if s.dnsUDP, err = listenUDP(cfg.DNSAddr); err != nil {
-		return s, err
-	}
-
-	for _, conn := range s.dnsUDP {
-		opened = append(opened, conn)
-	}
-
-	if s.dnsTCP, err = net.Listen("tcp", cfg.DNSAddr); err != nil {
+	if s.dnsUDP, s.dnsTCP, err = dnsserver.Listen(cfg.DNSAddr); err != nil {
 		return s, err
 	}
 
 	opened = append(opened, s.dnsTCP)
+	for _, conn := range s.dnsUDP {
+		opened = append(opened, conn)
+	}
+
 	if s.web, err = net.Listen("tcp", cfg.WebAddr); err != nil {
 		return s, err
 	}
@@ -289,27 +272,6 @@ func listen(cfg *config.Config, webCert tls.Certificate) (s sockets, err error) 
 	s.web = tls.NewListener(s.web, &tls.Config{Certificates: []tls.Certificate{webCert}, MinVersion: tls.VersionTLS12})
 
 	return s, nil
-}
-
-// withHost is a set of intercepted hosts that also answers for one more name.
-type withHost struct {
-	hosts interface{ IsIntercepted(string) bool }
-	extra string
-}
-
-func (w withHost) IsIntercepted(host string) bool {
-	return host == w.extra || w.hosts.IsIntercepted(host)
-}
-
-// reload loads the rulesets again, keeping the current ones if the new ones are invalid.
-func reload(lib *library.Library, log *slog.Logger) {
-	if err := lib.Reload(); err != nil {
-		log.Error("could not reload rulesets, keeping the previous ones", "err", err)
-
-		return
-	}
-
-	log.Info("reloaded rulesets", "rulesets", len(lib.Rulesets()), "hosts", len(lib.Hosts()))
 }
 
 // saveAdmin makes the admin user, or gives the one saved the settings' name and password hash, so the settings always decide who the admin is; a new hash ends the admin's sessions.
@@ -343,9 +305,4 @@ func saveAdmin(ctx context.Context, database *db.Client, username, passwordHash 
 	}
 
 	return nil
-}
-
-// perClient returns a limiter of perSecond requests a second to each client, with bursts of twice that, which allows everything when it is 0.
-func perClient(perSecond int) *limiter.Limiter {
-	return limiter.New(&limiter.Config{Rate: float64(perSecond), Burst: 2 * perSecond})
 }

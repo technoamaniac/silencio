@@ -51,6 +51,7 @@ type Library interface {
 	Rulesets() []*ruleset.Ruleset
 	HostCount() int
 	Lookup(host string) []library.Match
+	Status() library.Status
 }
 
 // Flusher saves counts still in memory, so a read includes them.
@@ -58,9 +59,9 @@ type Flusher interface {
 	Flush(ctx context.Context) error
 }
 
-// Remote downloads the remote rulesets, which it does on a schedule too.
-type Remote interface {
-	Refresh(ctx context.Context) bool // False when a refresh was already running.
+// Refresher downloads the remote rulesets, which it does on a schedule too, then reloads every ruleset whose file changed, which it also does on its own.
+type Refresher interface {
+	Refresh(ctx context.Context) bool // False when a download was already running.
 }
 
 // Service is what the admin may do with rulesets.
@@ -71,27 +72,30 @@ type Service interface {
 	// GetStaleRules returns the loaded rewrite rules that ran often in the last week but removed nothing, in ruleset order.
 	GetStaleRules(ctx context.Context) ([]*StaleRule, error)
 
+	// GetReloadStatus returns when the rulesets in use were loaded, and why the files couldn't be loaded since, if they couldn't.
+	GetReloadStatus(ctx context.Context) (*library.Status, error)
+
 	// CheckHost says which rulesets intercept host, a domain or a pasted address that is reduced to its host name; it returns an invalid error if that is not a domain.
 	CheckHost(ctx context.Context, host string) (*Check, error)
 
 	// GetRemoteRulesets returns how each remote ruleset was last downloaded, by URL.
 	GetRemoteRulesets(ctx context.Context) ([]*models.RemoteRuleset, error)
 
-	// RefreshRemoteRulesets downloads every remote ruleset now and reports false if a refresh was already running.
-	RefreshRemoteRulesets(ctx context.Context) (bool, error)
+	// RefreshRulesets downloads every remote ruleset now, then loads every ruleset file that changed, and reports false if a download was already running.
+	RefreshRulesets(ctx context.Context) (bool, error)
 }
 
 type service struct {
-	dbClient *db.Client
-	lib      Library
-	remote   Remote
-	counts   Flusher
-	now      func() time.Time
+	dbClient  *db.Client
+	lib       Library
+	refresher Refresher
+	counts    Flusher
+	now       func() time.Time
 }
 
-// New returns the Service for the rulesets in lib and the remote ones downloaded by remote; dbClient holds their downloads' state and what each rule did, which counts saves before each read.
-func New(dbClient *db.Client, lib Library, remote Remote, counts Flusher) Service {
-	return &service{dbClient: dbClient, lib: lib, remote: remote, counts: counts, now: time.Now}
+// New returns the Service for the rulesets in lib, which refresher updates; dbClient holds the remote rulesets' downloads and what each rule did, which counts saves before each read.
+func New(dbClient *db.Client, lib Library, refresher Refresher, counts Flusher) Service {
+	return &service{dbClient: dbClient, lib: lib, refresher: refresher, counts: counts, now: time.Now}
 }
 
 func (s *service) GetLoaded(ctx context.Context) (*Loaded, error) {
@@ -145,6 +149,16 @@ func (s *service) GetStaleRules(ctx context.Context) ([]*StaleRule, error) {
 	return stale, nil
 }
 
+func (s *service) GetReloadStatus(ctx context.Context) (*library.Status, error) {
+	if err := auth.RequireAdmin(ctx); err != nil {
+		return nil, err
+	}
+
+	status := s.lib.Status()
+
+	return &status, nil
+}
+
 func (s *service) CheckHost(ctx context.Context, host string) (*Check, error) {
 	if err := auth.RequireAdmin(ctx); err != nil {
 		return nil, err
@@ -175,12 +189,12 @@ func (s *service) GetRemoteRulesets(ctx context.Context) ([]*models.RemoteRulese
 	return s.dbClient.RemoteRulesets.GetRemoteRulesets(ctx)
 }
 
-func (s *service) RefreshRemoteRulesets(ctx context.Context) (bool, error) {
+func (s *service) RefreshRulesets(ctx context.Context) (bool, error) {
 	if err := auth.RequireAdmin(ctx); err != nil {
 		return false, err
 	}
 
-	return s.remote.Refresh(ctx), nil
+	return s.refresher.Refresh(ctx), nil
 }
 
 // totals returns what the counts saved under name add up to for each key, over the hours from first to last.

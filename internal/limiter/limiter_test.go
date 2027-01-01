@@ -78,6 +78,29 @@ func TestNewWithoutARateAllowsEveryone(t *testing.T) {
 	}
 }
 
+func TestPerSecond(t *testing.T) {
+	for _, tt := range []struct {
+		perSecond, wantAllowed int
+	}{
+		{0, 100}, // No limit.
+		{1, 2},
+		{5, 10},
+	} {
+		l := PerSecond(tt.perSecond)
+		l.now = func() time.Time { return time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC) }
+		allowed := 0
+		for range 100 {
+			if l.Allow(netip.MustParseAddr("192.168.1.20")) {
+				allowed++
+			}
+		}
+
+		if allowed != tt.wantAllowed {
+			t.Errorf("PerSecond(%d) allowed %d requests at once, want %d", tt.perSecond, allowed, tt.wantAllowed)
+		}
+	}
+}
+
 func TestAllowForgetsIdleClientsWhenFull(t *testing.T) {
 	clock := time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)
 	l := New(&Config{Rate: 1, Burst: 2, Now: func() time.Time { return clock }})

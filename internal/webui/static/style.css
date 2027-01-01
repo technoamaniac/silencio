@@ -1828,41 +1828,45 @@ body [data-state="error"] > [data-when~="error"] {
 }
 
 .ruleset-list .url {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
   color: var(--muted);
   font-family: var(--mono);
-  font-size: 0.85rem;
-  overflow-wrap: anywhere;
-}
-
-.ruleset-list .freshness {
-  margin-top: 0.4rem;
-  color: var(--muted);
   font-size: 0.8rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.alerts {
-  display: flex;
-  flex-direction: column;
-  gap: 0.25rem;
-  margin: 0.4rem 0 0;
-  padding: 0;
-  list-style: none;
-  color: var(--warn);
-  font-size: 0.9rem;
-}
-
-.alerts li {
-  display: flex;
-  align-items: flex-start;
-  gap: 0.5rem;
-  padding: 0.55rem 0.75rem;
-  border-radius: 10px;
+.issue-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.05rem 0.5rem;
+  border: 0;
+  border-radius: 6px;
   background: var(--warn-soft);
+  color: var(--warn);
+  font: inherit;
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
 }
 
-.alerts .icon {
-  flex: none;
-  margin-top: 0.15rem;
+.issue-chip.quiet {
+  background: var(--sunk);
+  color: var(--muted);
+}
+
+.issue-chip .icon {
+  width: 0.9em;
+  height: 0.9em;
+}
+
+.issue {
+  margin-top: 0.6rem;
+  padding-left: 1.4rem;
+  font-size: 0.9rem;
 }
 
 .lookup .note > div {
@@ -2224,7 +2228,7 @@ body [data-state="error"] > [data-when~="error"] {
   list-style: none;
 }
 
-.alerts .skipped li {
+.issue .skipped li {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
@@ -2244,5 +2248,5 @@ body [data-state="error"] > [data-when~="error"] {
 }
 
 .skipped .reason {
-  color: var(--warn);
+  color: var(--muted);
 }

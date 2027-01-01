@@ -1,4 +1,4 @@
-// Rulesets (admin only): what is loaded, where remote rulesets come from and how their last download went, and a way to check whether a domain is intercepted, and by which list.
+// Rulesets (admin only): what is loaded, whether the latest changes loaded, where remote rulesets come from and how their last download went, and a way to check whether a domain is intercepted, and by which list.
 import { ago, boot, fetchAuthed, getJSON, h, icon, number } from "/shared.js";
 
 const { ok } = await boot("rulesets", { admin: true });
@@ -6,17 +6,42 @@ const list = document.getElementById("sets");
 const toolbar = document.getElementById("toolbar");
 const message = h("p", { class: "small muted", role: "status" });
 const label = h("span", {}, "Update rulesets");
-const checkNow = h("button", { class: "button plain", type: "button", hidden: true }, icon("reload"), label);
+const checkNow = h("button", { class: "button plain", type: "button" }, icon("reload"), label);
+const loadProblem = h("div", { role: "alert" });
 toolbar.append(checkNow);
-document.getElementById("main").querySelector("header").after(message);
+document.getElementById("main").querySelector("header").after(message, loadProblem);
 if (ok) checkForm();
 
-// load fetches the loaded and the remote rulesets; either is null when it couldn't be read.
+// load fetches the loaded and the remote rulesets, and whether the latest changes loaded; each is null when it couldn't be read.
 async function load() {
-  const [sets, subs] = await Promise.all([getJSON("/api/rulesets").catch(() => null), getJSON("/api/remote-rulesets").catch(() => null)]);
+  const [sets, subs, status] = await Promise.all([getJSON("/api/rulesets").catch(() => null), getJSON("/api/remote-rulesets").catch(() => null), getJSON("/api/rulesets/status").catch(() => null)]);
   show(sets, subs);
+  showStatus(status);
 
-  return subs;
+  return { subs, status };
+}
+
+// showStatus warns, in plain words, when the ruleset files changed but couldn't be loaded, folding the reason away.
+function showStatus(status) {
+  if (!status?.error) {
+    loadProblem.replaceChildren();
+
+    return;
+  }
+
+  loadProblem.replaceChildren(
+    h(
+      "div",
+      { class: "note warn" },
+      icon("warn"),
+      h(
+        "div",
+        {},
+        h("p", {}, h("strong", {}, "Your latest ruleset changes have a mistake."), " silencio keeps using the rules it had before. Fix the file and it loads within a minute."),
+        h("details", { class: "tech" }, h("summary", {}, "Technical details"), h("code", {}, status.error)),
+      ),
+    ),
+  );
 }
 
 // show draws one row per loaded ruleset, with its remote ruleset's details for the admin, and a row for each remote ruleset that has nothing loaded yet.
@@ -28,14 +53,13 @@ function show(sets, subs) {
   }
 
   document.getElementById("summary").textContent = `${sets.length} ${sets.length === 1 ? "ruleset" : "rulesets"}`;
-  checkNow.hidden = !subs?.length;
 
   const byKey = new Map((subs ?? []).map((sub) => [sub.key, sub]));
   const loaded = new Set(sets.map((set) => set.key));
   const rows = sets.map((set) =>
     row(
       h("strong", {}, set.name),
-      h("span", { class: "source-chip" }, set.source === "remote" ? "downloaded" : "your file"),
+      h("span", { class: "source-chip" }, set.source === "remote" ? "remote" : "local"),
       number(set.rules),
       number(set.hosts),
       set.skipped,
@@ -44,58 +68,64 @@ function show(sets, subs) {
     ),
   );
   for (const sub of subs ?? []) {
-    if (!loaded.has(sub.key)) rows.push(row(h("strong", {}, "Not loaded yet"), h("span", { class: "source-chip" }, "downloaded"), "0", "0", [], sub));
+    if (!loaded.has(sub.key)) rows.push(row(h("strong", {}, "Not loaded yet"), h("span", { class: "source-chip" }, "remote"), "0", "0", [], sub));
   }
 
   list.replaceChildren(...(rows.length ? rows : [h("p", { class: "muted" }, "No rulesets are loaded, so silencio isn't filtering any site.")]));
 }
 
-// row is one ruleset: its name and source, how many sites it covers and, for the admin, its remote ruleset; anything wrong is listed last.
-function row(name, chip, rules, hosts, skipped, sub, stale = []) {
-  const alerts = [];
-  if (sub?.error) alerts.push(`Update failed: ${sub.error}.${sub.lastChanged ? " silencio keeps using the copy it has." : ""}`);
+// row is one ruleset: its name and source, how many sites it covers and, for the admin, its remote ruleset; what needs a look is one line that opens to the details.
+function row(name, tag, rules, hosts, skipped, sub, stale = []) {
+  const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+  const issues = [];
+  if (sub?.error) issues.push({ summary: "Last update failed", chip: "Update failed", lines: [h("li", {}, h("span", { class: "reason" }, sub.error))] });
   if (stale.length) {
-    alerts.push(
-      h(
-        "div",
-        {},
-        `${stale.length === 1 ? "1 rule" : `${stale.length} rules`} may have stopped working: the app or site probably changed what it sends`,
-        h("ul", { class: "skipped" }, ...stale.map((rule) => h("li", {}, h("span", { class: "muted" }, `Line ${rule.line}`), h("code", {}, rule.text), h("span", { class: "reason" }, `checked ${number(rule.runs)} replies this week, cleaned nothing`)))),
-      ),
-    );
+    issues.push({
+      summary: `${plural(stale.length, "rule", "rules")} cleaned nothing this week`,
+      chip: `${plural(stale.length, "rule", "rules")} may be broken`,
+      lines: stale.map((rule) => h("li", {}, h("span", { class: "muted" }, `Line ${rule.line}`), h("code", {}, rule.text), h("span", { class: "reason" }, `in ${number(rule.runs)} replies`))),
+    });
   }
   if (skipped.length) {
     const shown = skipped.slice(0, 5);
-    alerts.push(
-      h(
-        "div",
-        {},
-        `${skipped.length} ${skipped.length === 1 ? "line" : "lines"} ignored: silencio can't use ${skipped.length === 1 ? "it" : "them"}`,
-        h(
-          "ul",
-          { class: "skipped" },
-          ...shown.map((line) => h("li", {}, h("span", { class: "muted" }, `Line ${line.line}`), h("code", {}, line.text), h("span", { class: "reason" }, line.reason))),
-          skipped.length > shown.length ? h("li", { class: "muted" }, `${skipped.length - shown.length} more…`) : null,
-        ),
-      ),
-    );
+    issues.push({
+      summary: `${plural(skipped.length, "line", "lines")} ignored`,
+      chip: `${plural(skipped.length, "line", "lines")} ignored`,
+      quiet: true,
+      lines: [
+        ...shown.map((line) => h("li", {}, h("span", { class: "muted" }, `Line ${line.line}`), h("code", {}, line.text), h("span", { class: "reason" }, line.reason))),
+        skipped.length > shown.length ? h("li", { class: "muted" }, `${skipped.length - shown.length} more…`) : null,
+      ],
+    });
+  }
+
+  // Lines silencio ignores are expected in downloaded lists, so they alone don't call for attention.
+  const quiet = issues.every((issue) => issue.quiet);
+  const details = h("div", { class: "issues", hidden: true }, ...issues.map((issue) => h("div", { class: "issue" }, h("strong", {}, issue.summary), h("ul", { class: "skipped" }, ...issue.lines))));
+  let chip = null;
+  if (issues.length) {
+    chip = h("button", { class: `issue-chip${quiet ? " quiet" : ""}`, type: "button", "aria-expanded": "false" }, quiet ? null : icon("warn"), issues.length === 1 ? issues[0].chip : `${issues.length} things to check`);
+    chip.addEventListener("click", () => {
+      details.hidden = !details.hidden;
+      chip.setAttribute("aria-expanded", String(!details.hidden));
+    });
   }
 
   return h(
     "li",
     {},
-    h("div", { class: "top" }, h("span", { class: "name" }, name, chip), h("span", { class: "counts" }, `${hosts} ${hosts === "1" ? "site" : "sites"}`)),
-    sub ? h("div", { class: "url" }, sub.url) : null,
-    alerts.length ? h("ul", { class: "alerts" }, ...alerts.map((text) => h("li", {}, icon("warn"), text))) : null,
-    sub && (sub.lastChanged || !sub.error)
+    h("div", { class: "top" }, h("span", { class: "name" }, name, tag, chip), h("span", { class: "counts" }, `${hosts} ${hosts === "1" ? "site" : "sites"}`)),
+    sub
       ? h(
           "div",
-          { class: "freshness" },
+          { class: "top" },
+          h("span", { class: "url", title: sub.url }, sub.url),
           sub.lastChanged
-            ? [h("time", { datetime: sub.lastChanged, title: `${new Date(sub.lastChanged).toLocaleString()}${sub.lastChecked ? `. Checked ${ago(sub.lastChecked)}.` : ""}` }, `Updated ${ago(sub.lastChanged)}`)]
-            : h("span", {}, "Waiting for the first download"),
+            ? h("time", { class: "counts", datetime: sub.lastChanged, title: `${new Date(sub.lastChanged).toLocaleString()}${sub.lastChecked ? `. Checked ${ago(sub.lastChecked)}.` : ""}` }, `Updated ${ago(sub.lastChanged)}`)
+            : h("span", { class: "counts" }, sub.error ? "Never downloaded" : "Waiting for the first download"),
         )
       : null,
+    issues.length ? details : null,
   );
 }
 
@@ -105,14 +135,16 @@ checkNow.addEventListener("click", async () => {
   label.textContent = "Updating…";
   message.textContent = "";
   try {
-    const response = await fetchAuthed("/api/remote-rulesets/refresh", { method: "POST", signal: AbortSignal.timeout?.(5 * 60 * 1000) });
+    const response = await fetchAuthed("/api/rulesets/refresh", { method: "POST", signal: AbortSignal.timeout?.(5 * 60 * 1000) });
     if (response.status === 202) {
       message.textContent = "An update was already running. This list refreshes when it finishes.";
       await waitForCheck(since);
     } else if (response.ok) {
-      const subs = await load();
+      const { subs, status } = await load();
       const failed = subs?.filter((sub) => sub.error).length ?? 0;
-      message.textContent = failed ? `Updated. ${failed} of ${subs.length} downloaded rulesets failed; see below.` : "Updated. Every downloaded ruleset is up to date.";
+      // A mistake in a file has its own warning, and each failed download shows on its ruleset.
+      if (status?.error) message.textContent = "";
+      else message.textContent = failed ? `Updated. ${failed === 1 ? "1 download" : `${failed} downloads`} failed.` : "Updated. Every ruleset is up to date.";
     } else {
       message.textContent = response.status === 401 ? "Your session ended. Sign in again to update." : "Couldn't start an update.";
     }
@@ -130,7 +162,7 @@ if (ok) await load();
 async function waitForCheck(since) {
   for (let i = 0; i < 30; i++) {
     await new Promise((resolve) => setTimeout(resolve, 2000));
-    const subs = await load();
+    const { subs } = await load();
     if (!subs || subs.every((sub) => sub.lastChecked && new Date(sub.lastChecked) >= since)) return;
   }
 }

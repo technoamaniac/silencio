@@ -57,11 +57,12 @@ const scenarios = {
   failing: () => {
     const d = scenarios.default();
     d.remoteRulesets = d.remoteRulesets.map((one, i) => ({ ...one, error: ["server answered 503 Service Unavailable", "not a valid ruleset: line 4: a body-editing rule needs a ||host anchor", "Get: dial tcp: lookup lists.example.com: no such host"][i] }));
+    d.loadError = 'loading local rulesets: loading ruleset: rulesets/example.txt: line 3 "||www.example.com/api/$json-prune=[": $json-prune: "[": write options as key=value, separated by ;';
 
     return d;
   },
 };
-let rulesets, remoteRulesets, clients, scenario = "default";
+let rulesets, remoteRulesets, clients, loadError, scenario = "default";
 let checking = false;
 
 function seedScenario(name) {
@@ -69,6 +70,7 @@ function seedScenario(name) {
   const data = scenarios[scenario]();
   rulesets = data.rulesets;
   remoteRulesets = data.remoteRulesets;
+  loadError = data.loadError;
   clients = data.clients.map(([ip, hostname, blocked, rewritten], i) => ({ ip, hostname, lastSeen: new Date(now - (i + 1) * 20e3).toISOString(), today: { blocked, rewritten } }));
 }
 seedScenario("default");
@@ -169,7 +171,8 @@ createServer(async (req, res) => {
       return res.writeHead(204).end();
     }
     if (url.pathname === "/api/remote-rulesets" && req.method === "GET") return json(res, remoteRulesets);
-    if (url.pathname === "/api/remote-rulesets/refresh" && req.method === "POST") {
+    if (url.pathname === "/api/rulesets/status") return json(res, { loadedAt: recent(1), ...(loadError ? { error: loadError } : {}) });
+    if (url.pathname === "/api/rulesets/refresh" && req.method === "POST") {
       if (checking) return res.writeHead(202).end();
 
       checking = true;

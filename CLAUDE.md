@@ -32,13 +32,13 @@ References: [Organizing a Go module](https://go.dev/doc/modules/layout), [Go Cod
 Layers; packages import downward only, and only `internal/apiserver` knows concrete types and wires them together:
 
 ```
-  cmd/silencio                                  main: reads the settings and starts apiserver, or hashes the admin password
+  cmd/silencio                                  main: reads the settings and starts apiserver, validates rulesets, or hashes the admin password
   apiserver  config                             wiring: config → components → listeners
   dnsserver  proxy  webui                       edges: talk to clients
   api  api/controllers  api/middleware          the JSON API webui mounts: a controller per service exposed with its own routes; middleware finds the caller, the services decide what it may do
   services/*                                    what a user does, one subpackage per service (devices, livefeed, metrics, rulesets): check the caller, use db
   services                                      the Catalog: one of each service, built together and passed on as one value
-  core/*                                        everything else that runs: recorder (counts), remoterulesets (downloads), roster (hostnames, last seen); no caller, used by edges and services
+  core/*                                        everything else that runs: recorder (counts), reloader (ruleset changes), remoterulesets (downloads), roster (hostnames, last seen); no caller, used by edges and services
   auth                                          who is calling: the caller of a request in its context, the authenticator that finds it, passwords, sessions kept in the database
   db                                            the database client: the only code that runs queries
   models                                        the types stored in the database, each with Validate
@@ -50,44 +50,46 @@ Layers; packages import downward only, and only `internal/apiserver` knows concr
   domains  iprange  atomicfile  fault           host and address matching; crash-safe file writes; errors with a Kind
 ```
 
-| Package               | One job                                                                                                                                                   |
-| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `domains`             | Host-name matching: the set of hosts silencio intercepts, public suffixes                                                                                 |
-| `iprange`             | Address ranges for allowed clients, trusted proxies and never-dialled IPs; finds a request's client behind trusted proxies                                |
-| `rule`                | The model: `Rule`, `Match`, `Action`, `Transform`                                                                                                         |
-| `engine`              | Decides each request's action, which hosts are blocked outright, and rewrites matching responses                                                          |
-| `ruleset`             | Parses Adblock Plus–style filter lists into rules                                                                                                         |
-| `ruleset/source`      | `RulesetSource` strategies: `LocalRuleset` files, `RemoteRuleset` downloaded files                                                                        |
-| `transform`           | Registry of body-editing modifiers by name                                                                                                                |
-| `transform/protobuf`  | `$protobuf-*` modifiers, by field number without `.proto` files                                                                                           |
-| `transform/jsonbody`  | `$json-*` modifiers (not `json`, which would shadow `encoding/json`)                                                                                      |
-| `certauthority`       | Root CA and cached leaf certificates                                                                                                                      |
-| `proxy`               | Reads SNI, splices or decrypts, runs the engine, forwards upstream                                                                                        |
-| `resolver`            | Real addresses of intercepted hosts from the upstream DNS servers                                                                                         |
-| `dnsserver`           | Answers intercepted hosts with silencio's address, or `0.0.0.0` if a rule blocks them outright, forwards the rest                                         |
-| `limiter`             | Token bucket per client address: how fast each client may make requests; used by the edges                                                                |
-| `library`             | The loaded rulesets; `Reload` swaps them atomically                                                                                                       |
-| `apiserver`           | Fills host-dependent defaults, builds every component and runs them                                                                                       |
-| `apiserver/config`    | `SILENCIO_*` settings parsed from the environment and a `.env` file                                                                                       |
-| `webui`               | Web pages, the root certificate download, who may reach them; mounts `api`                                                                                |
-| `api`                 | Builds the controllers and mounts their routes under `/api/`                                                                                              |
-| `api/controllers`     | One file per service exposed: its routes and its request and response types                                                                               |
-| `api/middleware`      | What wraps every request: limiting each client, finding the caller from the token; the services decide what it may do                                     |
-| `activity`            | `Event` and the `Log` that numbers, keeps and streams them                                                                                                |
-| `services`            | `Catalog`: every service in one struct, built by `services.New`, so layers take one value                                                                 |
-| `services/devices`    | The admin's view of devices: list (with hostname), forget                                                                                                 |
-| `services/livefeed`   | The admin's live feed: recent activity, then new activity as it happens                                                                                   |
-| `services/metrics`    | The admin's view of counts: snapshots, top hosts, devices and rules, today's use                                                                          |
-| `services/rulesets`   | What is loaded, which rules stopped working, whether a host is intercepted, remote rulesets: refresh                                                      |
-| `core/roster`         | Devices seen: hostnames kept fresh, when each was seen, 30 days kept                                                                                      |
-| `core/remoterulesets` | Downloads remote rulesets into `rulesets/remote/` on a schedule, recording each check in the database                                                     |
-| `core/recorder`       | Counts events by hour in memory, in total and per host, device and rule, and saves them, keeping 30 days                                                  |
-| `auth`                | `Caller` in a request's context; an `Authenticator` finds it from a token, a `UserSessionManager` keeps sign-ins and their cookies, passwords are checked |
-| `capture`             | Opt-in debug dumps of intercepted response bodies                                                                                                         |
-| `db`                  | `Client`: opens the SQLite database, runs migrations, one field per entity                                                                                |
-| `models`              | Types stored in the database, each with `Validate()`                                                                                                      |
-| `fault`               | Errors with a `Kind` callers act on                                                                                                                       |
-| `atomicfile`          | Writes files so readers never see half of one                                                                                                             |
+| Package               | One job                                                                                                                                                       |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `domains`             | Host-name matching: the set of hosts silencio intercepts, public suffixes                                                                                     |
+| `iprange`             | Address ranges for allowed clients, trusted proxies and never-dialled IPs; finds a request's client behind trusted proxies                                    |
+| `rule`                | The model: `Rule`, `Match`, `Action`, `Transform`                                                                                                             |
+| `engine`              | Decides each request's action, which hosts are blocked outright, and rewrites matching responses                                                              |
+| `ruleset`             | Parses Adblock Plus–style filter lists into rules                                                                                                             |
+| `ruleset/source`      | `RulesetSource` strategies: `LocalRuleset` files, `RemoteRuleset` downloaded files; `Validate` checks files without serving                                   |
+| `transform`           | Registry of body-editing modifiers by name                                                                                                                    |
+| `transform/protobuf`  | `$protobuf-*` modifiers, by field number without `.proto` files                                                                                               |
+| `transform/jsonbody`  | `$json-*` modifiers (not `json`, which would shadow `encoding/json`)                                                                                          |
+| `transform/builtin`   | `Registry`: every body format silencio ships with, listed explicitly                                                                                          |
+| `certauthority`       | Root CA and cached leaf certificates                                                                                                                          |
+| `proxy`               | Reads SNI, splices or decrypts, runs the engine, forwards upstream                                                                                            |
+| `resolver`            | Real addresses of intercepted hosts from the upstream DNS servers                                                                                             |
+| `dnsserver`           | Answers intercepted hosts with silencio's address, or `0.0.0.0` if a rule blocks them outright, forwards the rest; `Listen` opens its sockets                 |
+| `limiter`             | Token bucket per client address: how fast each client may make requests; used by the edges                                                                    |
+| `library`             | The loaded rulesets; `Reload` swaps them atomically, `ReloadIfChanged` only if a file's contents changed                                                      |
+| `apiserver`           | Builds every component and runs them                                                                                                                          |
+| `apiserver/config`    | `SILENCIO_*` settings parsed from the environment and a `.env` file; `FillHostDefaults` fills what they leave empty from this host                            |
+| `webui`               | Web pages, the root certificate download, who may reach them; mounts `api`                                                                                    |
+| `api`                 | Builds the controllers and mounts their routes under `/api/`                                                                                                  |
+| `api/controllers`     | One file per service exposed: its routes and its request and response types                                                                                   |
+| `api/middleware`      | What wraps every request: limiting each client, finding the caller from the token; the services decide what it may do                                         |
+| `activity`            | `Event` and the `Log` that numbers, keeps and streams them                                                                                                    |
+| `services`            | `Catalog`: every service in one struct, built by `services.New`, so layers take one value                                                                     |
+| `services/devices`    | The admin's view of devices: list (with hostname), forget                                                                                                     |
+| `services/livefeed`   | The admin's live feed: recent activity, then new activity as it happens                                                                                       |
+| `services/metrics`    | The admin's view of counts: snapshots, top hosts, devices and rules, today's use                                                                              |
+| `services/rulesets`   | What is loaded, which rules stopped working, whether a host is intercepted, remote rulesets: refresh                                                          |
+| `core/roster`         | Devices seen: hostnames kept fresh, when each was seen, 30 days kept                                                                                          |
+| `core/remoterulesets` | Downloads remote rulesets into `rulesets/remote/` when asked, recording each check in the database                                                            |
+| `core/reloader`       | Reloads the rulesets when their files change or on `SIGHUP`, and downloads the remote ones on a schedule or when the admin updates them, reloading after each |
+| `core/recorder`       | Counts events by hour in memory, in total and per host, device and rule, and saves them, keeping 30 days                                                      |
+| `auth`                | `Caller` in a request's context; an `Authenticator` finds it from a token, a `UserSessionManager` keeps sign-ins and their cookies, passwords are checked     |
+| `capture`             | Opt-in debug dumps of intercepted response bodies                                                                                                             |
+| `db`                  | `Client`: opens the SQLite database, runs migrations, one field per entity                                                                                    |
+| `models`              | Types stored in the database, each with `Validate()`                                                                                                          |
+| `fault`               | Errors with a `Kind` callers act on                                                                                                                           |
+| `atomicfile`          | Writes files so readers never see half of one                                                                                                                 |
 
 Request lifecycle: `dnsserver` answers for owned names (`0.0.0.0` when `engine.BlocksHost` finds a rule blocking the whole host) and forwards the rest → `proxy` reads SNI and splices, closes or issues a leaf → `engine.ActionFor` returns `Allow`, or the first matching blocking rule's action (`Abort` = drop the connection, `Block` = empty response) → `resolver` finds the real server → if `engine.IsRewritable`, the proxy buffers the body and `engine.RewriteResponse` runs every matching rewrite rule in order.
 
@@ -109,12 +111,13 @@ Principles:
 - **Traffic is steered by DNS, with each device using silencio as its DNS server,** not router rules or client proxy settings, so silencio needs nothing from the router and only declared hosts reach it.
 - **Behaviour lives in rulesets; code provides generic transforms.** Rulesets are Adblock Plus–style filter lists, so existing network rules work unchanged and a site change needs no release.
 - **A rule that blocks a whole host is answered at DNS** with `0.0.0.0` and `::`, as AdGuard Home does, so pinned apps are blocked too; only exceptions anchored on the host keep it in the proxy, as in AdGuard Home.
-- **Go, standard library first.** Third-party modules are rare, justified and confined to one package: `miekg/dns` in `dnsserver`, `modernc.org/sqlite` and `goqu` in `db`, `caarlos0/env` in `config`, `x/net/publicsuffix` in `domains`, `x/time/rate` in `limiter`, `x/sys/unix` in `apiserver` for the socket option the standard library lacks (`SO_REUSEPORT`), `google/uuid` for the IDs of models others refer to (users so far, as strings from `uuid.NewString()`).
+- **Go, standard library first.** Third-party modules are rare, justified and confined to one package: `miekg/dns` in `dnsserver`, `modernc.org/sqlite` and `goqu` in `db`, `caarlos0/env` in `config`, `x/net/publicsuffix` in `domains`, `x/time/rate` in `limiter`, `x/sys/unix` in `dnsserver` for the socket option the standard library lacks (`SO_REUSEPORT`), `google/uuid` for the IDs of models others refer to (users so far, as strings from `uuid.NewString()`).
 - **Follow established practice for networking and TLS** (CoreDNS, dnsmasq, Caddy, mitmproxy, the RFCs) and cite it in the commit.
 - **Remote rulesets are untrusted by default:** they may block, but only local rulesets and `SILENCIO_TRUSTED_REMOTE_RULESETS` may edit bodies (as uBlock Origin and AdGuard allow `$replace` only from trusted lists), and every reload logs the hosts it starts intercepting.
 - **CI builds each artifact once and releases what it checked:** a release runs `ci.yml` on the tagged commit, which must be on main, and publishes the image that run started; third-party actions are kept to zizmor, which audits the workflows, and gitleaks, since any action can read the job's token (as `trivy-action`'s hijacked tags showed in 2026).
 - **Least privilege in the container:** the image runs as distroless `nonroot` and the binary carries only `cap_net_bind_service` as a file capability; CI starts the image to prove it binds its ports.
 - **Keep the upstream DNS's blocks:** an intercepted host the upstream answers with no such name or only addresses silencio never dials gets that answer, looked up before answering, and the proxy hangs up on connections for it before the handshake (as a forwarding resolver passes the upstream's answer on).
+- **Ruleset files are watched by polling a hash of their contents** (as CoreDNS's `reload` plugin does), not filesystem events, so it needs no dependency and works on bind mounts; `silencio validate` checks them without serving, as `nginx -t` does.
 - **Refuse a DNS loop:** the DNS server probes its upstream at startup, as CoreDNS's `loop` plugin does, and stops if the probe comes back.
 - **Safe by default:** only local clients are served unless configured otherwise, and every endpoint but setup and sign-in refuses everyone until the admin signs in, and silencio will not start without an admin password hash.
 - **The admin password is set as its hash,** which `silencio hash-password` prints from a password piped in (as Caddy's `hash-password` prints one, and `docker login --password-stdin` reads one), in the PBKDF2 form the database keeps and only that, so no plaintext sits in `.env` or the container's environment.
@@ -151,7 +154,7 @@ Principles:
 
 - **Comments are one sentence max**, package docs included. If it needs more, the name or structure is wrong, or it belongs in this file.
 - Interfaces are declared by the package that uses them, kept small, and implemented elsewhere (the exception is `db`'s entity interfaces, see Decisions). Accept interfaces, return concrete types, and don't define an interface until a second implementation or a test needs it.
-- No package-level mutable state and no `init()` registration; dependencies are passed in, and `apiserver` lists every transform format explicitly.
+- No package-level mutable state and no `init()` registration; dependencies are passed in, and `transform/builtin` lists every transform format explicitly.
 - Settings are read only in `internal/apiserver/config` (from the environment and `.env`, declared once as tagged `Config` fields); other packages take what they need in their own `Config`. A new setting goes in its table, `examples/silencio.env` (a test checks) and the README.
 - Logging: `log/slog`, structured key/values, lowercase messages.
 - **Leave an empty line after every `if`, `for`, `switch` and `select` block** that another statement follows, and before a function's final `return` unless it is the only statement (like the `wsl` and `nlreturn` linters).
@@ -184,15 +187,15 @@ Principles:
 
 ## Where changes go
 
-| Change                    | Touches                                                                                                             |
-| ------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| A site changed its format | that site's ruleset, never this repo                                                                                |
-| New body edit             | one file in `internal/transform/<format>/` + one line in that package's `Register` (see below)                      |
-| New body format           | new `internal/transform/<format>/` package with its own `Register` + one line in `internal/apiserver/transforms.go` |
-| New match condition       | `internal/rule/match.go` + modifier parsing in `internal/ruleset/ruleset.go` + `docs/RULESETS.md`                   |
-| Ruleset format change     | `docs/RULESETS.md` + `examples/rulesets/example.txt` (a test loads every example and fails on skipped lines)        |
-| New dependency            | justify why the standard library isn't enough, confine it to one package, add it under [Decisions](#decisions)      |
-| TLS/HTTP behaviour        | `internal/proxy`                                                                                                    |
+| Change                    | Touches                                                                                                                  |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| A site changed its format | that site's ruleset, never this repo                                                                                     |
+| New body edit             | one file in `internal/transform/<format>/` + one line in that package's `Register` (see below)                           |
+| New body format           | new `internal/transform/<format>/` package with its own `Register` + one line in `internal/transform/builtin/builtin.go` |
+| New match condition       | `internal/rule/match.go` + modifier parsing in `internal/ruleset/ruleset.go` + `docs/RULESETS.md`                        |
+| Ruleset format change     | `docs/RULESETS.md` + `examples/rulesets/example.txt` (a test loads every example and fails on skipped lines)             |
+| New dependency            | justify why the standard library isn't enough, confine it to one package, add it under [Decisions](#decisions)           |
+| TLS/HTTP behaviour        | `internal/proxy`                                                                                                         |
 
 A new body edit's file holds an unexported type implementing `rule.Transform` and a `newX(value string) (rule.Transform, error)` constructor that parses the modifier value (use `transform.ParseOptions` for `key=value;…` options) and fails on anything invalid. Add table tests with synthetic bodies beside it, a line in `examples/rulesets/example.txt`, and a row in `docs/RULESETS.md`.
 

@@ -19,11 +19,11 @@ type Catalog struct {
 
 // Config holds what the services are built from.
 type Config struct {
-	DB       *db.Client
-	Counts   metrics.Flusher  // Saves counts still in memory, so a read includes them.
-	Library  rulesets.Library // The loaded rulesets.
-	Remote   rulesets.Remote  // The remote rulesets, which it can refresh.
-	Activity livefeed.Source  // The memory of recent activity.
+	DB        *db.Client
+	Counts    metrics.Flusher    // Saves counts still in memory, so a read includes them.
+	Library   rulesets.Library   // The loaded rulesets.
+	Refresher rulesets.Refresher // Downloads the remote rulesets and reloads every ruleset.
+	Activity  livefeed.Source    // The memory of recent activity.
 }
 
 // New returns the Catalog of services built from cfg.
@@ -32,6 +32,6 @@ func New(cfg *Config) *Catalog {
 		Devices:  devices.New(cfg.DB),
 		LiveFeed: livefeed.New(cfg.Activity),
 		Metrics:  metrics.New(cfg.DB, cfg.Counts),
-		Rulesets: rulesets.New(cfg.DB, cfg.Library, cfg.Remote, cfg.Counts),
+		Rulesets: rulesets.New(cfg.DB, cfg.Library, cfg.Refresher, cfg.Counts),
 	}
 }

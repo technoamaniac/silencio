@@ -24,9 +24,10 @@ func NewRulesets(service rulesets.Service, log *slog.Logger) *Rulesets {
 // Register adds the endpoints to mux; the service refuses anyone but the admin.
 func (c *Rulesets) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/rulesets", c.list)
+	mux.HandleFunc("GET /api/rulesets/status", c.status)
+	mux.HandleFunc("POST /api/rulesets/refresh", c.refresh)
 	mux.HandleFunc("GET /api/check", c.check)
 	mux.HandleFunc("GET /api/remote-rulesets", c.listRemote)
-	mux.HandleFunc("POST /api/remote-rulesets/refresh", c.refreshRemote)
 }
 
 // list lists what is loaded, with the lines each ruleset skipped and its rules that need updating, without any remote ruleset's URL.
@@ -84,6 +85,26 @@ func (c *Rulesets) list(w http.ResponseWriter, req *http.Request) {
 	writeJSON(w, list)
 }
 
+// status says when the rulesets in use were loaded, and why the files couldn't be loaded since, if they couldn't.
+func (c *Rulesets) status(w http.ResponseWriter, req *http.Request) {
+	status, err := c.service.GetReloadStatus(req.Context())
+	if err != nil {
+		fail(w, req, c.log, err, "could not read how the rulesets were loaded")
+
+		return
+	}
+
+	var text string
+	if status.Err != nil {
+		text = status.Err.Error()
+	}
+
+	writeJSON(w, struct {
+		LoadedAt time.Time `json:"loadedAt"`
+		Error    string    `json:"error,omitempty"`
+	}{status.LoadedAt.UTC(), text})
+}
+
 // check says whether silencio intercepts a domain and which rulesets make it do so.
 func (c *Rulesets) check(w http.ResponseWriter, req *http.Request) {
 	checked, err := c.service.CheckHost(req.Context(), req.URL.Query().Get("host"))
@@ -135,11 +156,11 @@ func (c *Rulesets) listRemote(w http.ResponseWriter, req *http.Request) {
 	writeJSON(w, list)
 }
 
-// refreshRemote downloads every remote ruleset now and answers once done, or 202 if a refresh was already running; the SameSite=Strict session cookie keeps other sites from calling it.
-func (c *Rulesets) refreshRemote(w http.ResponseWriter, req *http.Request) {
-	started, err := c.service.RefreshRemoteRulesets(req.Context())
+// refresh downloads every remote ruleset now, then loads every ruleset file that changed, and answers once done, or 202 if a download was already running; the SameSite=Strict session cookie keeps other sites from calling it.
+func (c *Rulesets) refresh(w http.ResponseWriter, req *http.Request) {
+	started, err := c.service.RefreshRulesets(req.Context())
 	if err != nil {
-		fail(w, req, c.log, err, "could not refresh the remote rulesets")
+		fail(w, req, c.log, err, "could not update the rulesets")
 
 		return
 	}

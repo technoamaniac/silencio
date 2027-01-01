@@ -22,11 +22,14 @@ type RulesetSource interface {
 
 	// Load parses the source's rulesets as they are now.
 	Load(loader *ruleset.Loader) ([]*ruleset.Ruleset, error)
+
+	// Files returns the files Load would read now, so a change to them can be noticed.
+	Files() ([]string, error)
 }
 
 // loadDir parses every *.txt file in dir with loaderFor(file name without extension), each named name(that file name) unless it has a "! Title:" line, and marks it with source and that file name as its Key.
 func loadDir(dir, source string, name func(base string) string, loaderFor func(base string) *ruleset.Loader) ([]*ruleset.Ruleset, error) {
-	files, err := filepath.Glob(filepath.Join(dir, "*.txt"))
+	files, err := rulesetFiles(dir)
 	if err != nil {
 		return nil, err
 	}
@@ -44,4 +47,9 @@ func loadDir(dir, source string, name func(base string) string, loaderFor func(b
 	}
 
 	return rulesets, nil
+}
+
+// rulesetFiles returns the *.txt files in dir, sorted.
+func rulesetFiles(dir string) ([]string, error) {
+	return filepath.Glob(filepath.Join(dir, "*.txt"))
 }

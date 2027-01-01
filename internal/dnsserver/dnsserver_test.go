@@ -71,12 +71,12 @@ func listenBoth(t testing.TB) (net.PacketConn, net.Listener) {
 	return nil, nil
 }
 
-// serveConfig starts a server for cfg, answering for example.com with 192.0.2.10, and returns its address.
+// serveConfig starts a server for cfg, answering for example.com and the check host check.example.internal with 192.0.2.10, and returns its address.
 func serveConfig(t testing.TB, cfg *Config) string {
 	t.Helper()
 
 	packetConn, listener := listenBoth(t)
-	cfg.Domains, cfg.IPv4, cfg.Log = domains.NewSet([]string{"example.com"}), netip.MustParseAddr("192.0.2.10"), slog.New(slog.DiscardHandler)
+	cfg.Domains, cfg.CheckHost, cfg.IPv4, cfg.Log = domains.NewSet([]string{"example.com"}), "check.example.internal", netip.MustParseAddr("192.0.2.10"), slog.New(slog.DiscardHandler)
 	server := New(cfg)
 	ctx, cancel := context.WithCancel(context.Background())
 	served := make(chan error)
@@ -107,6 +107,9 @@ func TestAnswers(t *testing.T) {
 		{name: "SVCB is empty", qname: "example.com.", qtype: dns.TypeSVCB, wantRcode: dns.RcodeSuccess},
 		{name: "other host refused without upstream", qname: "example.net.", qtype: dns.TypeA, wantRcode: dns.RcodeRefused},
 		{name: "lookalike refused without upstream", qname: "notexample.com.", qtype: dns.TypeA, wantRcode: dns.RcodeRefused},
+		{name: "check host", qname: "check.example.internal.", qtype: dns.TypeA, wantRcode: dns.RcodeSuccess, wantIP: "192.0.2.10"},
+		{name: "check host's subdomain refused without upstream", qname: "sub.check.example.internal.", qtype: dns.TypeA, wantRcode: dns.RcodeRefused},
+		{name: "root refused without upstream", qname: ".", qtype: dns.TypeA, wantRcode: dns.RcodeRefused},
 	}
 	for _, network := range []string{"udp", "tcp"} {
 		client := &dns.Client{Net: network}

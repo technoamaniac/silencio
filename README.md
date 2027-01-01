@@ -101,14 +101,15 @@ Settings are `SILENCIO_*` variables, read from the environment or a `.env` file.
 ## Web UI
 
 - **Everyone on the network** sees the setup page and can download the certificate.
-- **The admin** signs in with `SILENCIO_ADMIN_USERNAME` and the password hashed in `SILENCIO_ADMIN_PASSWORD_HASH` to see everything else: the overview with its top hosts, devices and rules, the live feed, devices, rulesets and remote ruleset URLs, and can refresh remote rulesets now.
+- **The admin** signs in with `SILENCIO_ADMIN_USERNAME` and the password hashed in `SILENCIO_ADMIN_PASSWORD_HASH` to see everything else: the overview with its top hosts, devices and rules, the live feed, devices, rulesets and remote ruleset URLs, and can update rulesets now.
 - **Rules that stopped working:** flagged on the rulesets page.
 - Remote ruleset URLs can hold access tokens, so nobody else ever sees them.
 
 ## Rulesets
 
 - Write them by hand, or use `SILENCIO_REMOTE_RULESETS`. Format: [docs/RULESETS.md](docs/RULESETS.md).
-- `kill -HUP` reloads them without a restart. An invalid change keeps the old ones.
+- A changed file loads within 30 seconds, with no restart; **Update rulesets** on the rulesets page or `kill -HUP` loads it now. An invalid change keeps the old rules, and the rulesets page says why.
+- `silencio validate [file or directory…]` checks rulesets without starting silencio, and exits 1 on any problem. With no arguments it checks the settings and `SILENCIO_RULESETS`.
 - A remote ruleset may only block. Editing response bodies changes what sites show, so, as in uBlock Origin and AdGuard, only local rulesets and those in `SILENCIO_TRUSTED_REMOTE_RULESETS` may; other lists' body edits are skipped and reported.
 - Remote rulesets are saved in `rulesets/remote/`, and how each check went in the database; removing one deletes its saved copy at the next start.
 - To find what a rule should match, set `SILENCIO_CAPTURE_DIR` for a while. Each start saves into its own folder, named for when it started, and deletes folders older than a week. The saved bodies hold account data: keep the directory private and delete them when you're done.

@@ -1,4 +1,5 @@
-package apiserver
+// Package builtin lists every transform format silencio ships with.
+package builtin
 
 import (
 	"github.com/technoamaniac/silencio/internal/transform"
@@ -6,8 +7,8 @@ import (
 	"github.com/technoamaniac/silencio/internal/transform/protobuf"
 )
 
-// builtinTransforms returns a registry with every transform type silencio ships with.
-func builtinTransforms() *transform.Registry {
+// Registry returns a registry with every transform format silencio ships with.
+func Registry() *transform.Registry {
 	r := transform.NewRegistry()
 	protobuf.Register(r)
 	jsonbody.Register(r)

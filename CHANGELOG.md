@@ -6,6 +6,8 @@ All notable changes to silencio. The format follows [Keep a Changelog](https://k
 
 ### Added
 
+- **Reload without signals:** changed ruleset files load within 30 seconds, and downloaded ones as soon as they arrive. The rulesets page says when a change didn't load (`GET /api/rulesets/status`), and **Update rulesets** reloads them too.
+- **`silencio validate`:** checks ruleset files, or the settings and local rulesets, without starting, and exits 1 on any problem.
 - **DNS blocking:** a `||host^` rule without `$method` or `$client` is answered at DNS with `0.0.0.0`, so devices never connect, even apps that pin certificates. The live feed shows these lookups as `denied` (`dnsDenied` in `GET /api/metrics`).
 - **Rules that stopped working:** the rulesets page flags body-editing rules that ran 20+ times this week and removed nothing (`stale` in `GET /api/rulesets`).
 - **Top rules:** the overview lists the rules that matched the most requests (`topRules` in `GET /api/metrics`).
@@ -13,7 +15,9 @@ All notable changes to silencio. The format follows [Keep a Changelog](https://k
 
 ### Changed
 
+- **API:** `POST /api/remote-rulesets/refresh` is now `POST /api/rulesets/refresh`, which also reloads changed ruleset files.
 - **Events:** `rule` is only the rule that decided the request; `applied` is now `rewriteRules`.
+- **Rulesets page:** what needs a look in a ruleset is one chip beside its name that opens to the details, not a box each; ignored lines alone stay grey.
 - **Overview:** top cards hold 50 entries, up from 6, and scroll.
 - **Web UI:** plain words throughout: emptied (an empty reply) and cut off (a network error) instead of blocked and aborted, cleaned, let through, sites. The live feed's sheet leads with what each rule did and folds technical fields away.
 

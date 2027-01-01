@@ -20,6 +20,7 @@ type fakeLibrary struct{}
 func (fakeLibrary) Rulesets() []*ruleset.Ruleset  { return nil }
 func (fakeLibrary) HostCount() int                { return 0 }
 func (fakeLibrary) Lookup(string) []library.Match { return nil }
+func (fakeLibrary) Status() library.Status        { return library.Status{} }
 
 type fakeRemote struct{}
 
@@ -33,7 +34,7 @@ func TestNewBuildsEveryService(t *testing.T) {
 
 	t.Cleanup(func() { conn.Close() })
 
-	catalog := New(&Config{DB: conn, Counts: fakeCounts{}, Library: fakeLibrary{}, Remote: fakeRemote{}, Activity: activity.New(nil)})
+	catalog := New(&Config{DB: conn, Counts: fakeCounts{}, Library: fakeLibrary{}, Refresher: fakeRemote{}, Activity: activity.New(nil)})
 	if catalog.Devices == nil || catalog.LiveFeed == nil || catalog.Metrics == nil || catalog.Rulesets == nil {
 		t.Errorf("New() = %+v, want every service built", catalog)
 	}

@@ -1,9 +1,7 @@
 package apiserver
 
 import (
-	"net"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 
@@ -84,34 +82,5 @@ func TestSaveAdmin(t *testing.T) {
 
 	if len(second) != 1 || second[0].ID != first[0].ID || second[0].Username != "boss" || !second[0].IsPasswordValid("Second-Password-2") || second[0].IsPasswordValid("First-Password-1") {
 		t.Errorf("users after changing both = %+v, want the same user, now named boss, with the new password only", second)
-	}
-}
-
-func TestListenUDP(t *testing.T) {
-	conns, err := listenUDP("127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	t.Cleanup(func() {
-		for _, conn := range conns {
-			conn.Close()
-		}
-	})
-
-	want := 1
-	if runtime.GOOS == "linux" {
-		want = max(1, runtime.GOMAXPROCS(0)/2)
-	}
-
-	if len(conns) != want {
-		t.Errorf("listenUDP opened %d sockets, want %d", len(conns), want)
-	}
-
-	port := conns[0].LocalAddr().(*net.UDPAddr).Port
-	for _, conn := range conns {
-		if got := conn.LocalAddr().(*net.UDPAddr).Port; got != port {
-			t.Errorf("socket on port %d, want all on %d", got, port)
-		}
 	}
 }

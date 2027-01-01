@@ -113,6 +113,11 @@ func (l *Limiter) forgetIdle(now time.Time) {
 	})
 }
 
+// PerSecond returns a Limiter of n requests a second to each client, with bursts of twice that, which allows everything when n is 0.
+func PerSecond(n int) *Limiter {
+	return New(&Config{Rate: float64(n), Burst: 2 * n})
+}
+
 // keyFor is the address that names addr's client: an IPv4 address as it is, an IPv6 one as its /64.
 func keyFor(addr netip.Addr) netip.Addr {
 	addr = addr.Unmap()

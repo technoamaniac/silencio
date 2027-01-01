@@ -23,8 +23,8 @@ const uptime = (since) => {
 if (ok && status) {
   const fact = (text, good) => h("span", {}, good ? icon("ok") : h("span", { class: "dot", "aria-hidden": "true" }), text);
   const facts = [];
-  if (status.upstreamOk != null) facts.push(fact(status.upstreamOk ? "Internet lookups working" : "Internet lookups failing", status.upstreamOk));
-  facts.push(fact(`Certificate valid until ${new Date(status.certificate.expires).toLocaleDateString(undefined, { dateStyle: "medium" })}`, true));
+  if (status.upstreamOk != null) facts.push(fact(status.upstreamOk ? "Connected to the internet" : "Can't reach the internet", status.upstreamOk));
+  facts.push(fact(`Device certificate valid until ${new Date(status.certificate.expires).toLocaleDateString(undefined, { dateStyle: "medium" })}`, true));
   facts.push(fact(`Running for ${uptime(status.startedAt)}`, false));
   document.getElementById("health").replaceChildren(...facts);
 }

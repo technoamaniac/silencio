@@ -25,6 +25,7 @@ type fakeRulesets struct {
 	refreshes int
 	busy      bool
 	staleErr  error
+	loadErr   error
 }
 
 func newFakeRulesets(t *testing.T) *fakeRulesets {
@@ -74,7 +75,11 @@ func (*fakeRulesets) GetRemoteRulesets(context.Context) ([]*models.RemoteRuleset
 	}, nil
 }
 
-func (f *fakeRulesets) RefreshRemoteRulesets(context.Context) (bool, error) {
+func (f *fakeRulesets) GetReloadStatus(context.Context) (*library.Status, error) {
+	return &library.Status{LoadedAt: time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC), Err: f.loadErr}, nil
+}
+
+func (f *fakeRulesets) RefreshRulesets(context.Context) (bool, error) {
 	if f.busy {
 		return false, nil
 	}
@@ -196,22 +201,44 @@ func TestRulesetsListRemote(t *testing.T) {
 	}
 }
 
-func TestRulesetsRefreshRemote(t *testing.T) {
+func TestRulesetsRefresh(t *testing.T) {
 	f := newFakeRulesets(t)
 	mux := serveRulesets(f)
 
 	w := httptest.NewRecorder()
-	mux.ServeHTTP(w, httptest.NewRequest("POST", "/api/remote-rulesets/refresh", nil))
+	mux.ServeHTTP(w, httptest.NewRequest("POST", "/api/rulesets/refresh", nil))
 
 	if w.Code != http.StatusNoContent || f.refreshes != 1 {
-		t.Errorf("POST /api/remote-rulesets/refresh = %d after %d refreshes, want 204 and one", w.Code, f.refreshes)
+		t.Errorf("POST /api/rulesets/refresh = %d after %d refreshes, want 204 and one", w.Code, f.refreshes)
 	}
 
 	f.busy = true
 	w = httptest.NewRecorder()
-	mux.ServeHTTP(w, httptest.NewRequest("POST", "/api/remote-rulesets/refresh", nil))
+	mux.ServeHTTP(w, httptest.NewRequest("POST", "/api/rulesets/refresh", nil))
 
 	if w.Code != http.StatusAccepted || f.refreshes != 1 {
-		t.Errorf("POST /api/remote-rulesets/refresh while one runs = %d after %d refreshes, want 202 and no new one", w.Code, f.refreshes)
+		t.Errorf("POST /api/rulesets/refresh while one runs = %d after %d refreshes, want 202 and no new one", w.Code, f.refreshes)
+	}
+}
+
+func TestRulesetsStatus(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		loadErr  error
+		wantBody string
+	}{
+		{"loaded", nil, `{"loadedAt":"2026-12-02T09:00:00Z"}`},
+		{"broken ruleset", errors.New("line 3: broken"), `{"loadedAt":"2026-12-02T09:00:00Z","error":"line 3: broken"}`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFakeRulesets(t)
+			f.loadErr = tt.loadErr
+			w := httptest.NewRecorder()
+			serveRulesets(f).ServeHTTP(w, httptest.NewRequest("GET", "/api/rulesets/status", nil))
+
+			if body := strings.TrimSpace(w.Body.String()); w.Code != http.StatusOK || body != tt.wantBody {
+				t.Errorf("GET /api/rulesets/status = %d %s, want 200 %s", w.Code, body, tt.wantBody)
+			}
+		})
 	}
 }

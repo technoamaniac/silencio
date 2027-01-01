@@ -46,6 +46,11 @@ func (fakeLibrary) Lookup(host string) []library.Match {
 	return nil
 }
 
+// Status reports the last reload failing, keeping the rulesets loaded earlier.
+func (fakeLibrary) Status() library.Status {
+	return library.Status{LoadedAt: time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC), Err: errors.New("line 3: broken")}
+}
+
 func TestGetLoaded(t *testing.T) {
 	svc := New(newDB(t), fakeLibrary{}, &fakeRemote{}, &fakeFlusher{})
 	if _, err := svc.GetLoaded(t.Context()); fault.KindOf(err) != fault.Unauthorized {
@@ -105,6 +110,17 @@ func TestGetStaleRules(t *testing.T) {
 	flusher.err = errors.New("disk full")
 	if _, err := svc.GetStaleRules(adminContext(t)); !errors.Is(err, flusher.err) {
 		t.Errorf("GetStaleRules() when saving counts fails = %v, want that error", err)
+	}
+}
+
+func TestGetReloadStatus(t *testing.T) {
+	svc := New(newDB(t), fakeLibrary{}, &fakeRemote{}, &fakeFlusher{})
+	if _, err := svc.GetReloadStatus(t.Context()); fault.KindOf(err) != fault.Unauthorized {
+		t.Errorf("GetReloadStatus without a caller = %v, want an unauthorized error", err)
+	}
+
+	if status, err := svc.GetReloadStatus(adminContext(t)); err != nil || status.Err == nil || status.LoadedAt.IsZero() {
+		t.Errorf("GetReloadStatus() as admin = %+v, %v, want the library's status", status, err)
 	}
 }
 
@@ -210,20 +226,20 @@ func TestGetRemoteRulesets(t *testing.T) {
 	}
 }
 
-func TestRefreshRemoteRulesets(t *testing.T) {
+func TestRefreshRulesets(t *testing.T) {
 	source := &fakeRemote{}
 	svc := New(newDB(t), fakeLibrary{}, source, &fakeFlusher{})
 
-	if _, err := svc.RefreshRemoteRulesets(t.Context()); fault.KindOf(err) != fault.Unauthorized || source.updates != 0 {
-		t.Errorf("RefreshRemoteRulesets without a caller = %v after %d checks, want an unauthorized error and none", err, source.updates)
+	if _, err := svc.RefreshRulesets(t.Context()); fault.KindOf(err) != fault.Unauthorized || source.updates != 0 {
+		t.Errorf("RefreshRulesets without a caller = %v after %d checks, want an unauthorized error and none", err, source.updates)
 	}
 
-	if started, err := svc.RefreshRemoteRulesets(adminContext(t)); err != nil || !started || source.updates != 1 {
-		t.Errorf("RefreshRemoteRulesets() as admin = %v, %v after %d checks, want a started check", started, err, source.updates)
+	if started, err := svc.RefreshRulesets(adminContext(t)); err != nil || !started || source.updates != 1 {
+		t.Errorf("RefreshRulesets() as admin = %v, %v after %d checks, want a started check", started, err, source.updates)
 	}
 
 	source.busy = true
-	if started, err := svc.RefreshRemoteRulesets(adminContext(t)); err != nil || started {
-		t.Errorf("RefreshRemoteRulesets() while a check runs = %v, %v, want false", started, err)
+	if started, err := svc.RefreshRulesets(adminContext(t)); err != nil || started {
+		t.Errorf("RefreshRulesets() while a check runs = %v, %v, want false", started, err)
 	}
 }

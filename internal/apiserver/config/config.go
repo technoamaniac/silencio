@@ -1,4 +1,4 @@
-// Package config reads silencio's settings from SILENCIO_* environment variables and an optional .env file, and checks only what is written there.
+// Package config reads silencio's settings from SILENCIO_* environment variables and an optional .env file, and fills what they leave empty from this host.
 package config
 
 import (
@@ -112,7 +112,7 @@ func Load(environ []string) (*Config, error) {
 	var cfg Config
 	err = env.ParseWithOptions(&cfg, env.Options{Environment: values, FuncMap: map[reflect.Type]env.ParserFunc{
 		reflect.TypeFor[[]string]():         func(value string) (any, error) { return splitList(value), nil },
-		reflect.TypeFor[[]netip.AddrPort](): func(value string) (any, error) { return ParseUpstreams(splitList(value)) },
+		reflect.TypeFor[[]netip.AddrPort](): func(value string) (any, error) { return parseUpstreams(splitList(value)) },
 	}})
 	if err != nil {
 		var parseErr env.ParseError
@@ -177,8 +177,8 @@ func splitList(value string) []string {
 	return entries
 }
 
-// ParseUpstreams reads DNS servers as IPs, with port 53 unless one is given.
-func ParseUpstreams(servers []string) ([]netip.AddrPort, error) {
+// parseUpstreams reads DNS servers as IPs, with port 53 unless one is given.
+func parseUpstreams(servers []string) ([]netip.AddrPort, error) {
 	var parsed []netip.AddrPort
 	for _, server := range servers {
 		if addr, err := netip.ParseAddr(server); err == nil {

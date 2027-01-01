@@ -70,6 +70,59 @@ func TestReloadSwapsRulesetsAndKeepsOldOnError(t *testing.T) {
 	if !book.IsIntercepted("other.example.org") {
 		t.Errorf("after a failed Reload hosts = %v, want the previous rulesets kept", book.Hosts())
 	}
+
+	if status := book.Status(); status.Err == nil || status.LoadedAt.IsZero() {
+		t.Errorf("Status() after a failed Reload = %+v, want its error and when the rulesets in use were loaded", status)
+	}
+
+	write(t, second, "b.txt", "||other.example.org^\n")
+	if err := book.Reload(); err != nil {
+		t.Fatal(err)
+	}
+
+	if status := book.Status(); status.Err != nil {
+		t.Errorf("Status() after a fixed Reload = %+v, want no error", status)
+	}
+}
+
+func TestReloadIfChanged(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, "a.txt", "||ads.example.com^\n")
+
+	registry := transform.NewRegistry()
+	jsonbody.Register(registry)
+	book, err := New(ruleset.NewLoader(registry), nil, slog.New(slog.DiscardHandler), source.LocalRuleset{Path: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Each step changes the files, or not, then checks; a broken file is tried once, not on every check.
+	for _, step := range []struct {
+		name      string
+		change    func()
+		wantTried bool
+		wantErr   bool
+		wantHost  string
+	}{
+		{"unchanged", func() {}, false, false, "ads.example.com"},
+		{"edited", func() { write(t, dir, "a.txt", "||tracker.example.com^\n") }, true, false, "tracker.example.com"},
+		{"file added", func() { write(t, dir, "b.txt", "||other.example.org^\n") }, true, false, "other.example.org"},
+		{"broken", func() { write(t, dir, "b.txt", "||other.example.org^$json-prune=[\n") }, true, true, "other.example.org"},
+		{"still broken", func() {}, false, false, "other.example.org"},
+		{"file removed", func() { os.Remove(filepath.Join(dir, "b.txt")) }, true, false, "tracker.example.com"},
+		{"unreadable", func() { os.Mkdir(filepath.Join(dir, "c.txt"), 0o755) }, true, true, "tracker.example.com"},
+		{"still unreadable", func() {}, false, false, "tracker.example.com"},
+	} {
+		step.change()
+		tried, err := book.ReloadIfChanged()
+		if tried != step.wantTried || (err != nil) != step.wantErr {
+			t.Errorf("%s: ReloadIfChanged() = %v, %v, want %v and an error %v", step.name, tried, err, step.wantTried, step.wantErr)
+		}
+
+		if !book.IsIntercepted(step.wantHost) {
+			t.Errorf("%s: hosts = %v, want %s", step.name, book.Hosts(), step.wantHost)
+		}
+	}
 }
 
 func TestLookupNamesTheListsThatCoverAHost(t *testing.T) {
