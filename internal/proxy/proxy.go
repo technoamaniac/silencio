@@ -14,12 +14,12 @@ import (
 	"net/netip"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/technoamaniac/silencio/internal/activity"
 	"github.com/technoamaniac/silencio/internal/engine"
 	"github.com/technoamaniac/silencio/internal/iprange"
+	"github.com/technoamaniac/silencio/internal/limiter"
 	"github.com/technoamaniac/silencio/internal/limits"
 	"github.com/technoamaniac/silencio/internal/rule"
 )
@@ -96,7 +96,7 @@ type Config struct {
 	Bypasser       Bypasser    // When set, the connections of a client bypassing silencio are passed through, and requests on those already decrypted go out untouched.
 	Log            *slog.Logger
 
-	maxConns             int64 // Tests lower these from the limits of the same names.
+	maxConns             int // Tests lower these from the limits of the same names.
 	maxClientConns       int
 	rewriteBuffers       int64
 	clientRewriteBuffers int64
@@ -107,9 +107,8 @@ type Proxy struct {
 	cfg       *Config
 	tlsConfig *tls.Config
 	upstream  *httputil.ReverseProxy
-	maxConns  int64
-	open      atomic.Int64 // Connections accepted and not yet closed.
-	shares    *shares
+	conns     *limiter.Conns[*engine.Budget] // Connections held, and each client's share of the memory for rewriting.
+	budget    *engine.Budget                 // The memory for rewriting that every client's share is part of.
 }
 
 // New returns a Proxy for cfg, which it fills in and keeps, so the caller must not change it afterwards.
@@ -168,6 +167,9 @@ func New(cfg *Config) *Proxy {
 		ErrorLog: slog.NewLogLogger(cfg.Log.Handler(), slog.LevelDebug),
 	}
 
+	budget := engine.NewBudget(cmp.Or(cfg.rewriteBuffers, limits.RewriteBuffers), nil)
+	clientBudget := cmp.Or(cfg.clientRewriteBuffers, limits.RewriteBuffersPerClient)
+
 	return &Proxy{
 		cfg: cfg,
 		tlsConfig: &tls.Config{
@@ -176,12 +178,12 @@ func New(cfg *Config) *Proxy {
 			MinVersion:     tls.VersionTLS12,
 		},
 		upstream: upstream,
-		maxConns: cmp.Or(cfg.maxConns, limits.ProxyConnections),
-		shares: newShares(
+		conns: limiter.NewConns(
+			cmp.Or(cfg.maxConns, limits.ProxyConnections),
 			cmp.Or(cfg.maxClientConns, limits.ProxyConnectionsPerClient),
-			cmp.Or(cfg.clientRewriteBuffers, limits.RewriteBuffersPerClient),
-			engine.NewBudget(cmp.Or(cfg.rewriteBuffers, limits.RewriteBuffers), nil),
+			func() *engine.Budget { return engine.NewBudget(clientBudget, budget) },
 		),
+		budget: budget,
 	}
 }
 
@@ -223,21 +225,21 @@ func (p *Proxy) Serve(ctx context.Context, ln net.Listener) error {
 		}
 
 		// Past the most connections held at once, a new one is closed before anything is read, which clients take for the network failing.
-		if p.open.Add(1) > p.maxConns {
-			p.open.Add(-1)
+		held, ok := p.conns.Hold(conn)
+		if !ok {
 			p.cfg.Log.DebugContext(ctx, "closing connection over the most held at once", "client", conn.RemoteAddr())
 			conn.Close()
 
 			continue
 		}
 
-		counted := &countedConn{Conn: conn, release: func() { p.open.Add(-1) }}
-		wg.Go(func() { p.handleConn(ctx, counted, intercepted) })
+		wg.Go(func() { p.handleConn(ctx, held, intercepted) })
 	}
 }
 
 // handleConn reads the client's server name and either hands the decrypted connection to the HTTP server or splices it to the real server.
-func (p *Proxy) handleConn(ctx context.Context, conn net.Conn, intercepted *connListener) {
+func (p *Proxy) handleConn(ctx context.Context, held *limiter.Held[*engine.Budget], intercepted *connListener) {
+	var conn net.Conn = held
 	_ = conn.SetReadDeadline(time.Now().Add(handshakeTimeout))
 	client, _ := netip.ParseAddrPort(conn.RemoteAddr().String())
 	if p.cfg.Proxies.HasAddr(client.Addr()) {
@@ -266,15 +268,12 @@ func (p *Proxy) handleConn(ctx context.Context, conn net.Conn, intercepted *conn
 		return
 	}
 
-	addr := client.Addr()
-	if !p.shares.acquire(addr) {
-		p.cfg.Log.DebugContext(ctx, "closing connection over the most one client holds at once", "client", addr)
+	if !held.Claim(client.Addr()) {
+		p.cfg.Log.DebugContext(ctx, "closing connection over the most one client holds at once", "client", client.Addr())
 		conn.Close()
 
 		return
 	}
-
-	conn = &countedConn{Conn: conn, release: func() { p.shares.release(addr) }}
 
 	serverName, replay, err := readServerName(conn)
 	if err != nil || serverName == "" {
@@ -402,7 +401,10 @@ func (p *Proxy) serveHTTP(w http.ResponseWriter, req *http.Request) {
 
 	answer := &reply{decision: decision}
 	if decision.IsRewritable() {
-		answer.budget = p.shares.budgetOf(event.Client.IP)
+		answer.budget = p.budget
+		if share, ok := p.conns.Value(event.Client.IP); ok {
+			answer.budget = share
+		}
 	}
 	p.upstream.ServeHTTP(w, req.WithContext(context.WithValue(req.Context(), resultKey{}, answer)))
 

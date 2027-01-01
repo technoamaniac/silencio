@@ -21,6 +21,8 @@ const (
 	Leaves                    = 10_000 // Leaf certificates kept, so names made up below an intercepted domain can't use up memory.
 	ProxyConnections          = 10_000 // Connections the proxy holds open at once; a new one past it is closed, as if the network failed.
 	ProxyConnectionsPerClient = 1_000  // Of ProxyConnections, those one client may hold, so it takes ten to fill the proxy.
+	DNSConnections            = 1_000  // TCP connections the DNS server holds at once, though most lookups use UDP; a new one past it is closed.
+	DNSConnectionsPerClient   = 100    // Of DNSConnections, those one client may hold.
 )
 
 // Bodies and text.

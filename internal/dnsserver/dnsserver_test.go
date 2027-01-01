@@ -572,6 +572,43 @@ func TestClientsOverTheirLimitGetNoAnswer(t *testing.T) {
 	}
 }
 
+func TestTCPConnectionsPastTheMostHeldAreClosed(t *testing.T) {
+	caps := map[string]func(*Config){
+		"in all":          func(cfg *Config) { cfg.maxTCPConns = 1 },
+		"from one client": func(cfg *Config) { cfg.maxClientTCPConns = 1 },
+	}
+	for name, configure := range caps {
+		t.Run(name, func(t *testing.T) {
+			cfg := &Config{}
+			configure(cfg)
+			addr := serveConfig(t, cfg)
+			held, err := net.Dial("tcp", addr)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			defer held.Close()
+
+			client := &dns.Client{Net: "tcp", Timeout: time.Second}
+			if reply, _, err := client.Exchange(new(dns.Msg).SetQuestion("example.com.", dns.TypeA), addr); err == nil {
+				t.Fatalf("query on a second connection while one is held = %v, want the connection closed", reply)
+			}
+
+			// The server sees the held connection close a moment after the client does.
+			held.Close()
+			for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+				if _, _, err := client.Exchange(new(dns.Msg).SetQuestion("example.com.", dns.TypeA), addr); err == nil {
+					break
+				}
+
+				if time.Now().After(deadline) {
+					t.Fatal("queries over TCP kept failing after the held connection closed, want its place freed")
+				}
+			}
+		})
+	}
+}
+
 func TestServeStopsWhenTheUpstreamLoopsBack(t *testing.T) {
 	packetConn, listener := listenBoth(t)
 	silencio := packetConn.LocalAddr().String()

@@ -67,7 +67,7 @@ Layers; packages import downward only, and only `internal/apiserver` knows concr
 | `proxy`               | Reads SNI, splices or decrypts, runs the engine unless the device bypasses silencio, forwards upstream                                                        |
 | `resolver`            | Real addresses of intercepted hosts from the upstream DNS servers                                                                                             |
 | `dnsserver`           | Answers blocked hosts with `0.0.0.0`, intercepted ones with silencio's address, forwards the rest and bypassing devices'; `Listen` opens its sockets          |
-| `limiter`             | Token bucket per client address: how fast each client may make requests; used by the edges                                                                    |
+| `limiter`             | Per client address: how fast it may make requests (a token bucket) and how many connections it holds; used by the edges                                       |
 | `library`             | The loaded rulesets; `Reload` swaps them atomically, `ReloadIfChanged` only if a file's contents changed                                                      |
 | `apiserver`           | Builds every component and runs them                                                                                                                          |
 | `apiserver/config`    | `SILENCIO_*` settings parsed from the environment and a `.env` file; `FillHostDefaults` fills what they leave empty from this host                            |

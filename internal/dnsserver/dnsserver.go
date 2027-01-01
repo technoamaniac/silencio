@@ -2,6 +2,7 @@
 package dnsserver
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -17,6 +18,8 @@ import (
 
 	"github.com/technoamaniac/silencio/internal/activity"
 	"github.com/technoamaniac/silencio/internal/iprange"
+	"github.com/technoamaniac/silencio/internal/limiter"
+	"github.com/technoamaniac/silencio/internal/limits"
 	"github.com/technoamaniac/silencio/internal/rule"
 )
 
@@ -78,6 +81,9 @@ type Config struct {
 	Limiter        Limiter     // When set, a client over its limit gets no reply.
 	Bypasser       Bypasser    // When set, a client bypassing silencio gets blocked and intercepted hosts looked up as any other.
 	Log            *slog.Logger
+
+	maxTCPConns       int // Tests lower these from limits.DNSConnections and limits.DNSConnectionsPerClient.
+	maxClientTCPConns int
 }
 
 // Server is the DNS server devices are pointed at; it is safe for concurrent use.
@@ -91,19 +97,23 @@ type Server struct {
 	looped    chan struct{}  // Closed when the probe comes back.
 	loopOnce  sync.Once
 	newID     func() uint16 // The ID of each query sent upstream, random, so a client can't know what a forged reply needs (RFC 5452).
+	tcpConns  *limiter.Conns[struct{}]
 }
 
 // New returns a Server for cfg.
 func New(cfg *Config) *Server {
 	probe := strings.ToLower(rand.Text() + "." + rand.Text() + ".")
 
-	return &Server{cfg: cfg, cache: newCache(), probe: probe, looped: make(chan struct{}), newID: dns.Id}
+	tcpConns := limiter.NewConns[struct{}](cmp.Or(cfg.maxTCPConns, limits.DNSConnections), cmp.Or(cfg.maxClientTCPConns, limits.DNSConnectionsPerClient), nil)
+
+	return &Server{cfg: cfg, cache: newCache(), probe: probe, looped: make(chan struct{}), newID: dns.Id, tcpConns: tcpConns}
 }
 
 // Serve answers queries on packetConns (UDP sockets, which may share a port) and listener (TCP) until ctx is cancelled.
 func (s *Server) Serve(ctx context.Context, packetConns []net.PacketConn, listener net.Listener) error {
 	handler := dns.HandlerFunc(func(w dns.ResponseWriter, query *dns.Msg) { s.answer(ctx, w, query) })
-	servers := []*dns.Server{{Listener: listener, Handler: handler, ReadTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second}}
+	capped := &tcpListener{Listener: listener, conns: s.tcpConns, allowed: s.cfg.AllowedClients, log: s.cfg.Log}
+	servers := []*dns.Server{{Listener: capped, Handler: handler, ReadTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second}}
 	for _, packetConn := range packetConns {
 		servers = append(servers, &dns.Server{PacketConn: packetConn, Handler: handler})
 	}

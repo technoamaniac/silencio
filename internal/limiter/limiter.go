@@ -1,4 +1,4 @@
-// Package limiter limits how fast each client address may make requests, with a token bucket per client as in CoreDNS's ratelimit plugin.
+// Package limiter limits each client address: how fast it may make requests, with a token bucket as in CoreDNS's ratelimit plugin, and how many connections it may hold at once.
 package limiter
 
 import (
