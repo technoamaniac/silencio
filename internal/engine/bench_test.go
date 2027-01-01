@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/technoamaniac/silencio/internal/domains"
 	"github.com/technoamaniac/silencio/internal/ruleset"
 	"github.com/technoamaniac/silencio/internal/transform"
 )
@@ -24,7 +25,7 @@ func BenchmarkDecide(b *testing.B) {
 			b.Fatal(err)
 		}
 
-		e := New(rs.Rules, nil, slog.New(slog.DiscardHandler))
+		e := New(rs.Rules, nil, nil, slog.New(slog.DiscardHandler))
 		requests := []struct {
 			name string
 			url  string
@@ -40,5 +41,44 @@ func BenchmarkDecide(b *testing.B) {
 				}
 			})
 		}
+	}
+}
+
+// BenchmarkBlocksHost times the check every DNS query now makes, from all cores at once, with no host list as the baseline and with a million listed names.
+func BenchmarkBlocksHost(b *testing.B) {
+	var list strings.Builder
+	for i := range 1000 {
+		fmt.Fprintf(&list, "||ads%d.example.com^\n@@||ads%d.example.com/ok\n", i, i)
+	}
+
+	rs, err := ruleset.NewLoader(transform.NewRegistry()).Load("bench", strings.NewReader(list.String()))
+	if err != nil {
+		b.Fatal(err)
+	}
+
+	hosts := domains.NewBlocklistBuilder()
+	listed := hosts.NewList()
+	for i := range 1_000_000 {
+		hosts.Add(listed, fmt.Sprintf("tracker%d.example.net", i), domains.BlockSubdomains)
+	}
+
+	hostList := hosts.Build()
+	for _, bm := range []struct {
+		name     string
+		hostList *domains.Blocklist
+		host     string
+	}{
+		{name: "no host list/unlisted", host: "www.example.org"},
+		{name: "1M listed/unlisted", hostList: hostList, host: "www.example.org"},
+		{name: "1M listed/listed", hostList: hostList, host: "cdn.tracker42.example.net"},
+	} {
+		e := New(rs.Rules, bm.hostList, nil, slog.New(slog.DiscardHandler))
+		b.Run(bm.name, func(b *testing.B) {
+			b.RunParallel(func(pb *testing.PB) {
+				for pb.Next() {
+					e.BlocksHost(bm.host)
+				}
+			})
+		})
 	}
 }

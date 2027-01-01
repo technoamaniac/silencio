@@ -6,10 +6,8 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
-	"os"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -52,8 +50,9 @@ type Status struct {
 type snapshot struct {
 	rulesets []*ruleset.Ruleset
 	engine   *engine.Engine
-	hosts    *domains.Set
-	retired  []retired // Hosts of earlier states, oldest first.
+	hosts    *domains.Set       // The hosts silencio intercepts.
+	hostList *domains.Blocklist // The hosts that host lists block at DNS, or allow.
+	retired  []retired          // Hosts of earlier states, oldest first.
 }
 
 // retired is the hosts a state intercepted before a reload replaced it, and until when they are still passed through.
@@ -108,9 +107,11 @@ func (l *Library) Hosts() []string {
 	return l.current.Load().hosts.List()
 }
 
-// HostCount returns how many domains silencio intercepts.
+// HostCount returns how many domains silencio intercepts, plus the entries of host lists.
 func (l *Library) HostCount() int {
-	return l.current.Load().hosts.Len()
+	current := l.current.Load()
+
+	return current.hosts.Len() + current.hostList.Len()
 }
 
 // Match says a ruleset lists a domain that covers the one asked about, which may be the domain itself or a parent of it.
@@ -182,15 +183,17 @@ func (l *Library) load() error {
 	var rulesets []*ruleset.Ruleset
 	var rules []rule.Rule
 	var hosts []string
+	hostList := domains.NewBlocklistBuilder()
 	for _, source := range l.sources {
-		loaded, err := source.Load(l.loader)
+		loaded, err := source.Load(l.loader, hostList)
 		if err != nil {
 			return fmt.Errorf("loading %s rulesets: %w", source.Name(), err)
 		}
 
 		for _, rs := range loaded {
-			for _, skipped := range rs.Skipped {
-				l.log.Warn("skipped unsupported ruleset line", "ruleset", rs.Name, "line", skipped.Line, "reason", skipped.Reason)
+			if rs.SkippedCount > 0 {
+				first := rs.Skipped[0]
+				l.log.Warn("skipped unsupported ruleset lines", "ruleset", rs.Name, "count", rs.SkippedCount, "first_line", first.Line, "reason", first.Reason)
 			}
 
 			rulesets = append(rulesets, rs)
@@ -199,7 +202,8 @@ func (l *Library) load() error {
 		}
 	}
 
-	next := &snapshot{rulesets: rulesets, engine: engine.New(rules, l.namer, l.log), hosts: domains.NewSet(hosts)}
+	blocklist := hostList.Build()
+	next := &snapshot{rulesets: rulesets, engine: engine.New(rules, blocklist, l.namer, l.log), hosts: domains.NewSet(hosts), hostList: blocklist}
 	if previous := l.current.Load(); previous != nil {
 		now := l.now()
 		for _, r := range previous.retired {
@@ -228,41 +232,15 @@ func (l *Library) load() error {
 	return nil
 }
 
-// fingerprint hashes the name and contents of every file the sources would read.
+// fingerprint hashes what identifies every file the sources would read.
 func (l *Library) fingerprint() []byte {
 	hash := sha256.New()
 	for _, source := range l.sources {
-		files, err := source.Files()
-		for _, file := range files {
-			if err = hashFile(hash, file); err != nil {
-				break
-			}
-		}
-
 		// A file that can't be read is hashed as its error, so the load that fails on it is tried, and logged, once.
-		if err != nil {
+		if err := source.Fingerprint(hash); err != nil {
 			fmt.Fprintf(hash, "%v\x00", err)
 		}
 	}
 
 	return hash.Sum(nil)
-}
-
-// hashFile writes file's name, size and contents to w.
-func hashFile(w io.Writer, file string) error {
-	f, err := os.Open(file)
-	if err != nil {
-		return err
-	}
-
-	defer f.Close()
-	info, err := f.Stat()
-	if err != nil {
-		return err
-	}
-
-	fmt.Fprintf(w, "%s\x00%d\x00", file, info.Size())
-	_, err = io.Copy(w, f)
-
-	return err
 }

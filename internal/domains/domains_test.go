@@ -56,3 +56,47 @@ func TestRegistrable(t *testing.T) {
 		}
 	}
 }
+
+func TestBlocklist(t *testing.T) {
+	b := NewBlocklistBuilder()
+	first, second := b.NewList(), b.NewList()
+	b.Add(first, "Ads.Example.com.", BlockName)
+	b.Add(first, "tracker.example.net", BlockSubdomains)
+	b.Add(first, "ok.tracker.example.net", Allow)
+	b.Add(second, "ads.example.com", BlockName)
+	b.Add(second, "ads.example.com", BlockSubdomains)
+	b.Add(second, "example.org", BlockSubdomains)
+	b.NameList(first, "First")
+	b.NameList(second, "Second")
+	list := b.Build()
+
+	if got, want := list.Len(), 5; got != want {
+		t.Errorf("Len() = %d, want %d, the repeated entry once", got, want)
+	}
+
+	tests := []struct {
+		host   string
+		want   Entry
+		wantOK bool
+	}{
+		{host: "ads.example.com", want: Entry{Name: "ads.example.com", Kind: BlockName, List: "First"}, wantOK: true},
+		{host: "ADS.example.com.", want: Entry{Name: "ads.example.com", Kind: BlockName, List: "First"}, wantOK: true},
+		{host: "x.ads.example.com", want: Entry{Name: "ads.example.com", Kind: BlockSubdomains, List: "Second"}, wantOK: true},
+		{host: "a.b.tracker.example.net", want: Entry{Name: "tracker.example.net", Kind: BlockSubdomains, List: "First"}, wantOK: true},
+		{host: "ok.tracker.example.net", want: Entry{Name: "ok.tracker.example.net", Kind: Allow, List: "First"}, wantOK: true},
+		{host: "a.ok.tracker.example.net", want: Entry{Name: "ok.tracker.example.net", Kind: Allow, List: "First"}, wantOK: true},
+		{host: "example.org", want: Entry{Name: "example.org", Kind: BlockSubdomains, List: "Second"}, wantOK: true},
+		{host: "example.com"},
+		{host: "ads.example.community"},
+		{host: strings.Repeat("a.", 127) + "example.org"},
+	}
+	for _, tt := range tests {
+		if got, ok := list.Find(tt.host); got != tt.want || ok != tt.wantOK {
+			t.Errorf("Find(%q) = %+v, %v, want %+v, %v", tt.host, got, ok, tt.want, tt.wantOK)
+		}
+	}
+
+	if _, ok := (*Blocklist)(nil).Find("ads.example.com"); ok {
+		t.Error("nil Blocklist Find(ads.example.com) = true, want false")
+	}
+}

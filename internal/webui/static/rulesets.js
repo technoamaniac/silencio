@@ -1,4 +1,4 @@
-// Rulesets (admin only): what is loaded, whether the latest changes loaded, where remote rulesets come from and how their last download went, and a way to check whether a domain is intercepted, and by which list.
+// Rulesets (admin only): what is loaded, whether the latest changes loaded, where remote rulesets come from and how their last download went, and a way to check whether a domain is blocked or intercepted, and by which list.
 import { ago, boot, fetchAuthed, getJSON, h, icon, number } from "/shared.js";
 
 const { ok } = await boot("rulesets", { admin: true });
@@ -62,20 +62,21 @@ function show(sets, subs) {
       h("span", { class: "source-chip" }, set.source === "remote" ? "remote" : "local"),
       number(set.hosts),
       set.skipped,
+      set.skippedCount,
       byKey.get(set.key),
       set.stale,
     ),
   );
   for (const sub of subs ?? []) {
-    if (!loaded.has(sub.key)) rows.push(row(h("strong", {}, "Not loaded yet"), h("span", { class: "source-chip" }, "remote"), "0", [], sub));
+    if (!loaded.has(sub.key)) rows.push(row(h("strong", {}, "Not loaded yet"), h("span", { class: "source-chip" }, "remote"), "0", [], 0, sub));
   }
 
   list.replaceChildren(...(rows.length ? rows : [h("p", { class: "muted" }, "No rulesets are loaded, so silencio isn't filtering any site.")]));
 }
 
-// row is one ruleset: its name and source, how many sites it covers and, for the admin, its remote ruleset; what needs a look is one line that opens to the details.
-function row(name, tag, hosts, skipped, sub, stale = []) {
-  const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+// row is one ruleset: its name and source, how many sites it covers and, for the admin, its remote ruleset; what needs a look is one line that opens to the details, where skipped holds the first few of the skippedCount lines ignored.
+function row(name, tag, hosts, skipped, skippedCount, sub, stale = []) {
+  const plural = (n, one, many) => `${number(n)} ${n === 1 ? one : many}`;
   const issues = [];
   if (sub?.error) issues.push({ summary: "Last update failed", chip: "Update failed", lines: [h("li", {}, h("span", { class: "reason" }, sub.error))] });
   if (stale.length) {
@@ -85,15 +86,15 @@ function row(name, tag, hosts, skipped, sub, stale = []) {
       lines: stale.map((rule) => h("li", {}, h("span", { class: "muted" }, `Line ${rule.line}`), h("code", {}, rule.text), h("span", { class: "reason" }, `in ${number(rule.runs)} replies`))),
     });
   }
-  if (skipped.length) {
+  if (skippedCount) {
     const shown = skipped.slice(0, 5);
     issues.push({
-      summary: `${plural(skipped.length, "line", "lines")} ignored`,
-      chip: `${plural(skipped.length, "line", "lines")} ignored`,
+      summary: `${plural(skippedCount, "line", "lines")} ignored`,
+      chip: `${plural(skippedCount, "line", "lines")} ignored`,
       quiet: true,
       lines: [
         ...shown.map((line) => h("li", {}, h("span", { class: "muted" }, `Line ${line.line}`), h("code", {}, line.text), h("span", { class: "reason" }, line.reason))),
-        skipped.length > shown.length ? h("li", { class: "muted" }, `${skipped.length - shown.length} more…`) : null,
+        skippedCount > shown.length ? h("li", { class: "muted" }, `${number(skippedCount - shown.length)} more…`) : null,
       ],
     });
   }
@@ -129,44 +130,42 @@ function row(name, tag, hosts, skipped, sub, stale = []) {
 }
 
 checkNow.addEventListener("click", async () => {
-  const since = new Date();
   checkNow.disabled = true;
-  label.textContent = "Updating…";
   message.textContent = "";
-  try {
-    const response = await fetchAuthed("/api/rulesets/refresh", { method: "POST", signal: AbortSignal.timeout?.(5 * 60 * 1000) });
-    if (response.status === 202) {
-      message.textContent = "An update was already running. This list refreshes when it finishes.";
-      await waitForCheck(since);
-    } else if (response.ok) {
-      const { subs, status } = await load();
-      const failed = subs?.filter((sub) => sub.error).length ?? 0;
-      // A mistake in a file has its own warning, and each failed download shows on its ruleset.
-      if (status?.error) message.textContent = "";
-      else message.textContent = failed ? `Updated. ${failed === 1 ? "1 download" : `${failed} downloads`} failed.` : "Updated. Every ruleset is up to date.";
-    } else {
-      message.textContent = response.status === 401 ? "Your session ended. Sign in again to update." : "Couldn't start an update.";
-    }
-  } catch {
-    message.textContent = "The update took too long to answer. Reload the page to see how it went.";
+  const response = await fetchAuthed("/api/rulesets/refresh", { method: "POST" }).catch(() => null);
+  if (!response?.ok) {
+    message.textContent = response?.status === 401 ? "Your session ended. Sign in again to update." : "Couldn't start an update.";
+    checkNow.disabled = false;
+
+    return;
   }
 
-  label.textContent = "Update rulesets";
-  checkNow.disabled = false;
+  await waitForUpdate();
 });
 
-if (ok) await load();
+if (ok && (await load()).status?.updating) await waitForUpdate();
 
-// waitForCheck reloads the list every two seconds until every URL was checked after since, for at most a minute.
-async function waitForCheck(since) {
-  for (let i = 0; i < 30; i++) {
+// waitForUpdate shows an update as running until the status says it finished, then shows the rulesets and how the downloads went.
+async function waitForUpdate() {
+  checkNow.disabled = true;
+  label.textContent = "Updating…";
+  let status;
+  do {
     await new Promise((resolve) => setTimeout(resolve, 2000));
-    const { subs } = await load();
-    if (!subs || subs.every((sub) => sub.lastChecked && new Date(sub.lastChecked) >= since)) return;
-  }
+    status = await getJSON("/api/rulesets/status").catch(() => null);
+  } while (status?.updating);
+
+  const { subs } = await load();
+  const failed = subs?.filter((sub) => sub.error).length ?? 0;
+  // A mistake in a file has its own warning, and each failed download shows on its ruleset.
+  if (!status) message.textContent = "Couldn't tell how the update went. Reload the page to see.";
+  else if (status.error) message.textContent = "";
+  else message.textContent = failed ? `Updated. ${failed === 1 ? "1 download" : `${failed} downloads`} failed.` : "Updated. Every ruleset is up to date.";
+  label.textContent = "Update rulesets";
+  checkNow.disabled = false;
 }
 
-// checkForm lets anyone type a domain and see whether silencio intercepts it, and which rulesets say so.
+// checkForm lets anyone type a domain and see whether silencio blocks or intercepts it, and which rulesets say so.
 function checkForm() {
   const input = h("input", { class: "input", type: "search", name: "host", placeholder: "Check a site, e.g. ads.example.com", "aria-label": "Site to check", autocomplete: "off", autocapitalize: "none", spellcheck: "false", required: true });
   const result = h("div", { role: "status" });
@@ -186,20 +185,16 @@ function checkForm() {
     pending = new AbortController();
     try {
       const found = await getJSON(`/api/check?${new URLSearchParams({ host })}`, { signal: pending.signal });
+      const note = (text, items) => h("div", { class: "note warn" }, icon("warn"), h("div", {}, h("p", {}, h("strong", {}, found.host), text), h("ul", { class: "matches" }, ...items)));
       result.replaceChildren(
-        found.intercepted
-          ? h(
-              "div",
-              { class: "note warn" },
-              icon("warn"),
-              h(
-                "div",
-                {},
-                h("p", {}, h("strong", {}, found.host), " is filtered by silencio."),
-                h("ul", { class: "matches" }, ...found.matches.map((m) => h("li", {}, h("strong", {}, m.list), m.entry === found.host ? "" : ` lists ${m.entry}, which covers it`))),
-              ),
-            )
-          : h("div", { class: "note ok" }, icon("ok"), h("p", {}, h("strong", {}, found.host), " isn't in any ruleset, so silencio leaves it alone.")),
+        found.blocked
+          ? note(" is blocked, so devices can't reach it.", [h("li", {}, h("strong", {}, found.blocked.list), " blocks it with ", h("code", {}, found.blocked.entry))])
+          : found.intercepted
+            ? note(
+                " is filtered by silencio.",
+                found.matches.map((m) => h("li", {}, h("strong", {}, m.list), m.entry === found.host ? "" : ` lists ${m.entry}, which covers it`)),
+              )
+            : h("div", { class: "note ok" }, icon("ok"), h("p", {}, h("strong", {}, found.host), " isn't in any ruleset, so silencio leaves it alone.")),
       );
     } catch (err) {
       if (err.name !== "AbortError") result.replaceChildren(h("p", { class: "note warn" }, icon("warn"), h("p", {}, err.status === 400 ? "Enter a site such as example.com." : "Couldn't check that site.")));

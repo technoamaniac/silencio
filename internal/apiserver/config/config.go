@@ -23,8 +23,7 @@ type Config struct {
 	DataDir               string           `env:"SILENCIO_DATA" envDefault:"data" usage:"directory for the root CA and learned state"`
 	CAName                string           `env:"SILENCIO_CA_NAME" usage:"name shown in the root certificate, to tell several silencios apart, which anyone who downloads the certificate can read; used only when the root is created, at most 48 characters (empty: this host's name)"`
 	RulesetDir            string           `env:"SILENCIO_RULESETS" envDefault:"rulesets" usage:"directory of ruleset files (*.txt)"`
-	RemoteRulesets        []string         `env:"SILENCIO_REMOTE_RULESETS" usage:"https:// URLs of ruleset files to download and keep up to date, comma-separated; they are loaded after the files in SILENCIO_RULESETS"`
-	TrustedRemoteRulesets []string         `env:"SILENCIO_TRUSTED_REMOTE_RULESETS" usage:"https:// URLs of rulesets downloaded like SILENCIO_REMOTE_RULESETS whose rules may also edit response bodies, comma-separated; only list sources you trust to change what sites show"`
+	RemoteRulesets        []string         `env:"SILENCIO_REMOTE_RULESETS" usage:"https:// URLs of lists of sites to block at DNS, as hosts files, plain domains or ||domain^ lines, to download and keep up to date, comma-separated"`
 	RemoteRefreshInterval time.Duration    `env:"SILENCIO_REMOTE_REFRESH_INTERVAL" envDefault:"24h" usage:"how often remote rulesets are checked for changes, at least 1h"`
 	AllowedClients        iprange.Set      `env:"SILENCIO_ALLOWED_CLIENTS" usage:"the only client addresses served, comma-separated IPs or CIDRs (empty: private, link-local and loopback ranges and the /64 of SILENCIO_IPV6); 0.0.0.0/0,::/0 serves everyone"`
 	ProxyAddr             string           `env:"SILENCIO_LISTEN_HTTPS" envDefault:":443" usage:"address for intercepted HTTPS"`

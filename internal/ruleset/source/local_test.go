@@ -17,7 +17,7 @@ func TestLocalLoad(t *testing.T) {
 	}
 
 	source := RulesetSource(LocalRuleset{Path: dir})
-	loaded, err := source.Load(ruleset.NewLoader(nil))
+	loaded, err := source.Load(ruleset.NewLoader(nil), nil)
 	if err != nil || len(loaded) != 2 {
 		t.Fatalf("Load() = %d rulesets, %v, want the two *.txt files", len(loaded), err)
 	}

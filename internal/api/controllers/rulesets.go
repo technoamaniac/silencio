@@ -43,13 +43,14 @@ func (c *Rulesets) list(w http.ResponseWriter, req *http.Request) {
 		Runs int64  `json:"runs"`
 	}
 	type rulesetInfo struct {
-		Name    string        `json:"name"`
-		Key     string        `json:"key"`
-		Source  string        `json:"source"`
-		Rules   int           `json:"rules"`
-		Hosts   int           `json:"hosts"`
-		Skipped []skippedLine `json:"skipped"`
-		Stale   []staleRule   `json:"stale"`
+		Name         string        `json:"name"`
+		Key          string        `json:"key"`
+		Source       string        `json:"source"`
+		Rules        int           `json:"rules"`
+		Hosts        int           `json:"hosts"`
+		SkippedCount int           `json:"skippedCount"`
+		Skipped      []skippedLine `json:"skipped"` // The first few of SkippedCount.
+		Stale        []staleRule   `json:"stale"`
 	}
 
 	loaded, err := c.service.GetLoaded(req.Context())
@@ -72,7 +73,11 @@ func (c *Rulesets) list(w http.ResponseWriter, req *http.Request) {
 
 	list := []rulesetInfo{}
 	for _, rs := range loaded.Rulesets {
-		info := rulesetInfo{Name: rs.Name, Key: rs.Key, Source: cmp.Or(rs.Source, source.LocalName), Rules: len(rs.Rules), Hosts: rs.Domains.Len(), Skipped: []skippedLine{}, Stale: []staleRule{}}
+		// A host list's entries are its rules and the sites it names.
+		info := rulesetInfo{
+			Name: rs.Name, Key: rs.Key, Source: cmp.Or(rs.Source, source.LocalName), Rules: len(rs.Rules) + rs.Entries, Hosts: rs.Domains.Len() + rs.Entries,
+			SkippedCount: rs.SkippedCount, Skipped: []skippedLine{}, Stale: []staleRule{},
+		}
 		for _, skipped := range rs.Skipped {
 			info.Skipped = append(info.Skipped, skippedLine{Line: skipped.Line, Text: skipped.Text, Reason: skipped.Reason})
 		}
@@ -102,7 +107,8 @@ func (c *Rulesets) status(w http.ResponseWriter, req *http.Request) {
 	writeJSON(w, struct {
 		LoadedAt time.Time `json:"loadedAt"`
 		Error    string    `json:"error,omitempty"`
-	}{status.LoadedAt.UTC(), text})
+		Updating bool      `json:"updating"`
+	}{status.LoadedAt.UTC(), text, status.Updating})
 }
 
 // check says whether silencio intercepts a domain and which rulesets make it do so.
@@ -123,11 +129,17 @@ func (c *Rulesets) check(w http.ResponseWriter, req *http.Request) {
 		matches = append(matches, match{List: m.List, Entry: m.Entry})
 	}
 
+	var blocked *match
+	if checked.Blocked != nil {
+		blocked = &match{List: checked.Blocked.List, Entry: checked.Blocked.Entry}
+	}
+
 	writeJSON(w, struct {
 		Host        string  `json:"host"`
 		Intercepted bool    `json:"intercepted"`
 		Matches     []match `json:"matches"`
-	}{checked.Host, len(matches) > 0, matches})
+		Blocked     *match  `json:"blocked,omitempty"`
+	}{checked.Host, len(matches) > 0, matches, blocked})
 }
 
 // listRemote reports how each remote ruleset was last downloaded; its URL can hold an access token, so only the admin sees it.
@@ -156,22 +168,15 @@ func (c *Rulesets) listRemote(w http.ResponseWriter, req *http.Request) {
 	writeJSON(w, list)
 }
 
-// refresh downloads every remote ruleset now, then loads every ruleset file that changed, and answers once done, or 202 if a download was already running; the SameSite=Strict session cookie keeps other sites from calling it.
+// refresh asks for every remote ruleset to be downloaded and every changed file loaded, answering 202 at once, as the status says when it is done; the SameSite=Strict session cookie keeps other sites from calling it.
 func (c *Rulesets) refresh(w http.ResponseWriter, req *http.Request) {
-	started, err := c.service.RefreshRulesets(req.Context())
-	if err != nil {
+	if err := c.service.RefreshRulesets(req.Context()); err != nil {
 		fail(w, req, c.log, err, "could not update the rulesets")
 
 		return
 	}
 
-	if !started {
-		w.WriteHeader(http.StatusAccepted)
-
-		return
-	}
-
-	w.WriteHeader(http.StatusNoContent)
+	w.WriteHeader(http.StatusAccepted)
 }
 
 // derefTime is *t in UTC, or the zero time for nil.

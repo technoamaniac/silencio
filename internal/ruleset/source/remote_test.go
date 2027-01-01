@@ -6,23 +6,23 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/technoamaniac/silencio/internal/domains"
 	"github.com/technoamaniac/silencio/internal/ruleset"
-	"github.com/technoamaniac/silencio/internal/transform"
-	"github.com/technoamaniac/silencio/internal/transform/jsonbody"
 )
 
-func TestRemoteRulesetLoadNamesRulesetsWithoutTheirURL(t *testing.T) {
+func TestRemoteRulesetLoad(t *testing.T) {
 	dir := t.TempDir()
 	for name, body := range map[string]string{
-		"secret-token-1a2b3c4d.txt": "||tracker.example.net^\n",
-		"titled-5e6f7a8b.txt":       "! Title: Shared list\n||other.example.org^\n",
+		"secret-token-1a2b3c4d.txt": "||tracker.example.net^\n||tracker.example.net/path\n",
+		"titled-5e6f7a8b.txt":       "# Title: Shared list\n0.0.0.0 other.example.org\n",
 	} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
 
-	loaded, err := RemoteRuleset{Path: dir}.Load(ruleset.NewLoader(nil))
+	hosts := domains.NewBlocklistBuilder()
+	loaded, err := RemoteRuleset{Path: dir}.Load(ruleset.NewLoader(nil), hosts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -30,37 +30,20 @@ func TestRemoteRulesetLoadNamesRulesetsWithoutTheirURL(t *testing.T) {
 	var got []string
 	for _, rs := range loaded {
 		got = append(got, rs.Name+" ("+rs.Source+", "+rs.Key+")")
+		if len(rs.Rules) != 0 || rs.Entries != 1 {
+			t.Errorf("Load() ruleset %s = %d rules, %d entries, want no rules and 1 entry", rs.Key, len(rs.Rules), rs.Entries)
+		}
 	}
 
 	want := []string{"Remote ruleset 1a2b3c4d (remote, secret-token-1a2b3c4d)", "Shared list (remote, titled-5e6f7a8b)"}
 	if !slices.Equal(got, want) {
 		t.Errorf("Load() = %q, want %q", got, want)
 	}
-}
 
-func TestRemoteRulesetLoadKeepsBodyEditsOnlyFromTrustedRulesets(t *testing.T) {
-	dir := t.TempDir()
-	const body = "||www.example.com/api/$json-prune=keys=ads\n||ads.example.com^\n"
-	for _, name := range []string{"trusted-1a2b3c4d.txt", "other-5e6f7a8b.txt"} {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	registry := transform.NewRegistry()
-	jsonbody.Register(registry)
-
-	source := RemoteRuleset{Path: dir, IsTrusted: func(key string) bool { return key == "trusted-1a2b3c4d" }}
-	loaded, err := source.Load(ruleset.NewLoader(registry))
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// Rules kept and lines skipped: the untrusted ruleset keeps its blocking rule and skips its body edit.
-	want := map[string][2]int{"trusted-1a2b3c4d": {2, 0}, "other-5e6f7a8b": {1, 1}}
-	for _, rs := range loaded {
-		if got := [2]int{len(rs.Rules), len(rs.Skipped)}; got != want[rs.Key] {
-			t.Errorf("ruleset %s = %d rules and %d skipped, want %v", rs.Key, got[0], got[1], want[rs.Key])
+	blocklist := hosts.Build()
+	for host, list := range map[string]string{"a.tracker.example.net": "Remote ruleset 1a2b3c4d", "other.example.org": "Shared list"} {
+		if entry, ok := blocklist.Find(host); !ok || entry.List != list {
+			t.Errorf("Find(%q) after Load() = %+v, %v, want listed by %q", host, entry, ok, list)
 		}
 	}
 }

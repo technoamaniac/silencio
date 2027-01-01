@@ -17,7 +17,6 @@ import (
 	"github.com/technoamaniac/silencio/internal/auth"
 	"github.com/technoamaniac/silencio/internal/certauthority"
 	"github.com/technoamaniac/silencio/internal/db"
-	"github.com/technoamaniac/silencio/internal/library"
 	"github.com/technoamaniac/silencio/internal/limiter"
 	"github.com/technoamaniac/silencio/internal/models"
 	"github.com/technoamaniac/silencio/internal/services"
@@ -69,8 +68,8 @@ func (fakeServices) GetStaleRules(ctx context.Context) ([]*rulesets.StaleRule, e
 	return nil, requireAdmin(ctx)
 }
 
-func (fakeServices) GetReloadStatus(ctx context.Context) (*library.Status, error) {
-	return &library.Status{}, requireAdmin(ctx)
+func (fakeServices) GetReloadStatus(ctx context.Context) (*rulesets.ReloadStatus, error) {
+	return &rulesets.ReloadStatus{}, requireAdmin(ctx)
 }
 
 func (fakeServices) CheckHost(ctx context.Context, host string) (*rulesets.Check, error) {
@@ -81,8 +80,8 @@ func (fakeServices) GetRemoteRulesets(ctx context.Context) ([]*models.RemoteRule
 	return nil, requireAdmin(ctx)
 }
 
-func (fakeServices) RefreshRulesets(ctx context.Context) (bool, error) {
-	return true, requireAdmin(ctx)
+func (fakeServices) RefreshRulesets(ctx context.Context) error {
+	return requireAdmin(ctx)
 }
 
 func (fakeServices) Subscribe(ctx context.Context, _ int64) (*activity.Subscription, error) {

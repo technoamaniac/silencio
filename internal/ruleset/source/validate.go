@@ -36,7 +36,11 @@ func Validate(out io.Writer, loader *ruleset.Loader, paths ...string) error {
 				fmt.Fprintf(out, "%s: line %d %q: skipped: %s\n", file, skipped.Line, skipped.Text, skipped.Reason)
 			}
 
-			problems += len(rs.Skipped)
+			if more := rs.SkippedCount - len(rs.Skipped); more > 0 {
+				fmt.Fprintf(out, "%s: %s more skipped\n", file, count(more, "line"))
+			}
+
+			problems += rs.SkippedCount
 		}
 	}
 

@@ -1,4 +1,4 @@
-// Package domains matches host names against domains and holds the set of domains silencio owns.
+// Package domains matches host names against domains: the set of domains silencio owns, and the blocklist of those blocked at DNS.
 package domains
 
 import (

@@ -1,6 +1,6 @@
 # Rulesets
 
-A ruleset is an adblock-style filter list: one rule per line, `!` for comments. Existing network filter lists work as they are, and silencio adds modifiers that edit response bodies. See [examples/rulesets/example.txt](../examples/rulesets/example.txt).
+A local ruleset is an adblock-style filter list: one rule per line, `!` for comments. Existing network filter lists work as they are, and silencio adds modifiers that edit response bodies. See [examples/rulesets/example.txt](../examples/rulesets/example.txt). Remote rulesets are simpler: see [Remote rulesets](#remote-rulesets).
 
 ```
 ! Title: Example
@@ -37,8 +37,6 @@ Each rule's pattern is matched against the full URL, such as `https://api.exampl
 
 Rules that edit bodies must start with `||host`, so they only ever touch that host, and should name the exact path: the same field numbers mean different things on different endpoints.
 
-Only local rulesets and remote ones in `SILENCIO_TRUSTED_REMOTE_RULESETS` may edit bodies, since an edit changes what a site shows; a body edit in any other remote ruleset is skipped and reported.
-
 ## Modifiers
 
 Modifiers follow the last `$`, separated by commas. Escape a literal `,` or `$` in a value as `\,` or `\$`. Lists inside a value use `|`, and options use `key=value` separated by `;`.
@@ -55,12 +53,25 @@ Modifiers follow the last `$`, separated by commas. Escape a literal `,` or `$` 
 
 A hostname comes from the reverse DNS lookup silencio makes for each device, so a hostname rule applies once that lookup has an answer and never to a device whose network gives it no name; use its address for those.
 
+## Remote rulesets
+
+A remote ruleset, downloaded from a URL in `SILENCIO_REMOTE_RULESETS`, is a list of sites to block at DNS. It never makes silencio decrypt a site, so only local rulesets decide what is decrypted.
+
+| Line                                                     | Effect                                                               |
+| -------------------------------------------------------- | -------------------------------------------------------------------- |
+| `0.0.0.0 ads.example.com`, also `127.0.0.1`, `::`, `::1` | blocks that name, not its subdomains                                 |
+| `ads.example.com`                                        | blocks that name, not its subdomains                                 |
+| `\|\|example.com^`                                       | blocks the domain and its subdomains                                 |
+| `@@\|\|example.com^`                                     | keeps any ruleset from blocking the domain and its subdomains at DNS |
+
+`#` and `!` start comments, and `# Title:` or `! Title:` names the list. Every other line, such as a path, a `$` option, a cosmetic rule or a hosts line pointing at a real address, is skipped and counted. A list may hold millions of sites: silencio keeps a 64-bit hash of each name, not the name, about 16 bytes each. A download that lists no sites keeps the previous copy.
+
 ## Checking rules
 
 The rulesets page flags a body-editing rule that ran 20+ times in 7 days and removed nothing: the site probably changed, so capture a response and update the rule. An edited rule's counts start from zero.
 
 ## Errors and skipped lines
 
-- **Skipped and reported:** standard syntax silencio doesn't support, as ad blockers do with syntax they don't know. This covers cosmetic rules (`##`), regular-expression rules (`/…/`), and modifiers such as `$third-party` or `$script` that a proxy can't evaluate. A blocking rule anchored on a public suffix, such as `||co.uk^`, is skipped too, because silencio would have to decrypt every site under it, and so is a body edit in a remote ruleset that isn't trusted.
+- **Skipped and reported:** standard syntax silencio doesn't support, as ad blockers do with syntax they don't know. This covers cosmetic rules (`##`), regular-expression rules (`/…/`), and modifiers such as `$third-party` or `$script` that a proxy can't evaluate. A blocking rule anchored on a public suffix, such as `||co.uk^`, is skipped too, because silencio would have to decrypt or block every site under it.
 - **Errors that stop the load:** a misused silencio modifier, such as a bad field path, an unknown option or a body rule without `||host`.
 - **At runtime:** if a body can't be decoded or a modifier fails on it, the original response is forwarded and a warning is logged.

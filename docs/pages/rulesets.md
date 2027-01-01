@@ -4,13 +4,13 @@ The rulesets silencio has loaded, where each came from, and whether they work. T
 
 ## Each ruleset
 
-- **local** or **remote:** a file in your `rulesets/` folder, or a list downloaded from a URL in `SILENCIO_REMOTE_RULESETS`.
-- **Sites:** how many sites it makes silencio filter.
+- **local** or **remote:** a file in your `rulesets/` folder, or a list of sites to block downloaded from a URL in `SILENCIO_REMOTE_RULESETS`. Remote lists only block whole sites; only local rulesets can look inside a site's traffic.
+- **Sites:** how many sites it makes silencio filter or block.
 - **Updated … ago:** when a remote ruleset was last downloaded.
 - **A chip beside the name** when something needs a look; tap it for details:
   - **Update failed:** the last download didn't work, so the previous copy is still used.
   - **N rules may be broken:** cleaning rules that ran all week and removed nothing, usually because the site changed what it sends.
-  - **N lines ignored** (grey): lines silencio doesn't support, skipped so the rest still loads.
+  - **N lines ignored** (grey): lines silencio doesn't support, skipped so the rest still loads. In a remote list, that is every line that isn't a whole site, such as a path or a `$` option.
 
 ## Changes and updates
 
@@ -19,4 +19,4 @@ The rulesets silencio has loaded, where each came from, and whether they work. T
 
 ## Check a site
 
-Enter a site to see whether silencio filters it, and which ruleset names it, directly or through a parent domain.
+Enter a site to see whether silencio blocks or filters it, and which ruleset names it, directly or through a parent domain.

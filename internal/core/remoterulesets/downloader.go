@@ -1,4 +1,4 @@
-// Package remoterulesets keeps the rulesets named by URL downloaded and up to date, and remembers in the database how each check went.
+// Package remoterulesets keeps the host lists named by URL downloaded and up to date, and remembers in the database how each check went.
 package remoterulesets
 
 import (
@@ -17,56 +17,51 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/technoamaniac/silencio/internal/atomicfile"
 	"github.com/technoamaniac/silencio/internal/db"
+	"github.com/technoamaniac/silencio/internal/domains"
 	"github.com/technoamaniac/silencio/internal/models"
 	"github.com/technoamaniac/silencio/internal/ruleset"
 )
 
 const (
-	maxBytes     = 8 << 20
-	fetchTimeout = 30 * time.Second
+	// defaultMaxBytes leaves room for the largest lists, which hold millions of hosts.
+	defaultMaxBytes = 256 << 20
+	// fetchTimeout is long enough to download defaultMaxBytes over a slow line.
+	fetchTimeout = 5 * time.Minute
 )
+
+// errUnchanged stops saving a download that is the same as the saved copy.
+var errUnchanged = errors.New("unchanged")
 
 // Config holds what a Downloader needs; Client and Log default to sensible values when nil.
 type Config struct {
-	URLs        []string
-	TrustedURLs []string        // Downloaded like URLs, and the only remote rulesets whose rules may edit response bodies.
-	Dir         string          // Where the downloaded files are kept as <name>-<hash>.txt.
-	Loader      *ruleset.Loader // Rejects a download that isn't a valid ruleset, so it never replaces a working copy.
-	DB          *db.Client
-	Client      *http.Client
-	Log         *slog.Logger
+	URLs   []string
+	Dir    string // Where the downloaded files are kept as <name>-<hash>.txt.
+	DB     *db.Client
+	Client *http.Client
+	Log    *slog.Logger
 }
 
 // Downloader downloads each URL into Dir and records how each check went; it is safe for concurrent use.
 type Downloader struct {
 	cfg      *Config
 	now      func() time.Time
-	updating atomic.Bool     // Set while a pass runs, so two passes never write the same files.
-	urls     []string        // URLs and TrustedURLs.
-	trusted  map[string]bool // The keys of TrustedURLs.
+	maxBytes int64 // The largest download saved.
 }
 
-// New returns a Downloader and forgets the saved copies of URLs no longer listed, failing if a URL isn't HTTPS, since a ruleset can make silencio decrypt hosts and must not be tampered with in transit.
+// New returns a Downloader and forgets the saved copies of URLs no longer listed, failing if a URL isn't HTTPS, since a list decides which sites are blocked and must not be tampered with in transit.
 func New(ctx context.Context, cfg *Config) (*Downloader, error) {
-	urls := slices.Concat(cfg.URLs, cfg.TrustedURLs)
-	for i, raw := range urls {
+	for i, raw := range cfg.URLs {
 		if u, err := url.Parse(raw); err != nil || u.Scheme != "https" || u.Host == "" {
 			return nil, fmt.Errorf("remote ruleset %q: use an https:// URL", raw)
 		}
 
-		if slices.Contains(urls[:i], raw) {
+		if slices.Contains(cfg.URLs[:i], raw) {
 			return nil, fmt.Errorf("remote ruleset %q is listed twice", raw)
 		}
-	}
-
-	trusted := make(map[string]bool, len(cfg.TrustedURLs))
-	for _, raw := range cfg.TrustedURLs {
-		trusted[keyFor(raw)] = true
 	}
 
 	if cfg.Client == nil {
@@ -90,7 +85,7 @@ func New(ctx context.Context, cfg *Config) (*Downloader, error) {
 		return nil, err
 	}
 
-	d := &Downloader{cfg: cfg, now: time.Now, urls: urls, trusted: trusted}
+	d := &Downloader{cfg: cfg, now: time.Now, maxBytes: defaultMaxBytes}
 	if err := d.sync(ctx); err != nil {
 		return nil, err
 	}
@@ -98,30 +93,18 @@ func New(ctx context.Context, cfg *Config) (*Downloader, error) {
 	return d, nil
 }
 
-// IsTrusted reports whether the remote ruleset saved under key came from TrustedURLs, so its rules may edit response bodies.
-func (d *Downloader) IsTrusted(key string) bool {
-	return d.trusted[key]
-}
-
-// Refresh downloads every URL once; a URL that fails keeps its previous copy.
-// It returns false, downloading nothing, while another Refresh is still running.
-func (d *Downloader) Refresh(ctx context.Context) bool {
-	if !d.updating.CompareAndSwap(false, true) {
-		return false
-	}
-
-	defer d.updating.Store(false)
-
+// Refresh downloads every URL once, and must not run twice at once; a URL that fails keeps its previous copy.
+func (d *Downloader) Refresh(ctx context.Context) {
 	stored, err := d.cfg.DB.RemoteRulesets.GetRemoteRulesets(ctx)
 	if err != nil {
 		d.cfg.Log.Warn("could not read remote rulesets", "err", err)
 
-		return true
+		return
 	}
 
 	for _, remote := range stored {
 		err := d.fetch(ctx, remote)
-		// A pass cut short by shutdown or a closed request says nothing about the URL, so it isn't recorded.
+		// A pass cut short by shutdown says nothing about the URL, so it isn't recorded.
 		if ctx.Err() != nil {
 			break
 		}
@@ -137,8 +120,6 @@ func (d *Downloader) Refresh(ctx context.Context) bool {
 			d.cfg.Log.Warn("could not save how a remote ruleset was checked", "key", remote.Key, "err", err)
 		}
 	}
-
-	return true
 }
 
 // sync makes the stored remote rulesets and the saved files match the URLs listed, so a copy left from a URL no longer listed is not loaded and its hosts are not intercepted.
@@ -153,10 +134,10 @@ func (d *Downloader) sync(ctx context.Context) error {
 		byURL[remote.URL] = remote
 	}
 
-	listed := make(map[string]bool, len(d.urls))
+	listed := make(map[string]bool, len(d.cfg.URLs))
 	keep := map[string]bool{}
 	var save []*models.RemoteRuleset
-	for _, raw := range d.urls {
+	for _, raw := range d.cfg.URLs {
 		listed[raw] = true
 		remote, known := byURL[raw]
 		if !known {
@@ -189,6 +170,11 @@ func (d *Downloader) sync(ctx context.Context) error {
 		}
 	}
 
+	// A download cut short by a crash leaves its temporary file, as large as the list.
+	if err := atomicfile.RemoveTemps(d.cfg.Dir); err != nil {
+		return fmt.Errorf("removing unfinished downloads: %w", err)
+	}
+
 	files, err := filepath.Glob(filepath.Join(d.cfg.Dir, "*.txt"))
 	if err != nil {
 		return err
@@ -209,10 +195,10 @@ func (d *Downloader) sync(ctx context.Context) error {
 	return nil
 }
 
-// fetch downloads remote's URL if it changed and saves it, updating remote.
+// fetch downloads remote's URL if it changed and saves it, updating remote; a download that isn't a host list never replaces the saved copy.
 func (d *Downloader) fetch(ctx context.Context, remote *models.RemoteRuleset) error {
 	file := d.file(remote.Key)
-	existing, readErr := os.ReadFile(file)
+	saved, statErr := os.Stat(file)
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, remote.URL, nil)
 	if err != nil {
@@ -220,7 +206,7 @@ func (d *Downloader) fetch(ctx context.Context, remote *models.RemoteRuleset) er
 	}
 
 	// Without the saved copy, ask for the whole file again.
-	if readErr == nil {
+	if statErr == nil {
 		if remote.ETag != "" {
 			req.Header.Set("If-None-Match", remote.ETag)
 		}
@@ -249,36 +235,48 @@ func (d *Downloader) fetch(ctx context.Context, remote *models.RemoteRuleset) er
 		return fmt.Errorf("server answered %s", resp.Status)
 	}
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
-	if err != nil {
+	// The download goes straight to disk and is read back from there, so a list of millions of hosts is never held in memory.
+	var size int64
+	err = atomicfile.WriteFunc(file, 0o644, func(f *os.File) error {
+		sum := sha256.New()
+		n, err := io.Copy(io.MultiWriter(f, sum), io.LimitReader(resp.Body, d.maxBytes+1))
+		size = n
+		switch {
+		case err != nil:
+			return err
+		case size > d.maxBytes:
+			return fmt.Errorf("larger than %d MiB", d.maxBytes>>20)
+		case statErr == nil && saved.Size() == size && hasSum(file, sum.Sum(nil)):
+			return errUnchanged
+		}
+
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
+			return err
+		}
+
+		list, err := ruleset.LoadHostList("remote", f, func(string, domains.Kind) {})
+		switch {
+		case err != nil:
+			return fmt.Errorf("not a list of sites, keeping the previous copy: %w", err)
+		case list.Entries == 0:
+			return errors.New("lists no sites, keeping the previous copy")
+		}
+
+		return nil
+	})
+	unchanged := errors.Is(err, errUnchanged)
+	if err != nil && !unchanged {
 		return err
-	}
-
-	if len(body) > maxBytes {
-		return fmt.Errorf("larger than %d MiB", maxBytes>>20)
-	}
-
-	loader := d.cfg.Loader
-	if !d.IsTrusted(remote.Key) {
-		loader = loader.Untrusted()
-	}
-
-	if _, err := loader.Load("remote", bytes.NewReader(body)); err != nil {
-		return fmt.Errorf("not a valid ruleset, keeping the previous copy: %w", err)
 	}
 
 	remote.ETag, remote.LastModified = resp.Header.Get("ETag"), resp.Header.Get("Last-Modified")
-	if readErr == nil && bytes.Equal(existing, body) {
+	if unchanged {
 		return nil
 	}
 
-	if err := atomicfile.Write(file, body, 0o644); err != nil {
-		return err
-	}
-
 	changed := d.now()
-	remote.LastChanged, remote.Bytes = &changed, int64(len(body))
-	d.cfg.Log.Info("refreshed remote ruleset", "key", remote.Key, "bytes", len(body))
+	remote.LastChanged, remote.Bytes = &changed, size
+	d.cfg.Log.Info("refreshed remote ruleset", "key", remote.Key, "bytes", size)
 
 	return nil
 }
@@ -299,6 +297,22 @@ func keyFor(raw string) string {
 	}
 
 	return safeName(name) + "-" + hex.EncodeToString(sum[:4])
+}
+
+// hasSum reports whether the file at path has the SHA-256 sum.
+func hasSum(path string, sum []byte) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+
+	defer f.Close()
+	hash := sha256.New()
+	if _, err := io.Copy(hash, f); err != nil {
+		return false
+	}
+
+	return bytes.Equal(hash.Sum(nil), sum)
 }
 
 // safeName keeps letters, digits, dashes and underscores, so a URL can't pick a path outside Dir.

@@ -74,8 +74,7 @@ Settings are `SILENCIO_*` variables, read from the environment or a `.env` file.
 | Setting                                  | Default                    | What it does                                                         |
 | ---------------------------------------- | -------------------------- | -------------------------------------------------------------------- |
 | `SILENCIO_RULESETS`                      | `rulesets`                 | Directory of ruleset files (`*.txt`)                                 |
-| `SILENCIO_REMOTE_RULESETS`               | none                       | HTTPS URLs of rulesets to download and keep up to date               |
-| `SILENCIO_TRUSTED_REMOTE_RULESETS`       | none                       | Remote rulesets that may also edit response bodies                   |
+| `SILENCIO_REMOTE_RULESETS`               | none                       | HTTPS URLs of lists of sites to block, kept up to date               |
 | `SILENCIO_REMOTE_REFRESH_INTERVAL`       | `24h`                      | How often remote rulesets are downloaded                             |
 | `SILENCIO_DATA`                          | `data`                     | Root CA and database                                                 |
 | `SILENCIO_CA_NAME`                       | this host's name           | Name in a new root certificate; anyone can read it                   |
@@ -113,7 +112,7 @@ Each page has a guide in [docs/pages/](docs/pages/): [Overview](docs/pages/overv
 - Write them by hand, or use `SILENCIO_REMOTE_RULESETS`. Format: [docs/RULESETS.md](docs/RULESETS.md).
 - A changed file loads within 30 seconds, with no restart; **Update rulesets** on the rulesets page or `kill -HUP` loads it now. An invalid change keeps the old rules, and the rulesets page says why.
 - `silencio validate [file or directory…]` checks rulesets without starting silencio, and exits 1 on any problem. With no arguments it checks the settings and `SILENCIO_RULESETS`.
-- A remote ruleset may only block. Editing response bodies changes what sites show, so only local rulesets and those in `SILENCIO_TRUSTED_REMOTE_RULESETS` may; other lists' body edits are skipped and reported.
+- Remote rulesets are lists of sites to block at DNS: hosts files, plain domains and `||domain^`, with `@@||domain^` exceptions. Other lines are skipped. They never make silencio decrypt a site, and millions of sites are fine.
 - Remote rulesets are saved in `rulesets/remote/`, and how each check went in the database; removing one deletes its saved copy at the next start.
 - To find what a rule should match, set `SILENCIO_CAPTURE_DIR` for a while. Each start saves into its own folder, named for when it started, and deletes folders older than a week. The saved bodies hold account data: keep the directory private and delete them when you're done.
 
@@ -122,7 +121,7 @@ Each page has a guide in [docs/pages/](docs/pages/): [Overview](docs/pages/overv
 - **Local devices only:** by default silencio serves only private, link-local and loopback addresses, plus the IPv6 /64 of `SILENCIO_IPV6`. A port opened to the internet by mistake serves no one there. `SILENCIO_ALLOWED_CLIENTS` replaces this list.
 - **No reaching into your network:** silencio never connects to local addresses on a device's behalf.
 - **No open relay:** HTTPS for a host silencio doesn't intercept is closed. Only a host a reload stopped intercepting in the last hour is passed through unopened, for devices that still have silencio's address for it.
-- **Remote rulesets choose what is decrypted:** anyone who can change one can make silencio intercept a site. Use sources you trust; each reload logs the hosts it starts intercepting.
+- **Only local rulesets choose what is decrypted.** A remote list can only block sites at DNS; each reload logs the hosts it starts intercepting.
 - **Storage a device can't fill:** each hour stores at most 1,000 blocked hosts, 1,000 devices and 1,000 rules, silencio keeps at most 10,000 devices, and the live feed holds the last 2,000 events with long text cut.
 - **No history:** only counts, and each device's hostname and when it was last seen, are stored, in `silencio.db`. The live feed stays in memory.
 - **Root key:** `data/ca-key.pem` can decrypt traffic for every device that trusts it. Keep it private.

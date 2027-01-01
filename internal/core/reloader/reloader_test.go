@@ -3,7 +3,6 @@ package reloader
 import (
 	"bytes"
 	"context"
-	"errors"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -11,6 +10,7 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -58,52 +58,53 @@ func (l *fakeLibrary) signal() {
 	}
 }
 
-// fakeDownloader counts downloads; busy makes Refresh find one already running.
+// fakeDownloader counts downloads; with gate set, each waits for a receive from it to finish.
 type fakeDownloader struct {
 	downloads int
-	busy      bool
+	gate      chan struct{}
 }
 
-func (d *fakeDownloader) Refresh(context.Context) bool {
-	if d.busy {
-		return false
-	}
-
+func (d *fakeDownloader) Refresh(context.Context) {
 	d.downloads++
-
-	return true
+	if d.gate != nil {
+		<-d.gate
+	}
 }
 
 func TestRefresh(t *testing.T) {
-	for _, tt := range []struct {
-		name          string
-		lib           *fakeLibrary
-		busy          bool
-		wantStarted   bool
-		wantDownloads int
-		wantLog       string
-	}{
-		{"unchanged", &fakeLibrary{}, false, true, 1, ""},
-		{"changed", &fakeLibrary{changed: true}, false, true, 1, "reloaded changed rulesets"},
-		{"broken", &fakeLibrary{changed: true, err: errors.New("line 3: broken")}, false, true, 1, "could not reload changed rulesets"},
-		{"download already running", &fakeLibrary{changed: true}, true, false, 0, "reloaded changed rulesets"},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			var logged bytes.Buffer
-			downloader := &fakeDownloader{busy: tt.busy}
-			r := New(&Config{Library: tt.lib, Downloader: downloader, Interval: time.Hour, Log: slog.New(slog.NewTextHandler(&logged, nil))})
+	synctest.Test(t, func(t *testing.T) {
+		var logged bytes.Buffer
+		lib := &fakeLibrary{changed: true}
+		downloader := &fakeDownloader{gate: make(chan struct{})}
+		r := New(&Config{Library: lib, Downloader: downloader, Interval: time.Hour, DownloadInterval: time.Hour, Log: slog.New(slog.NewTextHandler(&logged, nil))})
 
-			// A download already running still lets the local files reload.
-			started := r.Refresh(t.Context())
-			if started != tt.wantStarted || downloader.downloads != tt.wantDownloads || tt.lib.checks != 1 {
-				t.Errorf("Refresh() = %v after %d downloads and %d checks, want %v after %d and 1", started, downloader.downloads, tt.lib.checks, tt.wantStarted, tt.wantDownloads)
-			}
+		ctx, cancel := context.WithCancel(t.Context())
+		var wg sync.WaitGroup
+		wg.Go(func() { r.download(ctx) })
 
-			if !strings.Contains(logged.String(), tt.wantLog) || (tt.wantLog == "" && logged.Len() > 0) {
-				t.Errorf("Refresh() logged %q, want %q", logged.String(), tt.wantLog)
-			}
-		})
-	}
+		// Two asks while the download at the start runs share one more download.
+		synctest.Wait()
+		r.Refresh()
+		r.Refresh()
+		downloader.gate <- struct{}{}
+		synctest.Wait()
+		if !r.IsRefreshing() {
+			t.Error("IsRefreshing() during the download asked for = false, want true")
+		}
+
+		downloader.gate <- struct{}{}
+		synctest.Wait()
+		if r.IsRefreshing() || downloader.downloads != 2 || lib.checks != 2 {
+			t.Errorf("after the download asked for: IsRefreshing() = %v, %d downloads and %d checks, want false, 2 and 2", r.IsRefreshing(), downloader.downloads, lib.checks)
+		}
+
+		if !strings.Contains(logged.String(), "reloaded changed rulesets") {
+			t.Errorf("Refresh() logged %q, want the changed rulesets reloaded", logged.String())
+		}
+
+		cancel()
+		wg.Wait()
+	})
 }
 
 func TestRun(t *testing.T) {

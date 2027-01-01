@@ -26,7 +26,7 @@ const (
 	staleAfterRuns = 20
 )
 
-// Loaded is what silencio has loaded: the rulesets, and how many rules and hosts they hold.
+// Loaded is what silencio has loaded: the rulesets, and how many rules and hosts they hold, a host list's entries counting as both.
 type Loaded struct {
 	Rulesets []*ruleset.Ruleset
 	Rules    int
@@ -40,10 +40,17 @@ type StaleRule struct {
 	Runs       int64 // Responses it ran on.
 }
 
-// Check says which rulesets make silencio intercept Host, none if it passes through.
+// Check says which rulesets make silencio intercept Host, none if it passes through, and which entry blocks it, if one does.
 type Check struct {
 	Host    string
 	Matches []library.Match
+	Blocked *library.Match
+}
+
+// ReloadStatus says how the rulesets in use were loaded, and whether an update asked for is still running.
+type ReloadStatus struct {
+	library.Status
+	Updating bool
 }
 
 // Library is the loaded rulesets, which may change while silencio runs.
@@ -51,6 +58,7 @@ type Library interface {
 	Rulesets() []*ruleset.Ruleset
 	HostCount() int
 	Lookup(host string) []library.Match
+	BlocksHost(host string) (rule.Rule, bool)
 	Status() library.Status
 }
 
@@ -61,7 +69,8 @@ type Flusher interface {
 
 // Refresher downloads the remote rulesets, which it does on a schedule too, then reloads every ruleset whose file changed, which it also does on its own.
 type Refresher interface {
-	Refresh(ctx context.Context) bool // False when a download was already running.
+	Refresh()           // Asks for an update without waiting for it.
+	IsRefreshing() bool // Whether an update asked for hasn't finished.
 }
 
 // Service is what the admin may do with rulesets.
@@ -72,17 +81,17 @@ type Service interface {
 	// GetStaleRules returns the loaded rewrite rules that ran often in the last week but removed nothing, in ruleset order.
 	GetStaleRules(ctx context.Context) ([]*StaleRule, error)
 
-	// GetReloadStatus returns when the rulesets in use were loaded, and why the files couldn't be loaded since, if they couldn't.
-	GetReloadStatus(ctx context.Context) (*library.Status, error)
+	// GetReloadStatus returns when the rulesets in use were loaded, why the files couldn't be loaded since, if they couldn't, and whether an update asked for is running.
+	GetReloadStatus(ctx context.Context) (*ReloadStatus, error)
 
-	// CheckHost says which rulesets intercept host, a domain or a pasted address that is reduced to its host name; it returns an invalid error if that is not a domain.
+	// CheckHost says which rulesets intercept or block host, a domain or a pasted address that is reduced to its host name; it returns an invalid error if that is not a domain.
 	CheckHost(ctx context.Context, host string) (*Check, error)
 
 	// GetRemoteRulesets returns how each remote ruleset was last downloaded, by URL.
 	GetRemoteRulesets(ctx context.Context) ([]*models.RemoteRuleset, error)
 
-	// RefreshRulesets downloads every remote ruleset now, then loads every ruleset file that changed, and reports false if a download was already running.
-	RefreshRulesets(ctx context.Context) (bool, error)
+	// RefreshRulesets asks for every remote ruleset to be downloaded now, then every ruleset file that changed to be loaded, without waiting; GetReloadStatus says when it is done.
+	RefreshRulesets(ctx context.Context) error
 }
 
 type service struct {
@@ -105,7 +114,7 @@ func (s *service) GetLoaded(ctx context.Context) (*Loaded, error) {
 
 	loaded := &Loaded{Rulesets: s.lib.Rulesets(), Hosts: s.lib.HostCount()}
 	for _, rs := range loaded.Rulesets {
-		loaded.Rules += len(rs.Rules)
+		loaded.Rules += len(rs.Rules) + rs.Entries
 	}
 
 	return loaded, nil
@@ -149,14 +158,12 @@ func (s *service) GetStaleRules(ctx context.Context) ([]*StaleRule, error) {
 	return stale, nil
 }
 
-func (s *service) GetReloadStatus(ctx context.Context) (*library.Status, error) {
+func (s *service) GetReloadStatus(ctx context.Context) (*ReloadStatus, error) {
 	if err := auth.RequireAdmin(ctx); err != nil {
 		return nil, err
 	}
 
-	status := s.lib.Status()
-
-	return &status, nil
+	return &ReloadStatus{Status: s.lib.Status(), Updating: s.refresher.IsRefreshing()}, nil
 }
 
 func (s *service) CheckHost(ctx context.Context, host string) (*Check, error) {
@@ -178,7 +185,12 @@ func (s *service) CheckHost(ctx context.Context, host string) (*Check, error) {
 		return nil, fault.Errorf(fault.Invalid, "a domain such as example.com is required")
 	}
 
-	return &Check{Host: host, Matches: s.lib.Lookup(host)}, nil
+	check := &Check{Host: host, Matches: s.lib.Lookup(host)}
+	if r, ok := s.lib.BlocksHost(host); ok {
+		check.Blocked = &library.Match{List: r.Ruleset, Entry: r.Text}
+	}
+
+	return check, nil
 }
 
 func (s *service) GetRemoteRulesets(ctx context.Context) ([]*models.RemoteRuleset, error) {
@@ -189,12 +201,14 @@ func (s *service) GetRemoteRulesets(ctx context.Context) ([]*models.RemoteRulese
 	return s.dbClient.RemoteRulesets.GetRemoteRulesets(ctx)
 }
 
-func (s *service) RefreshRulesets(ctx context.Context) (bool, error) {
+func (s *service) RefreshRulesets(ctx context.Context) error {
 	if err := auth.RequireAdmin(ctx); err != nil {
-		return false, err
+		return err
 	}
 
-	return s.refresher.Refresh(ctx), nil
+	s.refresher.Refresh()
+
+	return nil
 }
 
 // totals returns what the counts saved under name add up to for each key, over the hours from first to last.

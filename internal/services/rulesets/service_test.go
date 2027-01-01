@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -19,7 +20,7 @@ import (
 	"github.com/technoamaniac/silencio/internal/ruleset"
 )
 
-// fakeLibrary holds a ruleset that covers example.com and its subdomains, with a blocking rule and a rewrite rule, and another with two rewrite rules.
+// fakeLibrary holds a ruleset that covers example.com and its subdomains, with a blocking rule and a rewrite rule, and another with two rewrite rules; a host list blocks ads.example.net.
 type fakeLibrary struct{}
 
 func (fakeLibrary) Rulesets() []*ruleset.Ruleset {
@@ -44,6 +45,14 @@ func (fakeLibrary) Lookup(host string) []library.Match {
 	}
 
 	return nil
+}
+
+func (fakeLibrary) BlocksHost(host string) (rule.Rule, bool) {
+	if host == "ads.example.net" {
+		return rule.Rule{Ruleset: "Hosts", Text: "ads.example.net", Action: rule.Abort}, true
+	}
+
+	return rule.Rule{}, false
 }
 
 // Status reports the last reload failing, keeping the rulesets loaded earlier.
@@ -131,17 +140,19 @@ func TestCheckHost(t *testing.T) {
 		input     string
 		host      string
 		intercept bool
+		blocked   *library.Match
 	}{
-		{"a subdomain", "api.example.com", "api.example.com", true},
-		{"a pasted address", "https://Sub.Example.com/path?q=1", "sub.example.com", true},
-		{"a trailing dot", "example.com.", "example.com", true},
-		{"a domain not listed", "example.net", "example.net", false},
+		{"a subdomain", "api.example.com", "api.example.com", true, nil},
+		{"a pasted address", "https://Sub.Example.com/path?q=1", "sub.example.com", true, nil},
+		{"a trailing dot", "example.com.", "example.com", true, nil},
+		{"a domain not listed", "example.net", "example.net", false, nil},
+		{"a domain a host list blocks", "ads.example.net", "ads.example.net", false, &library.Match{List: "Hosts", Entry: "ads.example.net"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			got, err := svc.CheckHost(adminContext(t), tt.input)
-			if err != nil || got.Host != tt.host || (len(got.Matches) > 0) != tt.intercept {
-				t.Errorf("CheckHost(%q) = %+v, %v, want host %s intercepted %v", tt.input, got, err, tt.host, tt.intercept)
+			if err != nil || got.Host != tt.host || (len(got.Matches) > 0) != tt.intercept || !reflect.DeepEqual(got.Blocked, tt.blocked) {
+				t.Errorf("CheckHost(%q) = %+v, %v, want host %s intercepted %v blocked by %+v", tt.input, got, err, tt.host, tt.intercept, tt.blocked)
 			}
 		})
 	}
@@ -169,21 +180,15 @@ func (f *fakeFlusher) Flush(context.Context) error {
 	return f.err
 }
 
-// fakeRemote counts the checks asked for; busy makes Refresh find one already running.
+// fakeRemote counts the updates asked for, and reports one running until asked otherwise.
 type fakeRemote struct {
 	updates int
-	busy    bool
+	done    bool
 }
 
-func (f *fakeRemote) Refresh(context.Context) bool {
-	if f.busy {
-		return false
-	}
+func (f *fakeRemote) Refresh() { f.updates++ }
 
-	f.updates++
-
-	return true
-}
+func (f *fakeRemote) IsRefreshing() bool { return f.updates > 0 && !f.done }
 
 func adminContext(t *testing.T) context.Context {
 	t.Helper()
@@ -230,16 +235,20 @@ func TestRefreshRulesets(t *testing.T) {
 	source := &fakeRemote{}
 	svc := New(newDB(t), fakeLibrary{}, source, &fakeFlusher{})
 
-	if _, err := svc.RefreshRulesets(t.Context()); fault.KindOf(err) != fault.Unauthorized || source.updates != 0 {
-		t.Errorf("RefreshRulesets without a caller = %v after %d checks, want an unauthorized error and none", err, source.updates)
+	if err := svc.RefreshRulesets(t.Context()); fault.KindOf(err) != fault.Unauthorized || source.updates != 0 {
+		t.Errorf("RefreshRulesets without a caller = %v after %d updates, want an unauthorized error and none", err, source.updates)
 	}
 
-	if started, err := svc.RefreshRulesets(adminContext(t)); err != nil || !started || source.updates != 1 {
-		t.Errorf("RefreshRulesets() as admin = %v, %v after %d checks, want a started check", started, err, source.updates)
+	if err := svc.RefreshRulesets(adminContext(t)); err != nil || source.updates != 1 {
+		t.Errorf("RefreshRulesets() as admin = %v after %d updates, want one asked for", err, source.updates)
 	}
 
-	source.busy = true
-	if started, err := svc.RefreshRulesets(adminContext(t)); err != nil || started {
-		t.Errorf("RefreshRulesets() while a check runs = %v, %v, want false", started, err)
+	if status, err := svc.GetReloadStatus(adminContext(t)); err != nil || !status.Updating {
+		t.Errorf("GetReloadStatus() after RefreshRulesets = %+v, %v, want an update running", status, err)
+	}
+
+	source.done = true
+	if status, err := svc.GetReloadStatus(adminContext(t)); err != nil || status.Updating {
+		t.Errorf("GetReloadStatus() after the update = %+v, %v, want none running", status, err)
 	}
 }

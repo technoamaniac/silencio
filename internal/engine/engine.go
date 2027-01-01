@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/technoamaniac/silencio/internal/domains"
 	"github.com/technoamaniac/silencio/internal/rule"
 )
 
@@ -29,17 +30,18 @@ type Engine struct {
 	rewriteRules ruleIndex
 	hostBlocks   map[string]int      // For each host, the position in blockRules of the earliest rule that drops every request to it, as BlocksHost describes.
 	hostKept     map[string]struct{} // Hosts an exception or $redirect rule is anchored on or names, so requests to them and their subdomains may not all be dropped.
+	hostList     *domains.Blocklist  // Hosts that host lists block at DNS, or allow.
 	namer        Namer
 	log          *slog.Logger
 }
 
-// New builds an Engine from rules in ruleset order; namer, which may be nil, finds the hostnames that rules can name clients by, and is only asked if some rule does.
-func New(rules []rule.Rule, namer Namer, log *slog.Logger) *Engine {
+// New builds an Engine from rules in ruleset order and hostList, which BlocksHost also answers from and may be nil; namer, which may be nil, finds the hostnames that rules can name clients by, and is only asked if some rule does.
+func New(rules []rule.Rule, hostList *domains.Blocklist, namer Namer, log *slog.Logger) *Engine {
 	if !namesClients(rules) {
 		namer = nil
 	}
 
-	e := &Engine{hostBlocks: map[string]int{}, hostKept: map[string]struct{}{}, namer: namer, log: log}
+	e := &Engine{hostBlocks: map[string]int{}, hostKept: map[string]struct{}{}, hostList: hostList, namer: namer, log: log}
 	for _, r := range rules {
 		if r.Action == rule.Allow || r.Action == rule.Block {
 			for _, host := range keptBy(r) {
@@ -88,8 +90,13 @@ func (e *Engine) Decide(ctx context.Context, req *http.Request) Decision {
 	return Decision{Action: r.Action, Rule: &r, log: e.log}
 }
 
-// BlocksHost returns the earliest rule that drops every request to host, whoever sends it, so DNS can refuse host before any connection; only exceptions that name host or a parent domain keep it.
+// BlocksHost returns the earliest rule that drops every request to host, whoever sends it, or else the host list entry that blocks host, so DNS can refuse host before any connection; only exceptions that name host or a parent domain keep it.
 func (e *Engine) BlocksHost(host string) (rule.Rule, bool) {
+	listed, isListed := e.hostList.Find(host)
+	if isListed && listed.Kind == domains.Allow {
+		return rule.Rule{}, false
+	}
+
 	best := -1
 	for name := range domainsOf(host) {
 		if _, ok := e.hostKept[name]; ok {
@@ -101,11 +108,14 @@ func (e *Engine) BlocksHost(host string) (rule.Rule, bool) {
 		}
 	}
 
-	if best < 0 {
+	switch {
+	case best >= 0:
+		return e.blockRules.rules[best], true
+	case isListed:
+		return listedRule(listed), true
+	default:
 		return rule.Rule{}, false
 	}
-
-	return e.blockRules.rules[best], true
 }
 
 // IsRewritable reports whether a rewrite rule matches the request, so the proxy only buffers bodies it must.
@@ -307,6 +317,16 @@ func keptBy(r rule.Rule) []string {
 	pattern, _, _ := strings.Cut(strings.ToLower(r.Text), "$")
 
 	return hostNames.FindAllString(pattern, -1)
+}
+
+// listedRule is the rule a host list entry that blocks stands for, written as the live feed and counts show it.
+func listedRule(entry domains.Entry) rule.Rule {
+	text := entry.Name
+	if entry.Kind == domains.BlockSubdomains {
+		text = "||" + entry.Name + "^"
+	}
+
+	return rule.Rule{Ruleset: entry.List, Text: text, Host: entry.Name, Action: rule.Abort}
 }
 
 // dropsWholeHost reports whether r aborts every request to its host and subdomains from any client.

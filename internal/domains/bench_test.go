@@ -21,3 +21,21 @@ func BenchmarkContains(b *testing.B) {
 		})
 	}
 }
+
+// BenchmarkBlocklistFind times the check every DNS query makes, against a million listed names, as large lists hold.
+func BenchmarkBlocklistFind(b *testing.B) {
+	builder := NewBlocklistBuilder()
+	list := builder.NewList()
+	for i := range 1_000_000 {
+		builder.Add(list, fmt.Sprintf("ads%d.tracker%d.example.com", i, i%1000), BlockSubdomains)
+	}
+
+	blocklist := builder.Build()
+	for _, name := range []string{"www.ads42.tracker42.example.com", "a.b.c.www.example.net"} {
+		b.Run(name, func(b *testing.B) {
+			for b.Loop() {
+				blocklist.Find(name)
+			}
+		})
+	}
+}

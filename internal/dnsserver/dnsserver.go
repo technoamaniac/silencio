@@ -1,4 +1,4 @@
-// Package dnsserver answers DNS for intercepted hosts with silencio's own address, with 0.0.0.0 and :: when a rule blocks them outright or the upstream's answer when the upstream blocks them, and forwards the rest upstream, caching the answers, as it does every query from a device bypassing silencio.
+// Package dnsserver answers DNS for hosts a rule blocks outright with 0.0.0.0 and ::, for intercepted hosts with silencio's own address or the upstream's answer when the upstream blocks them, and forwards the rest upstream, caching the answers, as it does every query from a device bypassing silencio.
 package dnsserver
 
 import (
@@ -39,7 +39,7 @@ type Domains interface {
 	IsIntercepted(host string) bool
 }
 
-// Rules finds the rule that drops every request to a host.
+// Rules finds the rule that drops every request to a host, a host list's entry included.
 type Rules interface {
 	BlocksHost(host string) (rule.Rule, bool)
 }
@@ -68,7 +68,7 @@ type Bypasser interface {
 type Config struct {
 	Domains        Domains
 	CheckHost      string // A name answered like an intercepted host though no ruleset names it, so the setup page can tell whether a device uses silencio.
-	Rules          Rules  // When set, an intercepted host one of its rules blocks outright is answered with 0.0.0.0 and ::, so devices never connect.
+	Rules          Rules  // When set, a host one of its rules blocks outright is answered with 0.0.0.0 and ::, so devices never connect.
 	IPv4           netip.Addr
 	IPv6           netip.Addr
 	Upstream       []netip.AddrPort
@@ -76,7 +76,7 @@ type Config struct {
 	Resolver       Resolver    // When set, asked for an intercepted host's real addresses before answering, so a host the upstream blocks gets the upstream's answer and the proxy finds the rest cached.
 	AllowedClients iprange.Set // The only source addresses answered; empty answers everyone.
 	Limiter        Limiter     // When set, a client over its limit gets no reply.
-	Bypasser       Bypasser    // When set, a client bypassing silencio gets intercepted hosts looked up as any other.
+	Bypasser       Bypasser    // When set, a client bypassing silencio gets blocked and intercepted hosts looked up as any other.
 	Log            *slog.Logger
 }
 
@@ -144,7 +144,7 @@ func (s *Server) Serve(ctx context.Context, packetConns []net.PacketConn, listen
 	return err
 }
 
-// answer replies with silencio's address for intercepted hosts, or none for those a rule blocks outright, and with no records for their HTTPS and SVCB, so clients can't switch to ECH, and forwards everything else.
+// answer replies with no address for hosts a rule blocks outright, with silencio's for intercepted hosts, and with no records for their HTTPS and SVCB, so clients can't switch to ECH, and forwards everything else.
 func (s *Server) answer(ctx context.Context, w dns.ResponseWriter, query *dns.Msg) {
 	// Others get no reply at all, as dnsmasq's --local-service, so silencio can't be used to amplify floods of spoofed queries.
 	client, _ := netip.ParseAddrPort(w.RemoteAddr().String())
@@ -175,15 +175,19 @@ func (s *Server) answer(ctx context.Context, w dns.ResponseWriter, query *dns.Ms
 	start := time.Now()
 	question := query.Question[0]
 	name := strings.TrimSuffix(strings.ToLower(question.Name), ".")
+	denying, denied := s.blocks(question, name)
 	intercepted := question.Qclass == dns.ClassINET && s.isIntercepted(name)
 	// The check host is answered whatever the bypass, so the setup page can still test the device.
-	bypassed := intercepted && name != s.cfg.CheckHost && s.cfg.Bypasser != nil && s.cfg.Bypasser.IsBypassed(client.Addr())
+	bypassed := (denied || intercepted) && name != s.cfg.CheckHost && s.cfg.Bypasser != nil && s.cfg.Bypasser.IsBypassed(client.Addr())
 	action := activity.DNSForwarded
 	var wire []byte
-	var denying *rule.Rule
 	switch {
+	case denied && !bypassed:
+		s.cfg.Log.InfoContext(ctx, "lookup denied", "name", name, "ruleset", denying.Ruleset, "rule", denying.Text)
+		action, wire = activity.DNSDenied, pack(withAddress(new(dns.Msg).SetReply(query), netip.IPv4Unspecified(), netip.IPv6Unspecified()))
+
 	case intercepted && !bypassed:
-		action, wire, denying = s.answerIntercepted(ctx, query, name)
+		action, wire = s.answerIntercepted(ctx, query, name)
 
 	case len(s.cfg.Upstream) == 0:
 		wire = pack(new(dns.Msg).SetRcode(query, dns.RcodeRefused))
@@ -224,7 +228,7 @@ func (s *Server) answer(ctx context.Context, w dns.ResponseWriter, query *dns.Ms
 		event.Client.IP = client.Addr()
 	}
 
-	if denying != nil {
+	if action == activity.DNSDenied {
 		event.Rule, event.Ruleset = denying.Text, denying.Ruleset
 	}
 
@@ -236,22 +240,23 @@ func (s *Server) isIntercepted(name string) bool {
 	return (s.cfg.CheckHost != "" && name == s.cfg.CheckHost) || s.cfg.Domains.IsIntercepted(name)
 }
 
-// answerIntercepted answers a lookup of name, an intercepted host, and says what it did and which rule denied it, if one did.
-func (s *Server) answerIntercepted(ctx context.Context, query *dns.Msg, name string) (activity.Action, []byte, *rule.Rule) {
-	if s.cfg.Rules != nil {
-		if r, ok := s.cfg.Rules.BlocksHost(name); ok {
-			s.cfg.Log.InfoContext(ctx, "lookup denied", "name", name, "ruleset", r.Ruleset, "rule", r.Text)
-
-			return activity.DNSDenied, pack(withAddress(new(dns.Msg).SetReply(query), netip.IPv4Unspecified(), netip.IPv6Unspecified())), &r
-		}
+// blocks returns the rule that blocks name outright, if one does and question is about the internet.
+func (s *Server) blocks(question dns.Question, name string) (rule.Rule, bool) {
+	if s.cfg.Rules == nil || question.Qclass != dns.ClassINET {
+		return rule.Rule{}, false
 	}
 
+	return s.cfg.Rules.BlocksHost(name)
+}
+
+// answerIntercepted answers a lookup of name, an intercepted host, and says what it did.
+func (s *Server) answerIntercepted(ctx context.Context, query *dns.Msg, name string) (activity.Action, []byte) {
 	reply, steered := s.steer(ctx, query, name)
 	if !steered {
-		return activity.DNSForwarded, pack(reply), nil
+		return activity.DNSForwarded, pack(reply)
 	}
 
-	return activity.DNSSteered, pack(reply), nil
+	return activity.DNSSteered, pack(reply)
 }
 
 // steer returns silencio's own address for name, an intercepted host, once its real one is known, or the upstream's answer and false when the upstream blocks it, as a forwarding resolver would.

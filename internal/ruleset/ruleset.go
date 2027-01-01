@@ -16,17 +16,22 @@ import (
 	"github.com/technoamaniac/silencio/internal/transform"
 )
 
+// maxSkipped is how many skipped lines a Ruleset keeps, so a long list of syntax silencio doesn't support costs little memory.
+const maxSkipped = 100
+
 // errUnsupported marks valid filter syntax silencio doesn't implement; such lines are skipped and reported, as ad blockers do.
 var errUnsupported = errors.New("unsupported")
 
 // Ruleset is one filter list: its rules, the hosts they anchor to, and the lines it skipped.
 type Ruleset struct {
-	Name    string
-	Source  string // The Name of the RulesetSource it came from; empty when parsed directly.
-	Key     string // The file name without its extension, which ties a loaded ruleset to the remote ruleset it came from.
-	Rules   []rule.Rule
-	Domains *domains.Set // Hosts anchored by blocking and rewrite rules, which the network resolver must forward to silencio.
-	Skipped []Skipped
+	Name         string
+	Source       string // The Name of the RulesetSource it came from; empty when parsed directly.
+	Key          string // The file name without its extension, which ties a loaded ruleset to the remote ruleset it came from.
+	Rules        []rule.Rule
+	Domains      *domains.Set // Hosts anchored by blocking and rewrite rules, which the network resolver must forward to silencio.
+	Entries      int          // Hosts a host list blocks or allows at DNS, which go to a domains.Blocklist instead of Rules.
+	Skipped      []Skipped    // The first maxSkipped lines skipped.
+	SkippedCount int          // Every line skipped.
 }
 
 // Skipped is a line that uses syntax silencio doesn't support.
@@ -39,20 +44,11 @@ type Skipped struct {
 // Loader parses rulesets, building body-editing modifiers from a transform registry.
 type Loader struct {
 	transforms *transform.Registry
-	untrusted  bool // Skips body-editing rules, which may change what a site shows.
 }
 
 // NewLoader returns a Loader that builds body-editing modifiers from the given registry.
 func NewLoader(transforms *transform.Registry) *Loader {
 	return &Loader{transforms: transforms}
-}
-
-// Untrusted returns a Loader that skips and reports body-editing rules, for rulesets from sources not trusted to change what sites show.
-func (l *Loader) Untrusted() *Loader {
-	untrusted := *l
-	untrusted.untrusted = true
-
-	return &untrusted
 }
 
 // LoadFile parses the ruleset at path, named after the file unless it has a "! Title:" line.
@@ -95,7 +91,7 @@ func (l *Loader) Load(name string, r io.Reader) (*Ruleset, error) {
 		parsed, err := l.parseRule(line)
 		switch {
 		case errors.Is(err, errUnsupported):
-			rs.Skipped = append(rs.Skipped, Skipped{Line: lineNumber, Text: line, Reason: err.Error()})
+			rs.skip(Skipped{Line: lineNumber, Text: line, Reason: err.Error()})
 		case err != nil:
 			return nil, fmt.Errorf("line %d %q: %w", lineNumber, line, err)
 		default:
@@ -119,6 +115,14 @@ func (l *Loader) Load(name string, r io.Reader) (*Ruleset, error) {
 	rs.Domains = domains.NewSet(hosts)
 
 	return rs, nil
+}
+
+// skip records a skipped line, keeping the first maxSkipped.
+func (rs *Ruleset) skip(line Skipped) {
+	rs.SkippedCount++
+	if len(rs.Skipped) < maxSkipped {
+		rs.Skipped = append(rs.Skipped, line)
+	}
 }
 
 // parseRule parses one network rule: an optional "@@", a URL pattern, and modifiers after the last unescaped "$".
@@ -218,11 +222,6 @@ func (l *Loader) parseRule(text string) (rule.Rule, error) {
 	}
 
 	r.Match.URL = url
-
-	// Checked last, so a misused modifier still fails the load wherever it comes from.
-	if l.untrusted && r.Transform != nil {
-		return rule.Rule{}, fmt.Errorf("%w: body-editing modifiers outside local and trusted remote rulesets", errUnsupported)
-	}
 
 	return r, nil
 }

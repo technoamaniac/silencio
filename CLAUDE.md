@@ -53,12 +53,12 @@ Layers; packages import downward only, and only `internal/apiserver` knows concr
 
 | Package               | One job                                                                                                                                                       |
 | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `domains`             | Host-name matching: the set of hosts silencio intercepts, public suffixes                                                                                     |
+| `domains`             | Host-name matching: the set of hosts silencio intercepts, the `Blocklist` of hosts blocked at DNS, public suffixes                                            |
 | `iprange`             | Address ranges for allowed clients, trusted proxies and never-dialled IPs; finds a request's client behind trusted proxies                                    |
 | `rule`                | The model: `Rule`, `Match`, `Action`, `Transform`                                                                                                             |
 | `engine`              | Decides each request's action, which hosts are blocked outright, and rewrites matching responses                                                              |
-| `ruleset`             | Parses adblock-style filter lists into rules                                                                                                                  |
-| `ruleset/source`      | `RulesetSource` strategies: `LocalRuleset` files, `RemoteRuleset` downloaded files; `Validate` checks files without serving                                   |
+| `ruleset`             | Parses adblock-style filter lists into rules, and host lists into a `Blocklist`                                                                               |
+| `ruleset/source`      | `RulesetSource` strategies: `LocalRuleset` files, `RemoteRuleset` downloaded host lists; `Validate` checks files without serving                              |
 | `transform`           | Registry of body-editing modifiers by name                                                                                                                    |
 | `transform/protobuf`  | `$protobuf-*` modifiers, by field number without `.proto` files                                                                                               |
 | `transform/jsonbody`  | `$json-*` modifiers (not `json`, which would shadow `encoding/json`)                                                                                          |
@@ -66,7 +66,7 @@ Layers; packages import downward only, and only `internal/apiserver` knows concr
 | `certauthority`       | Root CA and cached leaf certificates                                                                                                                          |
 | `proxy`               | Reads SNI, splices or decrypts, runs the engine unless the device bypasses silencio, forwards upstream                                                        |
 | `resolver`            | Real addresses of intercepted hosts from the upstream DNS servers                                                                                             |
-| `dnsserver`           | Answers intercepted hosts with silencio's address, or `0.0.0.0` if blocked outright, forwards the rest and bypassing devices'; `Listen` opens its sockets     |
+| `dnsserver`           | Answers blocked hosts with `0.0.0.0`, intercepted ones with silencio's address, forwards the rest and bypassing devices'; `Listen` opens its sockets          |
 | `limiter`             | Token bucket per client address: how fast each client may make requests; used by the edges                                                                    |
 | `library`             | The loaded rulesets; `Reload` swaps them atomically, `ReloadIfChanged` only if a file's contents changed                                                      |
 | `apiserver`           | Builds every component and runs them                                                                                                                          |
@@ -94,7 +94,7 @@ Layers; packages import downward only, and only `internal/apiserver` knows concr
 | `fault`               | Errors with a `Kind` callers act on                                                                                                                           |
 | `atomicfile`          | Writes files so readers never see half of one                                                                                                                 |
 
-Request lifecycle: `dnsserver` answers for owned names (`0.0.0.0` when `engine.BlocksHost` finds a rule blocking the whole host) and forwards the rest → `proxy` reads SNI and splices, closes or issues a leaf → `engine.Decide` returns `Allow`, or the first matching blocking rule's action (`Abort` = drop the connection, `Block` = empty response) → `resolver` finds the real server → if `Decision.IsRewritable`, the proxy buffers the body and `Decision.RewriteResponse` runs every matching rewrite rule in order.
+Request lifecycle: `dnsserver` answers `0.0.0.0` when `engine.BlocksHost` finds a rule or host list entry blocking the whole host, its own address for intercepted names, and forwards the rest → `proxy` reads SNI and splices, closes or issues a leaf → `engine.Decide` returns `Allow`, or the first matching blocking rule's action (`Abort` = drop the connection, `Block` = empty response) → `resolver` finds the real server → if `Decision.IsRewritable`, the proxy buffers the body and `Decision.RewriteResponse` runs every matching rewrite rule in order.
 
 Principles:
 
@@ -116,11 +116,11 @@ Principles:
 - **A rule that blocks a whole host is answered at DNS** with `0.0.0.0` and `::`, so pinned apps are blocked too; only exceptions that name the host keep it in the proxy.
 - **Go, standard library first.** Third-party modules are rare, justified and confined to one package: `miekg/dns` in `dnsserver`, `modernc.org/sqlite` and `goqu` in `db`, `caarlos0/env` in `config`, `x/net/publicsuffix` in `domains`, `x/time/rate` in `limiter`, `x/sys/unix` in `dnsserver` for the socket option the standard library lacks (`SO_REUSEPORT`), `google/uuid` for the IDs of models others refer to (users so far, as strings from `uuid.NewString()`).
 - **Follow established practice for networking and TLS** (CoreDNS, dnsmasq, Caddy, the RFCs) and cite it in the commit.
-- **Remote rulesets are untrusted by default:** they may block, but only local rulesets and `SILENCIO_TRUSTED_REMOTE_RULESETS` may edit bodies, and every reload logs the hosts it starts intercepting.
+- **Remote rulesets are host lists blocked at DNS** (hosts files, plain domains, `||domain^`, `@@||domain^`; all else skipped): they never make silencio intercept a host, so only local rulesets decide what is decrypted, and every reload logs the hosts it starts intercepting. Their entries are one sorted table of 64-bit name hashes, not rules, so millions cost megabytes, not gigabytes.
 - **CI builds each artifact once and releases what it checked:** a release runs `ci.yml` on the tagged commit, which must be on main, and publishes the image that run started; third-party actions are kept to zizmor, which audits the workflows, and gitleaks, since any action can read the job's token (as `trivy-action`'s hijacked tags showed in 2026).
 - **Least privilege in the container:** the image runs as distroless `nonroot` and the binary carries only `cap_net_bind_service` as a file capability; CI starts the image to prove it binds its ports.
 - **Keep the upstream DNS's blocks:** an intercepted host the upstream answers with no such name or only addresses silencio never dials gets that answer, looked up before answering, and the proxy hangs up on connections for it before the handshake (as a forwarding resolver passes the upstream's answer on).
-- **Ruleset files are watched by polling a hash of their contents** (as CoreDNS's `reload` plugin does), not filesystem events, so it needs no dependency and works on bind mounts; `silencio validate` checks them without serving, as `nginx -t` does.
+- **Ruleset files are watched by polling a hash of their contents** (as CoreDNS's `reload` plugin does), not filesystem events, so it needs no dependency and works on bind mounts; downloads, replaced whole, are hashed by size and modification time instead; `silencio validate` checks them without serving, as `nginx -t` does.
 - **Refuse a DNS loop:** the DNS server probes its upstream at startup, as CoreDNS's `loop` plugin does, and stops if the probe comes back.
 - **Safe by default:** only local clients are served unless configured otherwise, and every endpoint but setup and sign-in refuses everyone until the admin signs in, and silencio will not start without an admin password hash.
 - **The admin password is set as its hash,** which `silencio hash-password` prints from a password piped in (as Caddy's `hash-password` prints one, and `docker login --password-stdin` reads one), in the PBKDF2 form the database keeps and only that, so no plaintext sits in `.env` or the container's environment.

@@ -48,7 +48,7 @@ const scenarios = {
   empty: () => ({ rulesets: [], remoteRulesets: [], clients: [] }),
   crowded: () => ({
     rulesets: [
-      { name: "A ruleset whose title just keeps going and going so the layout has to wrap it somewhere sensible", key: "long", source: "local", rules: 1200000, hosts: manyHosts("long", 40), hostCount: 2400000, skipped: Array.from({ length: 7 }, (_, i) => ({ line: 10 + i, text: `example.com##.ad-${i}`, reason: "cosmetic filters are not supported" })) },
+      { name: "A ruleset whose title just keeps going and going so the layout has to wrap it somewhere sensible", key: "long", source: "local", rules: 1200000, hosts: manyHosts("long", 40), hostCount: 2400000, skippedCount: 48213, skipped: Array.from({ length: 7 }, (_, i) => ({ line: 10 + i, text: `example.com##.ad-${i}`, reason: "cosmetic filters are not supported" })) },
       ...Array.from({ length: 24 }, (_, i) => ({ name: `Community list ${i + 1}`, key: `list-${i}-1a2b3c4d`, source: "remote", rules: 100 + i * 37, hosts: manyHosts(`list${i}`, 5), hostCount: 100 + i * 37, skipped: i % 5 === 0 ? [{ line: 3, text: "example.com#@#.x", reason: "element hiding exceptions are not supported" }] : [] })),
     ],
     remoteRulesets: Array.from({ length: 24 }, (_, i) => sub(`list-${i}-1a2b3c4d`, `https://lists.example.com/community/${"deeply/nested/".repeat(i % 4)}list-${i + 1}.txt?token=${"x".repeat(40)}`, i % 6 === 0 ? { error: "Get \"https://lists.example.com/community\": context deadline exceeded" } : {})),
@@ -63,7 +63,7 @@ const scenarios = {
   },
 };
 let rulesets, remoteRulesets, clients, loadError, scenario = "default";
-let checking = false;
+let updating = false;
 const bypasses = new Map(); // By device, "all" for every device, as the API names them.
 
 function seedScenario(name) {
@@ -163,12 +163,14 @@ createServer(async (req, res) => {
   else if (url.pathname.startsWith("/api/")) {
     if (!admin) return json(res, { error: "sign in" }, 401);
     if (url.pathname === "/api/metrics") return json(res, metrics(url.searchParams.get("range") ?? "7d"));
-    if (url.pathname === "/api/rulesets") return json(res, rulesets.map((r) => ({ ...r, hosts: r.hostCount ?? r.hosts.length })));
+    if (url.pathname === "/api/rulesets") return json(res, rulesets.map((r) => ({ ...r, hosts: r.hostCount ?? r.hosts.length, skippedCount: r.skippedCount ?? r.skipped.length })));
     if (url.pathname === "/api/check") {
       const host = (url.searchParams.get("host") ?? "").trim().toLowerCase().replace(/^https?:\/\//, "").replace(/[/?#].*$/, "");
       if (!host) { res.writeHead(400); res.end("a host name is required"); return; }
-      const matches = rulesets.flatMap((r) => r.hosts.filter((entry) => host === entry || host.endsWith(`.${entry}`)).slice(0, 1).map((entry) => ({ list: r.name, entry })));
-      return json(res, { host, intercepted: matches.length > 0, matches });
+      const covering = (r) => r.hosts.filter((entry) => host === entry || host.endsWith(`.${entry}`)).slice(0, 1).map((entry) => ({ list: r.name, entry }));
+      const matches = rulesets.filter((r) => r.source === "local").flatMap(covering);
+      const [blocked] = rulesets.filter((r) => r.source === "remote").flatMap(covering).map((m) => ({ ...m, entry: `||${m.entry}^` }));
+      return json(res, { host, intercepted: matches.length > 0, matches, blocked });
     }
     if (url.pathname === "/api/devices" && req.method === "GET") return json(res, clients);
     if (url.pathname.startsWith("/api/devices/") && req.method === "DELETE") {
@@ -194,16 +196,17 @@ createServer(async (req, res) => {
       return res.writeHead(bypasses.delete(decodeURIComponent(url.pathname.slice("/api/bypasses/".length))) ? 204 : 404).end();
     }
     if (url.pathname === "/api/remote-rulesets" && req.method === "GET") return json(res, remoteRulesets);
-    if (url.pathname === "/api/rulesets/status") return json(res, { loadedAt: recent(1), ...(loadError ? { error: loadError } : {}) });
+    if (url.pathname === "/api/rulesets/status") return json(res, { loadedAt: recent(1), ...(loadError ? { error: loadError } : {}), updating });
     if (url.pathname === "/api/rulesets/refresh" && req.method === "POST") {
-      if (checking) return res.writeHead(202).end();
+      if (!updating) {
+        updating = true;
+        setTimeout(() => {
+          for (const sub of remoteRulesets) sub.lastChecked = new Date().toISOString();
+          updating = false;
+        }, 3000);
+      }
 
-      checking = true;
-      await new Promise((resolve) => setTimeout(resolve, 1500));
-      for (const sub of remoteRulesets) sub.lastChecked = new Date().toISOString();
-      checking = false;
-
-      return res.writeHead(204).end();
+      return res.writeHead(202).end();
     }
 
     if (url.pathname !== "/api/events") return res.writeHead(204).end();

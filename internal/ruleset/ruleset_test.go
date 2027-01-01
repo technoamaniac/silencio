@@ -190,24 +190,6 @@ func TestLoadSkipsUnsupportedSyntax(t *testing.T) {
 	}
 }
 
-func TestUntrustedSkipsBodyEdits(t *testing.T) {
-	const text = "||example.com/a$test-edit=x\n||example.com/b^\n"
-	loader := testLoader()
-
-	rs, err := loader.Untrusted().Load("remote", strings.NewReader(text))
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if len(rs.Rules) != 1 || rs.Rules[0].Action != rule.Abort || len(rs.Skipped) != 1 || !strings.Contains(rs.Skipped[0].Reason, "trusted") {
-		t.Errorf("Untrusted().Load() = rules %+v, skipped %+v, want the blocking rule kept and the body edit skipped", rs.Rules, rs.Skipped)
-	}
-
-	if rs, err := loader.Load("local", strings.NewReader(text)); err != nil || len(rs.Rules) != 2 {
-		t.Errorf("Load() after Untrusted() = %v, %v, want both rules, the loader itself still trusted", rs, err)
-	}
-}
-
 func TestLoadRejectsMisusedModifiers(t *testing.T) {
 	for _, line := range []string{
 		"/feed$test-edit=x",

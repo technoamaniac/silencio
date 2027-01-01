@@ -1,8 +1,6 @@
 package remoterulesets
 
 import (
-	"context"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,31 +11,7 @@ import (
 
 	"github.com/technoamaniac/silencio/internal/db"
 	"github.com/technoamaniac/silencio/internal/models"
-	"github.com/technoamaniac/silencio/internal/rule"
-	"github.com/technoamaniac/silencio/internal/ruleset"
-	"github.com/technoamaniac/silencio/internal/transform"
 )
-
-// testEdit is a body-editing modifier that does nothing, so a rule using it must have a host anchor.
-type testEdit struct{}
-
-func (testEdit) Apply(context.Context, *http.Request, []byte) (rule.Result, error) {
-	return rule.Result{}, nil
-}
-
-// testLoader returns a Loader that knows the test-edit modifier.
-func testLoader() *ruleset.Loader {
-	reg := transform.NewRegistry()
-	reg.Register("test-edit", func(value string) (rule.Transform, error) {
-		if value == "" {
-			return nil, errors.New("value required")
-		}
-
-		return testEdit{}, nil
-	})
-
-	return ruleset.NewLoader(reg)
-}
 
 // newDB returns a new database that is closed when the test ends.
 func newDB(t *testing.T) *db.Client {
@@ -57,7 +31,7 @@ func newDB(t *testing.T) *db.Client {
 func newDownloader(t *testing.T, database *db.Client, dir string, server *httptest.Server, urls ...string) *Downloader {
 	t.Helper()
 
-	d, err := New(t.Context(), &Config{URLs: urls, Dir: dir, Loader: testLoader(), DB: database, Client: server.Client()})
+	d, err := New(t.Context(), &Config{URLs: urls, Dir: dir, DB: database, Client: server.Client()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,35 +62,21 @@ func stored(t *testing.T, database *db.Client, raw string) *models.RemoteRuleset
 func TestNewRejectsBadURLs(t *testing.T) {
 	const list = "https://example.com/list.txt"
 	tests := []struct {
-		name          string
-		urls, trusted []string
+		name string
+		urls []string
 	}{
-		{"plain http", []string{"http://example.com/list.txt"}, nil},
-		{"another scheme", []string{"ftp://example.com/x"}, nil},
-		{"no scheme", []string{"example.com/list.txt"}, nil},
-		{"no host", []string{"https://"}, nil},
-		{"trusted plain http", nil, []string{"http://example.com/list.txt"}},
-		{"listed twice", []string{list, list}, nil},
-		{"listed as trusted too", []string{list}, []string{list}},
+		{"plain http", []string{"http://example.com/list.txt"}},
+		{"another scheme", []string{"ftp://example.com/x"}},
+		{"no scheme", []string{"example.com/list.txt"}},
+		{"no host", []string{"https://"}},
+		{"listed twice", []string{list, list}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if _, err := New(t.Context(), &Config{URLs: tt.urls, TrustedURLs: tt.trusted, Dir: t.TempDir(), DB: newDB(t)}); err == nil {
-				t.Errorf("New(%q, trusted %q) succeeded, want error", tt.urls, tt.trusted)
+			if _, err := New(t.Context(), &Config{URLs: tt.urls, Dir: t.TempDir(), DB: newDB(t)}); err == nil {
+				t.Errorf("New(%q) succeeded, want error", tt.urls)
 			}
 		})
-	}
-}
-
-func TestIsTrusted(t *testing.T) {
-	const plain, trusted = "https://example.com/plain.txt", "https://example.com/trusted.txt"
-	d, err := New(t.Context(), &Config{URLs: []string{plain}, TrustedURLs: []string{trusted}, Dir: t.TempDir(), DB: newDB(t)})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if d.IsTrusted(keyFor(plain)) || !d.IsTrusted(keyFor(trusted)) {
-		t.Errorf("IsTrusted(plain, trusted) = %v, %v, want false, true", d.IsTrusted(keyFor(plain)), d.IsTrusted(keyFor(trusted)))
 	}
 }
 
@@ -135,7 +95,7 @@ func TestRefreshDownloadsAndValidates(t *testing.T) {
 	t.Cleanup(server.Close)
 
 	dir, database, raw := t.TempDir(), newDB(t), server.URL+"/lists/ads.txt"
-	d, err := New(t.Context(), &Config{URLs: []string{raw}, Dir: dir, Loader: testLoader(), DB: database, Client: server.Client()})
+	d, err := New(t.Context(), &Config{URLs: []string{raw}, Dir: dir, DB: database, Client: server.Client()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -161,10 +121,10 @@ func TestRefreshDownloadsAndValidates(t *testing.T) {
 		t.Errorf("after the list changed: file = %q, want the new body", got)
 	}
 
-	etag, body = `"v3"`, "/ads$test-edit=x"
+	etag, body = `"v3"`, "<html>Not found</html>\n"
 	d.Refresh(t.Context())
-	if got, _ := os.ReadFile(files[0]); string(got) == "/ads$test-edit=x" {
-		t.Errorf("an invalid list replaced the working copy: file = %q", got)
+	if got, _ := os.ReadFile(files[0]); string(got) == body {
+		t.Errorf("a download listing no sites replaced the working copy: file = %q", got)
 	}
 }
 
@@ -191,12 +151,14 @@ func TestRefreshKeepsCopyWhenServerFails(t *testing.T) {
 
 func TestRefreshRefusesOversizedLists(t *testing.T) {
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(strings.Repeat("a\n", maxBytes)))
+		_, _ = w.Write([]byte(strings.Repeat("0.0.0.0 ads.example.com\n", 10)))
 	}))
 	t.Cleanup(server.Close)
 
 	dir := t.TempDir()
-	newDownloader(t, newDB(t), dir, server, server.URL+"/big.txt").Refresh(t.Context())
+	d := newDownloader(t, newDB(t), dir, server, server.URL+"/big.txt")
+	d.maxBytes = 100
+	d.Refresh(t.Context())
 
 	if files, _ := filepath.Glob(filepath.Join(dir, "*.txt")); len(files) != 0 {
 		t.Errorf("an oversized list was saved: %v", files)
@@ -235,39 +197,14 @@ func TestRefreshRecordsEachCheck(t *testing.T) {
 
 	clock, status = clock.Add(time.Hour), http.StatusOK
 	d.Refresh(t.Context())
-	if got := stored(t, database, raw); got.Error != "" {
-		t.Errorf("stored after a later good check has error %q, want it cleared", got.Error)
+	if got := stored(t, database, raw); got.Error != "" || !got.LastChanged.Equal(*first.LastChanged) {
+		t.Errorf("stored after a later good check of the same list = %+v, want the error cleared and the copy unchanged since the first", got)
 	}
 
 	// A restart finds what was recorded, so the first check afterwards can ask the server whether anything changed.
 	newDownloader(t, database, dir, server, raw)
 	if got := stored(t, database, raw); got.Bytes != int64(len(body)) || got.LastChanged == nil || got.LastChecked == nil {
 		t.Errorf("stored after a restart = %+v, want the saved copy's size and times", got)
-	}
-}
-
-func TestRefreshSkipsWhileAnotherRuns(t *testing.T) {
-	entered, release := make(chan struct{}), make(chan struct{})
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		close(entered)
-		<-release
-		_, _ = w.Write([]byte("||ads.example.com^\n"))
-	}))
-	t.Cleanup(server.Close)
-
-	d := newDownloader(t, newDB(t), t.TempDir(), server, server.URL+"/a.txt")
-
-	done := make(chan bool)
-	go func() { done <- d.Refresh(t.Context()) }()
-
-	<-entered
-	if d.Refresh(t.Context()) {
-		t.Error("Refresh during another Refresh = true, want false")
-	}
-
-	close(release)
-	if !<-done {
-		t.Error("the first Refresh = false, want true")
 	}
 }
 
@@ -279,7 +216,8 @@ func TestNewForgetsURLsNoLongerConfigured(t *testing.T) {
 	kept, dropped := "https://lists.example.com/kept.txt", "https://lists.example.com/dropped.txt"
 	newDownloader(t, database, dir, server, kept, dropped)
 
-	files := []string{filepath.Join(dir, keyFor(kept)+".txt"), filepath.Join(dir, keyFor(dropped)+".txt"), filepath.Join(dir, "unknown-0123abcd.txt")}
+	// The last is a download a crash cut short.
+	files := []string{filepath.Join(dir, keyFor(kept)+".txt"), filepath.Join(dir, keyFor(dropped)+".txt"), filepath.Join(dir, "unknown-0123abcd.txt"), filepath.Join(dir, ".tmp-123")}
 	for _, file := range files {
 		if err := os.WriteFile(file, []byte("||example.com^"), 0o644); err != nil {
 			t.Fatal(err)

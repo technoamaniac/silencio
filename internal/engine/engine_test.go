@@ -15,6 +15,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/technoamaniac/silencio/internal/domains"
 	"github.com/technoamaniac/silencio/internal/iprange"
 	"github.com/technoamaniac/silencio/internal/rule"
 	"github.com/technoamaniac/silencio/internal/ruleset"
@@ -57,7 +58,7 @@ func (h hostnames) Name(ip netip.Addr) string { return h[ip] }
 func newEngine(rules ...rule.Rule) *Engine {
 	names := hostnames{netip.MustParseAddr("192.0.2.7"): "Alice-Phone.lan."}
 
-	return New(rules, names, slog.New(slog.DiscardHandler))
+	return New(rules, nil, names, slog.New(slog.DiscardHandler))
 }
 
 func TestDecide(t *testing.T) {
@@ -303,10 +304,11 @@ func TestRuleIndexAgreesWithScanningEveryRule(t *testing.T) {
 
 func TestBlocksHost(t *testing.T) {
 	tests := []struct {
-		name string
-		list string
-		host string
-		want string // The rule returned, empty when none is.
+		name  string
+		list  string
+		hosts string // A host list, as downloaded.
+		host  string
+		want  string // The rule returned, empty when none is.
 	}{
 		{name: "the host", list: "||ads.example.com^", host: "ads.example.com", want: "||ads.example.com^"},
 		{name: "a subdomain", list: "||ads.example.com^", host: "x.ads.example.com", want: "||ads.example.com^"},
@@ -328,6 +330,13 @@ func TestBlocksHost(t *testing.T) {
 		{name: "an exception naming the host in a full address", list: "||ads.example.com^\n@@|https://ads.example.com/ok", host: "x.ads.example.com"},
 		{name: "an exception naming the host without a separator", list: "||ads.example.com^\n@@||ads.example.com$method=get", host: "ads.example.com"},
 		{name: "an exception naming another host", list: "||ads.example.com^\n@@|https://cdn.example.net/ok", host: "ads.example.com", want: "||ads.example.com^"},
+		{name: "a hosts line", hosts: "0.0.0.0 ads.example.net", host: "ads.example.net", want: "ads.example.net"},
+		{name: "a subdomain of a hosts line", hosts: "0.0.0.0 ads.example.net", host: "x.ads.example.net"},
+		{name: "a subdomain of a listed domain", hosts: "||ads.example.net^", host: "x.ads.example.net", want: "||ads.example.net^"},
+		{name: "a rule before a host list", list: "||example.com^", hosts: "||ads.example.com^", host: "ads.example.com", want: "||example.com^"},
+		{name: "a rule's exception on a listed host", list: "@@||ads.example.net/ok", hosts: "0.0.0.0 ads.example.net", host: "ads.example.net"},
+		{name: "a host list's exception on a rule", list: "||ads.example.com^", hosts: "@@||example.com^", host: "ads.example.com"},
+		{name: "a host list's exception on its own entry", hosts: "||example.net^\n@@||ok.example.net^", host: "a.ok.example.net"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -336,7 +345,13 @@ func TestBlocksHost(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			got, ok := newEngine(rs.Rules...).BlocksHost(tt.host)
+			hosts := domains.NewBlocklistBuilder()
+			list := hosts.NewList()
+			if _, err := ruleset.LoadHostList("hosts", strings.NewReader(tt.hosts), func(host string, kind domains.Kind) { hosts.Add(list, host, kind) }); err != nil {
+				t.Fatal(err)
+			}
+
+			got, ok := New(rs.Rules, hosts.Build(), nil, slog.New(slog.DiscardHandler)).BlocksHost(tt.host)
 			if got.Text != tt.want || ok != (tt.want != "") {
 				t.Errorf("BlocksHost(%q) = %q, %t, want %q", tt.host, got.Text, ok, tt.want)
 			}

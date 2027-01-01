@@ -82,19 +82,19 @@ func New(ctx context.Context, cfg *config.Config, log *slog.Logger, version stri
 
 	// The downloader comes first: it removes copies of remote rulesets no longer configured, which the library would otherwise still load.
 	downloader, err := remoterulesets.New(ctx, &remoterulesets.Config{
-		URLs: cfg.RemoteRulesets, TrustedURLs: cfg.TrustedRemoteRulesets, Dir: remoteDir, Loader: loader, DB: database, Log: log,
+		URLs: cfg.RemoteRulesets, Dir: remoteDir, DB: database, Log: log,
 	})
 	if err != nil {
 		return nil, err
 	}
 
-	lib, err := library.New(loader, deviceRoster, log, source.LocalRuleset{Path: cfg.RulesetDir}, source.RemoteRuleset{Path: remoteDir, IsTrusted: downloader.IsTrusted})
+	lib, err := library.New(loader, deviceRoster, log, source.LocalRuleset{Path: cfg.RulesetDir}, source.RemoteRuleset{Path: remoteDir})
 	if err != nil {
 		return nil, err
 	}
 
-	if len(lib.Rulesets()) == 0 && len(cfg.RemoteRulesets)+len(cfg.TrustedRemoteRulesets) == 0 {
-		return nil, fmt.Errorf("no rulesets (*.txt) in %s and no SILENCIO_REMOTE_RULESETS or SILENCIO_TRUSTED_REMOTE_RULESETS", cfg.RulesetDir)
+	if len(lib.Rulesets()) == 0 && len(cfg.RemoteRulesets) == 0 {
+		return nil, fmt.Errorf("no rulesets (*.txt) in %s and no SILENCIO_REMOTE_RULESETS", cfg.RulesetDir)
 	}
 
 	zones := lib.Hosts()
@@ -148,7 +148,7 @@ func New(ctx context.Context, cfg *config.Config, log *slog.Logger, version stri
 
 	log.Info("silencio started",
 		"version", version, "env_file", cfg.EnvFile, "https", sock.proxy.Addr(), "dns", sock.dnsUDP[0].LocalAddr(), "dns_sockets", len(sock.dnsUDP), "web", sock.web.Addr(), "answer", cfg.IPv4, "upstream", cfg.UpstreamDNS,
-		"rulesets", len(lib.Rulesets()), "remote", len(cfg.RemoteRulesets)+len(cfg.TrustedRemoteRulesets), "hosts", len(zones))
+		"rulesets", len(lib.Rulesets()), "remote", len(cfg.RemoteRulesets), "hosts", len(zones))
 
 	web := webui.New(&webui.Config{
 		Root:           ca.Root(),

@@ -10,7 +10,7 @@ Before visiting a site, a device asks silencio, its DNS server, for the site's a
 | ---------------- | -------------------------------------------------------- | -------------------------------------------------------------------- |
 | passed on        | sites not in your rulesets                               | the real address, from your usual DNS; silencio never sees the visit |
 | sent to silencio | sites in your rulesets                                   | its own address, so the device connects to silencio                  |
-| site blocked     | sites a rule blocks whole, e.g. `\|\|example.com^`       | no address (`0.0.0.0`), so the device can't connect at all           |
+| site blocked     | sites a rule or remote list blocks whole                 | no address (`0.0.0.0`), so the device can't connect at all           |
 | bypassed         | sites in your rulesets, from a device bypassing silencio | the real address, so the device connects to the site unfiltered      |
 | no answer        | any, when your usual DNS fails                           | none, so the device may not reach the site                           |
 

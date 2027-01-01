@@ -93,6 +93,11 @@ func TestRecordAndFlush(t *testing.T) {
 		r.Record(http(now, activity.HTTPBlocked, "ads.example.com", netip.AddrFrom4([4]byte{10, 1, byte(i >> 8), byte(i)}).String(), 0))
 	}
 
+	// A rewrite rule first run after them still counts, as rules that decide never crowd out rules that rewrite.
+	late := http(now, activity.HTTPAllowed, "api.example.com", "10.0.0.2", 0)
+	late.RewriteRules = []activity.RewriteRule{{Rule: "||api.example.com/feed^$late", Ruleset: "Feeds"}}
+	r.Record(late)
+
 	hour := now.Unix() / 3600
 	if got := len(r.stripes[maphash.Comparable(r.seed, netip.MustParseAddr("10.0.0.2"))%stripes].pending[hour].hosts); got != maxKeysPerHour {
 		t.Errorf("hosts held for one device's hour = %d, want %d", got, maxKeysPerHour)
@@ -102,10 +107,11 @@ func TestRecordAndFlush(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for _, name := range []string{models.MetricHostBlocked, models.MetricDeviceBlocked, models.MetricRuleHits} {
+	// The rule hits are the rules that decide, then four that rewrite.
+	for name, want := range map[string]int{models.MetricHostBlocked: maxKeysPerHour, models.MetricDeviceBlocked: maxKeysPerHour, models.MetricRuleHits: maxKeysPerHour + 4} {
 		rows, err := conn.Metrics.GetMetrics(t.Context(), &db.GetMetricsInput{First: hour, Last: hour, Names: []string{name}})
-		if err != nil || len(rows) != maxKeysPerHour {
-			t.Errorf("saved %s rows for the hour = %d (%v), want %d", name, len(rows), err, maxKeysPerHour)
+		if err != nil || len(rows) != want {
+			t.Errorf("saved %s rows for the hour = %d (%v), want %d", name, len(rows), err, want)
 		}
 	}
 
@@ -131,6 +137,7 @@ func TestRecordAndFlush(t *testing.T) {
 		{models.MetricRuleHits, models.RuleKey("Feeds", "||api.example.com/feed^$stale"), 1},
 		{models.MetricRuleRemoved, models.RuleKey("Feeds", "||api.example.com/feed^$stale"), 0},
 		{models.MetricRuleHits, models.RuleKey("Feeds", "||api.example.com/feed^$broken"), 1},
+		{models.MetricRuleHits, models.RuleKey("Feeds", "||api.example.com/feed^$late"), 1},
 	}
 
 	for _, tt := range tests {

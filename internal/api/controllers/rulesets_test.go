@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -19,11 +20,10 @@ import (
 	"github.com/technoamaniac/silencio/internal/services/rulesets"
 )
 
-// fakeRulesets has one remote ruleset with one rule and a skipped line, intercepts example.com, reports one good and one failing URL, and counts the refreshes asked for; busy makes a refresh find one already running, staleErr makes reading stale rules fail.
+// fakeRulesets has one remote ruleset with one rule and a skipped line, intercepts example.com, reports one good and one failing URL, and counts the refreshes asked for, reporting one running after any, staleErr makes reading stale rules fail.
 type fakeRulesets struct {
 	loaded    *ruleset.Ruleset
 	refreshes int
-	busy      bool
 	staleErr  error
 	loadErr   error
 }
@@ -60,6 +60,8 @@ func (*fakeRulesets) CheckHost(_ context.Context, host string) (*rulesets.Check,
 		return &rulesets.Check{Host: host, Matches: []library.Match{{List: "Example", Entry: "example.com"}}}, nil
 	case "example.net":
 		return &rulesets.Check{Host: host}, nil
+	case "ads.example.net":
+		return &rulesets.Check{Host: host, Blocked: &library.Match{List: "Hosts", Entry: "ads.example.net"}}, nil
 	}
 
 	return nil, fault.Errorf(fault.Invalid, "%q is not a domain", host)
@@ -75,18 +77,14 @@ func (*fakeRulesets) GetRemoteRulesets(context.Context) ([]*models.RemoteRuleset
 	}, nil
 }
 
-func (f *fakeRulesets) GetReloadStatus(context.Context) (*library.Status, error) {
-	return &library.Status{LoadedAt: time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC), Err: f.loadErr}, nil
+func (f *fakeRulesets) GetReloadStatus(context.Context) (*rulesets.ReloadStatus, error) {
+	return &rulesets.ReloadStatus{Status: library.Status{LoadedAt: time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC), Err: f.loadErr}, Updating: f.refreshes > 0}, nil
 }
 
-func (f *fakeRulesets) RefreshRulesets(context.Context) (bool, error) {
-	if f.busy {
-		return false, nil
-	}
-
+func (f *fakeRulesets) RefreshRulesets(context.Context) error {
 	f.refreshes++
 
-	return true, nil
+	return nil
 }
 
 // serveRulesets returns a mux with the controller's endpoints, open to everyone.
@@ -119,11 +117,12 @@ func TestRulesetsList(t *testing.T) {
 			}
 
 			list := decode[[]struct {
-				Name    string
-				Source  string
-				Rules   int
-				Hosts   int
-				Skipped []struct {
+				Name         string
+				Source       string
+				Rules        int
+				Hosts        int
+				SkippedCount int
+				Skipped      []struct {
 					Line   int
 					Reason string
 				}
@@ -133,7 +132,7 @@ func TestRulesetsList(t *testing.T) {
 					Runs int64
 				}
 			}](t, w.Result())
-			if len(list) != 1 || list[0].Name != "Example" || list[0].Source != "remote" || list[0].Rules != 1 || list[0].Hosts != 1 || len(list[0].Skipped) != 1 || list[0].Skipped[0].Line != 2 {
+			if len(list) != 1 || list[0].Name != "Example" || list[0].Source != "remote" || list[0].Rules != 1 || list[0].Hosts != 1 || list[0].SkippedCount != 1 || len(list[0].Skipped) != 1 || list[0].Skipped[0].Line != 2 {
 				t.Fatalf("rulesets = %+v, want Example from a remote ruleset with one rule on example.com and line 2 skipped", list)
 			}
 
@@ -149,10 +148,12 @@ func TestRulesetsList(t *testing.T) {
 }
 
 func TestRulesetsCheck(t *testing.T) {
+	type match struct{ List, Entry string }
 	type result struct {
 		Host        string
 		Intercepted bool
-		Matches     []struct{ List, Entry string }
+		Matches     []match
+		Blocked     *match
 	}
 
 	tests := []struct {
@@ -160,8 +161,9 @@ func TestRulesetsCheck(t *testing.T) {
 		status int
 		want   result
 	}{
-		{"example.com", http.StatusOK, result{Host: "example.com", Intercepted: true, Matches: []struct{ List, Entry string }{{"Example", "example.com"}}}},
+		{"example.com", http.StatusOK, result{Host: "example.com", Intercepted: true, Matches: []match{{"Example", "example.com"}}}},
 		{"example.net", http.StatusOK, result{Host: "example.net"}},
+		{"ads.example.net", http.StatusOK, result{Host: "ads.example.net", Blocked: &match{"Hosts", "ads.example.net"}}},
 		{"nonsense", http.StatusBadRequest, result{}},
 	}
 	for _, tt := range tests {
@@ -178,7 +180,7 @@ func TestRulesetsCheck(t *testing.T) {
 			}
 
 			got := decode[result](t, w.Result())
-			if got.Host != tt.want.Host || got.Intercepted != tt.want.Intercepted || len(got.Matches) != len(tt.want.Matches) {
+			if got.Host != tt.want.Host || got.Intercepted != tt.want.Intercepted || len(got.Matches) != len(tt.want.Matches) || !reflect.DeepEqual(got.Blocked, tt.want.Blocked) {
 				t.Errorf("GET /api/check?host=%s = %+v, want %+v", tt.query, got, tt.want)
 			}
 		})
@@ -208,31 +210,25 @@ func TestRulesetsRefresh(t *testing.T) {
 	w := httptest.NewRecorder()
 	mux.ServeHTTP(w, httptest.NewRequest("POST", "/api/rulesets/refresh", nil))
 
-	if w.Code != http.StatusNoContent || f.refreshes != 1 {
-		t.Errorf("POST /api/rulesets/refresh = %d after %d refreshes, want 204 and one", w.Code, f.refreshes)
-	}
-
-	f.busy = true
-	w = httptest.NewRecorder()
-	mux.ServeHTTP(w, httptest.NewRequest("POST", "/api/rulesets/refresh", nil))
-
 	if w.Code != http.StatusAccepted || f.refreshes != 1 {
-		t.Errorf("POST /api/rulesets/refresh while one runs = %d after %d refreshes, want 202 and no new one", w.Code, f.refreshes)
+		t.Errorf("POST /api/rulesets/refresh = %d after %d refreshes, want 202 and one", w.Code, f.refreshes)
 	}
 }
 
 func TestRulesetsStatus(t *testing.T) {
 	for _, tt := range []struct {
-		name     string
-		loadErr  error
-		wantBody string
+		name      string
+		loadErr   error
+		refreshes int
+		wantBody  string
 	}{
-		{"loaded", nil, `{"loadedAt":"2026-12-02T09:00:00Z"}`},
-		{"broken ruleset", errors.New("line 3: broken"), `{"loadedAt":"2026-12-02T09:00:00Z","error":"line 3: broken"}`},
+		{"loaded", nil, 0, `{"loadedAt":"2026-12-02T09:00:00Z","updating":false}`},
+		{"broken ruleset", errors.New("line 3: broken"), 0, `{"loadedAt":"2026-12-02T09:00:00Z","error":"line 3: broken","updating":false}`},
+		{"updating", nil, 1, `{"loadedAt":"2026-12-02T09:00:00Z","updating":true}`},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newFakeRulesets(t)
-			f.loadErr = tt.loadErr
+			f.loadErr, f.refreshes = tt.loadErr, tt.refreshes
 			w := httptest.NewRecorder()
 			serveRulesets(f).ServeHTTP(w, httptest.NewRequest("GET", "/api/rulesets/status", nil))
 

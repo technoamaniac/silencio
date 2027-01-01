@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/signal"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -29,17 +30,20 @@ type Library interface {
 
 // Downloader downloads the remote rulesets into files the library loads.
 type Downloader interface {
-	Refresh(ctx context.Context) bool // False when a refresh was already running.
+	Refresh(ctx context.Context)
 }
 
 // Reloader keeps the loaded rulesets in step with their files; it is safe for concurrent use, as the library serialises reloads.
 type Reloader struct {
-	cfg *Config
+	cfg   *Config
+	wake  chan struct{} // Wakes the download loop for a refresh asked for, holding at most one.
+	asked atomic.Int64  // Refreshes asked for.
+	done  atomic.Int64  // Refreshes asked for that a finished download covered.
 }
 
 // New returns a Reloader for cfg.
 func New(cfg *Config) *Reloader {
-	return &Reloader{cfg: cfg}
+	return &Reloader{cfg: cfg, wake: make(chan struct{}, 1)}
 }
 
 // Run downloads the remote rulesets now and every DownloadInterval, and reloads the rulesets after each download, on SIGHUP, and when their files change, checked every Interval as CoreDNS's reload plugin checks its Corefile, until ctx is cancelled.
@@ -50,24 +54,34 @@ func (r *Reloader) Run(ctx context.Context) {
 	wg.Wait()
 }
 
-// Refresh downloads the remote rulesets, then reloads the rulesets if any file changed, so an update asked for shows at once; it returns false, downloading nothing, while another download is running.
-func (r *Reloader) Refresh(ctx context.Context) bool {
-	started := r.cfg.Downloader.Refresh(ctx)
-	r.reloadIfChanged()
-
-	return started
+// Refresh asks Run to download the remote rulesets now, then reload the files that changed, without waiting; asks made while one waits share its download.
+func (r *Reloader) Refresh() {
+	r.asked.Add(1)
+	select {
+	case r.wake <- struct{}{}:
+	default:
+	}
 }
 
-// download refreshes the remote rulesets now and then every DownloadInterval, until ctx is cancelled, so a download loads as soon as it is saved.
+// IsRefreshing reports whether a refresh asked for hasn't finished yet.
+func (r *Reloader) IsRefreshing() bool {
+	return r.done.Load() < r.asked.Load()
+}
+
+// download refreshes the remote rulesets now, every DownloadInterval and when asked, until ctx is cancelled, then reloads the files that changed, so a download loads as soon as it is saved.
 func (r *Reloader) download(ctx context.Context) {
 	ticker := time.NewTicker(r.cfg.DownloadInterval)
 	defer ticker.Stop()
 
 	for {
-		r.Refresh(ctx)
+		asked := r.asked.Load()
+		r.cfg.Downloader.Refresh(ctx)
+		r.reloadIfChanged()
+		r.done.Store(asked)
 
 		select {
 		case <-ticker.C:
+		case <-r.wake:
 		case <-ctx.Done():
 			return
 		}

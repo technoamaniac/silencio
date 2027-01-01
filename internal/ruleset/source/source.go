@@ -3,9 +3,11 @@ package source
 
 import (
 	"fmt"
+	"io"
 	"path/filepath"
 	"strings"
 
+	"github.com/technoamaniac/silencio/internal/domains"
 	"github.com/technoamaniac/silencio/internal/ruleset"
 )
 
@@ -20,15 +22,15 @@ type RulesetSource interface {
 	// Name says where the rulesets come from, such as LocalName.
 	Name() string
 
-	// Load parses the source's rulesets as they are now.
-	Load(loader *ruleset.Loader) ([]*ruleset.Ruleset, error)
+	// Load parses the source's rulesets as they are now, adding the entries of host lists to hosts.
+	Load(loader *ruleset.Loader, hosts *domains.BlocklistBuilder) ([]*ruleset.Ruleset, error)
 
-	// Files returns the files Load would read now, so a change to them can be noticed.
-	Files() ([]string, error)
+	// Fingerprint writes what identifies the files Load would read now, so a change to them can be noticed, stopping at the first error.
+	Fingerprint(w io.Writer) error
 }
 
-// loadDir parses every *.txt file in dir with loaderFor(file name without extension), each named name(that file name) unless it has a "! Title:" line, and marks it with source and that file name as its Key.
-func loadDir(dir, source string, name func(base string) string, loaderFor func(base string) *ruleset.Loader) ([]*ruleset.Ruleset, error) {
+// loadDir parses every *.txt file in dir with load, each named name(file name without extension) unless it has a title line, and marks it with source and that file name as its Key.
+func loadDir(dir, source string, name func(base string) string, load func(file, name string) (*ruleset.Ruleset, error)) ([]*ruleset.Ruleset, error) {
 	files, err := rulesetFiles(dir)
 	if err != nil {
 		return nil, err
@@ -37,7 +39,7 @@ func loadDir(dir, source string, name func(base string) string, loaderFor func(b
 	rulesets := make([]*ruleset.Ruleset, 0, len(files))
 	for _, file := range files {
 		base := strings.TrimSuffix(filepath.Base(file), filepath.Ext(file))
-		rs, err := loaderFor(base).LoadFileAs(file, name(base))
+		rs, err := load(file, name(base))
 		if err != nil {
 			return nil, fmt.Errorf("loading ruleset: %w", err)
 		}
@@ -47,6 +49,22 @@ func loadDir(dir, source string, name func(base string) string, loaderFor func(b
 	}
 
 	return rulesets, nil
+}
+
+// fingerprintDir writes each *.txt file in dir to w with stamp.
+func fingerprintDir(w io.Writer, dir string, stamp func(w io.Writer, file string) error) error {
+	files, err := rulesetFiles(dir)
+	if err != nil {
+		return err
+	}
+
+	for _, file := range files {
+		if err := stamp(w, file); err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
 
 // rulesetFiles returns the *.txt files in dir, sorted.

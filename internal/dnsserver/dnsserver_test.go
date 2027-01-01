@@ -23,8 +23,11 @@ import (
 	"github.com/technoamaniac/silencio/internal/rule"
 )
 
-// denied is a rule that drops every request to denied.example.com.
+// denied is a rule that drops every request to denied.example.com, which silencio intercepts.
 var denied = rule.Rule{Ruleset: "Example", Text: "||denied.example.com^"}
+
+// blocked is the Rules of the tests: denied, and a host list's entry for ads.example.net, which silencio doesn't intercept.
+var blocked = denies{"denied.example.com": denied, "ads.example.net": {Ruleset: "Hosts", Text: "ads.example.net"}}
 
 // denies is Rules that drops every request to the hosts it names, each by its rule.
 type denies map[string]rule.Rule
@@ -46,7 +49,7 @@ func startServer(t *testing.T, ipv6 netip.Addr, upstream ...netip.AddrPort) stri
 func startRecordingServer(t *testing.T, recorder Recorder, ipv6 netip.Addr, upstream ...netip.AddrPort) string {
 	t.Helper()
 
-	return serveConfig(t, &Config{Upstream: upstream, Recorder: recorder, IPv6: ipv6, Rules: denies{"denied.example.com": denied}})
+	return serveConfig(t, &Config{Upstream: upstream, Recorder: recorder, IPv6: ipv6, Rules: blocked})
 }
 
 // listenBoth returns a UDP and a TCP socket on the same free local port; the TCP port may be taken by someone else, so it tries again.
@@ -107,6 +110,7 @@ func TestAnswers(t *testing.T) {
 		{name: "HTTPS is empty, defeating ECH", qname: "example.com.", qtype: dns.TypeHTTPS, wantRcode: dns.RcodeSuccess},
 		{name: "SVCB is empty", qname: "example.com.", qtype: dns.TypeSVCB, wantRcode: dns.RcodeSuccess},
 		{name: "other host refused without upstream", qname: "example.net.", qtype: dns.TypeA, wantRcode: dns.RcodeRefused},
+		{name: "A for a host a list blocks, though not intercepted", qname: "ads.example.net.", qtype: dns.TypeA, wantRcode: dns.RcodeSuccess, wantIP: "0.0.0.0"},
 		{name: "lookalike refused without upstream", qname: "notexample.com.", qtype: dns.TypeA, wantRcode: dns.RcodeRefused},
 		{name: "check host", qname: "check.example.internal.", qtype: dns.TypeA, wantRcode: dns.RcodeSuccess, wantIP: "192.0.2.10"},
 		{name: "check host's subdomain refused without upstream", qname: "sub.check.example.internal.", qtype: dns.TypeA, wantRcode: dns.RcodeRefused},
@@ -461,7 +465,7 @@ func TestSteer(t *testing.T) {
 		},
 		asked: make(chan string, 1),
 	}
-	addr := serveConfig(t, &Config{Resolver: resolver, Rules: denies{"denied.example.com": denied}})
+	addr := serveConfig(t, &Config{Resolver: resolver, Rules: blocked})
 	tests := []struct {
 		name      string
 		qname     string
@@ -528,6 +532,7 @@ func TestBypassedClientsGetTheRealAnswer(t *testing.T) {
 	}{
 		{"an intercepted host, for a minute at most", true, "api.example.com.", "192.0.2.1", answerTTL, activity.DNSBypassed},
 		{"a host a rule blocks", true, "denied.example.com.", "192.0.2.1", answerTTL, activity.DNSBypassed},
+		{"a host a list blocks", true, "ads.example.net.", "192.0.2.1", answerTTL, activity.DNSBypassed},
 		{"the check host, still silencio's", true, "check.example.internal.", "192.0.2.10", answerTTL, activity.DNSSteered},
 		{"any other host, for as long as the upstream says", true, "example.net.", "192.0.2.1", 3600, activity.DNSForwarded},
 		{"an intercepted host, when not bypassed", false, "api.example.com.", "192.0.2.10", answerTTL, activity.DNSSteered},
@@ -536,7 +541,7 @@ func TestBypassedClientsGetTheRealAnswer(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			events := make(recorded, 1)
-			addr := serveConfig(t, &Config{Upstream: []netip.AddrPort{u.addr}, Recorder: events, Rules: denies{"denied.example.com": denied}, Bypasser: tt.bypassed})
+			addr := serveConfig(t, &Config{Upstream: []netip.AddrPort{u.addr}, Recorder: events, Rules: blocked, Bypasser: tt.bypassed})
 			reply, _, err := new(dns.Client).ExchangeContext(t.Context(), new(dns.Msg).SetQuestion(tt.qname, dns.TypeA), addr)
 			if err != nil {
 				t.Fatal(err)

@@ -19,7 +19,7 @@ const (
 	retention      = 30 * 24 * time.Hour
 	flushInterval  = 10 * time.Second
 	stripes        = 16   // Parts the counts are split into by device, so devices don't wait for each other.
-	maxKeysPerHour = 1000 // The most hosts, devices and rules an hour stores each, since clients choose them, rules by the requests they make: the first seen.
+	maxKeysPerHour = 1000 // The most hosts, devices, rules that decide and rules that rewrite an hour stores each, since clients choose them, rules by the requests they make: the first seen.
 )
 
 // counts is what has been counted of each kind, for one hour or one device in an hour.
@@ -50,9 +50,10 @@ type ruleCounts struct {
 // hour is what has been counted for one hour but not yet written.
 type hour struct {
 	counts
-	hosts   map[string]int64
-	devices map[netip.Addr]*counts
-	rules   map[ruleKey]*ruleCounts
+	hosts    map[string]int64
+	devices  map[netip.Addr]*counts
+	rules    map[ruleKey]*ruleCounts // Rules that decided requests, which host lists name by the million.
+	rewrites map[ruleKey]*ruleCounts // Rules that ran on responses, apart so blocks never crowd them out; no rule is in both.
 }
 
 // add adds what o counted to h.
@@ -70,14 +71,8 @@ func (h *hour) add(o *hour) {
 		h.devices[ip].add(device)
 	}
 
-	for key, rule := range o.rules {
-		if h.rules[key] == nil {
-			h.rules[key] = &ruleCounts{}
-		}
-
-		h.rules[key].hits += rule.hits
-		h.rules[key].removed += rule.removed
-	}
+	addRules(h.rules, o.rules)
+	addRules(h.rewrites, o.rewrites)
 }
 
 // device returns the counts for the device at ip, or nil if ip is not an address or the hour has no room for another device.
@@ -95,25 +90,13 @@ func (h *hour) device(ip netip.Addr) *counts {
 	return device
 }
 
-// rule returns the counts for the rule in ruleset with text, or nil if the hour has no room for another rule.
-func (h *hour) rule(ruleset, text string) *ruleCounts {
-	key := ruleKey{ruleset, text}
-	rule := h.rules[key]
-	if rule == nil && len(h.rules) < maxKeysPerHour {
-		rule = &ruleCounts{}
-		h.rules[key] = rule
-	}
-
-	return rule
-}
-
 // countRule counts a hit for the rule that decided event, if one did.
 func (h *hour) countRule(event activity.Event) {
 	if event.Rule == "" {
 		return
 	}
 
-	if rule := h.rule(event.Ruleset, event.Rule); rule != nil {
+	if rule := countsFor(h.rules, event.Ruleset, event.Rule); rule != nil {
 		rule.hits++
 	}
 }
@@ -126,7 +109,7 @@ func (h *hour) countRewrites(event activity.Event) {
 			continue
 		}
 
-		if rule := h.rule(run.Ruleset, run.Rule); rule != nil {
+		if rule := countsFor(h.rewrites, run.Ruleset, run.Rule); rule != nil {
 			rule.hits++
 			rule.removed += int64(run.Removed)
 		}
@@ -155,7 +138,7 @@ type stripe struct {
 func (s *stripe) hour(key int64) *hour {
 	h := s.pending[key]
 	if h == nil {
-		h = &hour{hosts: map[string]int64{}, devices: map[netip.Addr]*counts{}, rules: map[ruleKey]*ruleCounts{}}
+		h = &hour{hosts: map[string]int64{}, devices: map[netip.Addr]*counts{}, rules: map[ruleKey]*ruleCounts{}, rewrites: map[ruleKey]*ruleCounts{}}
 		s.pending[key] = h
 	}
 
@@ -164,9 +147,10 @@ func (s *stripe) hour(key int64) *hour {
 
 // keys are the hosts, devices and rules one hour stores.
 type keys struct {
-	hosts   map[string]struct{}
-	devices map[netip.Addr]struct{}
-	rules   map[ruleKey]struct{}
+	hosts    map[string]struct{}
+	devices  map[netip.Addr]struct{}
+	rules    map[ruleKey]struct{}
+	rewrites map[ruleKey]struct{}
 }
 
 // Recorder counts events in memory and writes them to the database every few seconds; it is safe for concurrent use.
@@ -321,7 +305,7 @@ func (r *Recorder) write(ctx context.Context, pending map[int64]*hour) error {
 	for key, h := range pending {
 		kept := r.kept[key]
 		if kept == nil {
-			kept = &keys{hosts: map[string]struct{}{}, devices: map[netip.Addr]struct{}{}, rules: map[ruleKey]struct{}{}}
+			kept = &keys{hosts: map[string]struct{}{}, devices: map[netip.Addr]struct{}{}, rules: map[ruleKey]struct{}{}, rewrites: map[ruleKey]struct{}{}}
 			r.kept[key] = kept
 		}
 
@@ -359,19 +343,8 @@ func (r *Recorder) write(ctx context.Context, pending map[int64]*hour) error {
 			}
 		}
 
-		for rk, rule := range h.rules {
-			if !keep(kept.rules, rk) {
-				delete(h.rules, rk)
-
-				continue
-			}
-
-			for name, value := range map[string]int64{models.MetricRuleHits: rule.hits, models.MetricRuleRemoved: rule.removed} {
-				if value != 0 {
-					metrics = append(metrics, &models.Metric{Hour: key, Name: name, Key: models.RuleKey(rk.ruleset, rk.text), Value: value})
-				}
-			}
-		}
+		metrics = appendRules(metrics, key, h.rules, kept.rules)
+		metrics = appendRules(metrics, key, h.rewrites, kept.rewrites)
 	}
 
 	for _, metric := range metrics {
@@ -381,6 +354,49 @@ func (r *Recorder) write(ctx context.Context, pending map[int64]*hour) error {
 	}
 
 	return r.db.Metrics.Update(ctx, metrics)
+}
+
+// countsFor returns the counts in rules for the rule in ruleset with text, or nil if rules has no room for another.
+func countsFor(rules map[ruleKey]*ruleCounts, ruleset, text string) *ruleCounts {
+	key := ruleKey{ruleset, text}
+	counted := rules[key]
+	if counted == nil && len(rules) < maxKeysPerHour {
+		counted = &ruleCounts{}
+		rules[key] = counted
+	}
+
+	return counted
+}
+
+// addRules adds what src counted for each rule to dst.
+func addRules(dst, src map[ruleKey]*ruleCounts) {
+	for key, rule := range src {
+		if dst[key] == nil {
+			dst[key] = &ruleCounts{}
+		}
+
+		dst[key].hits += rule.hits
+		dst[key].removed += rule.removed
+	}
+}
+
+// appendRules appends to metrics what each rule in rules did in the Unix hour key, first dropping from rules those kept has no room for.
+func appendRules(metrics []*models.Metric, key int64, rules map[ruleKey]*ruleCounts, kept map[ruleKey]struct{}) []*models.Metric {
+	for rk, rule := range rules {
+		if !keep(kept, rk) {
+			delete(rules, rk)
+
+			continue
+		}
+
+		for name, value := range map[string]int64{models.MetricRuleHits: rule.hits, models.MetricRuleRemoved: rule.removed} {
+			if value != 0 {
+				metrics = append(metrics, &models.Metric{Hour: key, Name: name, Key: models.RuleKey(rk.ruleset, rk.text), Value: value})
+			}
+		}
+	}
+
+	return metrics
 }
 
 // hasRoom reports whether counts has room for another key or already has key, looking it up only when full.

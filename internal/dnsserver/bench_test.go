@@ -13,7 +13,7 @@ import (
 // BenchmarkAnswer times one lookup over UDP, with asking the upstream directly as the baseline silencio adds to.
 func BenchmarkAnswer(b *testing.B) {
 	upstream := startUpstream(b, 1).addr
-	addr := serveConfig(b, &Config{Upstream: []netip.AddrPort{upstream}, Recorder: activity.New(nil), Rules: denies{"denied.example.com": denied}})
+	addr := serveConfig(b, &Config{Upstream: []netip.AddrPort{upstream}, Recorder: activity.New(nil), Rules: blocked})
 	benchmarks := []struct {
 		name   string
 		server string

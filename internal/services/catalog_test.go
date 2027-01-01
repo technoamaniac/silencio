@@ -11,6 +11,7 @@ import (
 	"github.com/technoamaniac/silencio/internal/db"
 	"github.com/technoamaniac/silencio/internal/library"
 	"github.com/technoamaniac/silencio/internal/models"
+	"github.com/technoamaniac/silencio/internal/rule"
 	"github.com/technoamaniac/silencio/internal/ruleset"
 )
 
@@ -20,14 +21,17 @@ func (fakeCounts) Flush(context.Context) error { return nil }
 
 type fakeLibrary struct{}
 
-func (fakeLibrary) Rulesets() []*ruleset.Ruleset  { return nil }
-func (fakeLibrary) HostCount() int                { return 0 }
-func (fakeLibrary) Lookup(string) []library.Match { return nil }
-func (fakeLibrary) Status() library.Status        { return library.Status{} }
+func (fakeLibrary) Rulesets() []*ruleset.Ruleset        { return nil }
+func (fakeLibrary) HostCount() int                      { return 0 }
+func (fakeLibrary) Lookup(string) []library.Match       { return nil }
+func (fakeLibrary) BlocksHost(string) (rule.Rule, bool) { return rule.Rule{}, false }
+func (fakeLibrary) Status() library.Status              { return library.Status{} }
 
 type fakeRemote struct{}
 
-func (fakeRemote) Refresh(context.Context) bool { return false }
+func (fakeRemote) Refresh() {}
+
+func (fakeRemote) IsRefreshing() bool { return false }
 
 type fakeBypasser struct{}
 

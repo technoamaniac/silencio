@@ -4,6 +4,15 @@ All notable changes to silencio. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Changed
+
+- **Remote rulesets are lists of sites blocked at DNS:** hosts files, plain domains, `||domain^` and `@@||domain^`. They never make silencio decrypt a site, and other lines are skipped and counted (`skippedCount` in `GET /api/rulesets`). Lists of millions of sites fit in a few hundred megabytes, and downloads of up to 256 MiB go straight to disk.
+- **API:** `POST /api/rulesets/refresh` answers 202 at once, and `GET /api/rulesets/status` says `updating` until it finishes. `GET /api/check` names the entry that blocks a site as `blocked`, apart from the rulesets that intercept it.
+
+### Removed
+
+- **`SILENCIO_TRUSTED_REMOTE_RULESETS`:** only local rulesets edit response bodies. Delete it from `.env`, or silencio won't start.
+
 ## [0.11.0] - 2027-01-01
 
 ### Added

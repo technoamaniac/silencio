@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/technoamaniac/silencio/internal/atomicfile"
 	"github.com/technoamaniac/silencio/internal/rule"
 	"github.com/technoamaniac/silencio/internal/ruleset"
 	"github.com/technoamaniac/silencio/internal/ruleset/source"
@@ -86,32 +87,40 @@ func TestReloadSwapsRulesetsAndKeepsOldOnError(t *testing.T) {
 }
 
 func TestReloadIfChanged(t *testing.T) {
-	dir := t.TempDir()
+	dir, remote := t.TempDir(), t.TempDir()
 	write(t, dir, "a.txt", "||ads.example.com^\n")
+	download := filepath.Join(remote, "list-1a2b3c4d.txt")
+	write(t, remote, filepath.Base(download), "0.0.0.0 old.example.net\n")
 
 	registry := transform.NewRegistry()
 	jsonbody.Register(registry)
-	book, err := New(ruleset.NewLoader(registry), nil, slog.New(slog.DiscardHandler), source.LocalRuleset{Path: dir})
+	book, err := New(ruleset.NewLoader(registry), nil, slog.New(slog.DiscardHandler), source.LocalRuleset{Path: dir}, source.RemoteRuleset{Path: remote})
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	// Each step changes the files, or not, then checks; a broken file is tried once, not on every check.
 	for _, step := range []struct {
-		name      string
-		change    func()
-		wantTried bool
-		wantErr   bool
-		wantHost  string
+		name        string
+		change      func()
+		wantTried   bool
+		wantErr     bool
+		wantHost    string
+		wantBlocked string // A host a downloaded list blocks, when set.
 	}{
-		{"unchanged", func() {}, false, false, "ads.example.com"},
-		{"edited", func() { write(t, dir, "a.txt", "||tracker.example.com^\n") }, true, false, "tracker.example.com"},
-		{"file added", func() { write(t, dir, "b.txt", "||other.example.org^\n") }, true, false, "other.example.org"},
-		{"broken", func() { write(t, dir, "b.txt", "||other.example.org^$json-prune=[\n") }, true, true, "other.example.org"},
-		{"still broken", func() {}, false, false, "other.example.org"},
-		{"file removed", func() { os.Remove(filepath.Join(dir, "b.txt")) }, true, false, "tracker.example.com"},
-		{"unreadable", func() { os.Mkdir(filepath.Join(dir, "c.txt"), 0o755) }, true, true, "tracker.example.com"},
-		{"still unreadable", func() {}, false, false, "tracker.example.com"},
+		{"unchanged", func() {}, false, false, "ads.example.com", "old.example.net"},
+		{"download replaced", func() {
+			if err := atomicfile.Write(download, []byte("0.0.0.0 new.example.net\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}, true, false, "ads.example.com", "new.example.net"},
+		{"edited", func() { write(t, dir, "a.txt", "||tracker.example.com^\n") }, true, false, "tracker.example.com", ""},
+		{"file added", func() { write(t, dir, "b.txt", "||other.example.org^\n") }, true, false, "other.example.org", ""},
+		{"broken", func() { write(t, dir, "b.txt", "||other.example.org^$json-prune=[\n") }, true, true, "other.example.org", ""},
+		{"still broken", func() {}, false, false, "other.example.org", ""},
+		{"file removed", func() { os.Remove(filepath.Join(dir, "b.txt")) }, true, false, "tracker.example.com", ""},
+		{"unreadable", func() { os.Mkdir(filepath.Join(dir, "c.txt"), 0o755) }, true, true, "tracker.example.com", ""},
+		{"still unreadable", func() {}, false, false, "tracker.example.com", ""},
 	} {
 		step.change()
 		tried, err := book.ReloadIfChanged()
@@ -122,6 +131,10 @@ func TestReloadIfChanged(t *testing.T) {
 		if !book.IsIntercepted(step.wantHost) {
 			t.Errorf("%s: hosts = %v, want %s", step.name, book.Hosts(), step.wantHost)
 		}
+
+		if _, ok := book.BlocksHost(step.wantBlocked); step.wantBlocked != "" && !ok {
+			t.Errorf("%s: BlocksHost(%s) = false, want true", step.name, step.wantBlocked)
+		}
 	}
 }
 
@@ -129,10 +142,20 @@ func TestLookupNamesTheListsThatCoverAHost(t *testing.T) {
 	dir := t.TempDir()
 	write(t, dir, "a.txt", "! Title: Alpha\n||shared.example.com^\n||only-a.example.com^\n")
 	write(t, dir, "b.txt", "! Title: Beta\n||example.com^\n")
+	remote := t.TempDir()
+	write(t, remote, "hosts-1a2b3c4d.txt", "# Title: Hosts\n0.0.0.0 ads.example.net\n||tracker.example.org^\n||only-a.example.com^\n")
 
-	book, err := New(ruleset.NewLoader(transform.NewRegistry()), nil, slog.New(slog.DiscardHandler), source.LocalRuleset{Path: dir})
+	book, err := New(ruleset.NewLoader(transform.NewRegistry()), nil, slog.New(slog.DiscardHandler), source.LocalRuleset{Path: dir}, source.RemoteRuleset{Path: remote})
 	if err != nil {
 		t.Fatal(err)
+	}
+
+	if book.IsIntercepted("ads.example.net") || book.IsIntercepted("tracker.example.org") || book.HostCount() != 4 {
+		t.Errorf("after New: hosts %v, %d counted, want the host list's hosts not intercepted and counted with example.com", book.Hosts(), book.HostCount())
+	}
+
+	if r, ok := book.BlocksHost("a.tracker.example.org"); !ok || r.Ruleset != "Hosts" || r.Text != "||tracker.example.org^" {
+		t.Errorf("BlocksHost(a.tracker.example.org) = %+v, %v, want the host list's entry", r, ok)
 	}
 
 	for _, tt := range []struct {
@@ -142,6 +165,7 @@ func TestLookupNamesTheListsThatCoverAHost(t *testing.T) {
 		{"only-a.example.com", []Match{{"Alpha", "only-a.example.com"}, {"Beta", "example.com"}}},
 		{"deep.sub.shared.example.com", []Match{{"Alpha", "shared.example.com"}, {"Beta", "example.com"}}},
 		{"example.com", []Match{{"Beta", "example.com"}}},
+		{"ads.example.net", nil},
 		{"example.net", nil},
 	} {
 		t.Run(tt.host, func(t *testing.T) {
