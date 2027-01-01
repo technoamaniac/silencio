@@ -3,6 +3,7 @@ package services
 
 import (
 	"github.com/technoamaniac/silencio/internal/db"
+	"github.com/technoamaniac/silencio/internal/services/bypasses"
 	"github.com/technoamaniac/silencio/internal/services/devices"
 	"github.com/technoamaniac/silencio/internal/services/livefeed"
 	"github.com/technoamaniac/silencio/internal/services/metrics"
@@ -15,6 +16,7 @@ type Catalog struct {
 	LiveFeed livefeed.Service
 	Metrics  metrics.Service
 	Rulesets rulesets.Service
+	Bypasses bypasses.Service
 }
 
 // Config holds what the services are built from.
@@ -24,6 +26,7 @@ type Config struct {
 	Library   rulesets.Library   // The loaded rulesets.
 	Refresher rulesets.Refresher // Downloads the remote rulesets and reloads every ruleset.
 	Activity  livefeed.Source    // The memory of recent activity.
+	Bypasser  bypasses.Bypasser  // The bypasses in effect.
 }
 
 // New returns the Catalog of services built from cfg.
@@ -33,5 +36,6 @@ func New(cfg *Config) *Catalog {
 		LiveFeed: livefeed.New(cfg.Activity),
 		Metrics:  metrics.New(cfg.DB, cfg.Counts),
 		Rulesets: rulesets.New(cfg.DB, cfg.Library, cfg.Refresher, cfg.Counts),
+		Bypasses: bypasses.New(cfg.Bypasser),
 	}
 }

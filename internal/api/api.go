@@ -45,6 +45,7 @@ func New(cfg *Config) *API {
 	controllers.NewMetrics(cfg.Services, cfg.Log).Register(mux)
 	controllers.NewRulesets(cfg.Services.Rulesets, cfg.Log).Register(mux)
 	controllers.NewLiveFeed(cfg.Services.LiveFeed, cfg.Log).Register(mux)
+	controllers.NewBypasses(cfg.Services.Bypasses, cfg.Log).Register(mux)
 
 	return &API{routes: middleware.Limit(cfg.Limiter, cfg.Proxies, middleware.Authenticate(cfg.Authenticator, cfg.UserSessions, cfg.Log, mux))}
 }

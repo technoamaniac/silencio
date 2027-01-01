@@ -105,6 +105,7 @@ Each page has a guide in [docs/pages/](docs/pages/): [Overview](docs/pages/overv
 - **Everyone on the network** sees the setup page and can download the certificate.
 - **The admin** signs in with `SILENCIO_ADMIN_USERNAME` and the password hashed in `SILENCIO_ADMIN_PASSWORD_HASH` to see everything else: the overview with its top hosts, devices and rules, the live feed, devices, rulesets and remote ruleset URLs, and can update rulesets now.
 - **Rules that stopped working:** flagged on the rulesets page.
+- **Bypass:** the admin can have every device, or one, bypass silencio for 5 minutes, an hour or until ended, from the overview or the devices page; a note on every page says while every device does.
 - Remote ruleset URLs can hold access tokens, so nobody else ever sees them.
 
 ## Rulesets
@@ -156,7 +157,7 @@ The web UI works behind an ordinary HTTPS reverse proxy. Set `SILENCIO_WEB_HOSTS
 - **Pinned apps:** apps that pin their certificates reject silencio's. Leave their hosts out of your rulesets, or block them whole with `||host^`, which works at DNS.
 - **Platforms:** many mobile apps ignore user-installed certificates, so they can only be filtered where the user's CA is trusted.
 - **Ads inside media:** ads stitched into a stream on the server can't be told apart from content.
-- **Bypass:** devices with hardcoded DNS-over-HTTPS or IP addresses, or with private or encrypted DNS on, never reach silencio.
+- **Devices that ignore silencio's DNS:** devices with hardcoded DNS-over-HTTPS or IP addresses, or with private or encrypted DNS on, never reach silencio.
 - **Availability:** a device pointed at silencio can't look up any name while silencio is down.
 
 ## Development

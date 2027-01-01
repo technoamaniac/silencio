@@ -1,6 +1,7 @@
 package dnsserver
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -157,9 +158,10 @@ type upstream struct {
 	delay   atomic.Int64  // How long each answer takes, in nanoseconds.
 	lastID  atomic.Uint32 // The ID of the last query counted.
 	forged  atomic.Bool   // Whether answers name another question, as a forged reply that guessed the ID and port may.
+	ttl     atomic.Uint32 // The TTL of every answer, 60 if 0.
 }
 
-// startUpstream runs an upstream on local UDP and TCP ports that answers every A query with count addresses, each with a TTL of 60.
+// startUpstream runs an upstream on local UDP and TCP ports that answers every A query with count addresses, each with a TTL of 60 unless told otherwise.
 func startUpstream(t testing.TB, count int) *upstream {
 	t.Helper()
 
@@ -187,7 +189,7 @@ func startUpstream(t testing.TB, count int) *upstream {
 		}
 
 		for i := range count {
-			header := dns.RR_Header{Name: query.Question[0].Name, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 60}
+			header := dns.RR_Header{Name: query.Question[0].Name, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: cmp.Or(u.ttl.Load(), 60)}
 			reply.Answer = append(reply.Answer, &dns.A{Hdr: header, A: net.IPv4(192, 0, 2, byte(i+1))})
 		}
 
@@ -503,6 +505,49 @@ func TestSteer(t *testing.T) {
 			if asked != tt.wantAsked || reply.Rcode != tt.wantRcode || gotIP != tt.wantIP {
 				t.Errorf("%s %s = %s %q after looking up %q, want %s %q after looking up %q", tt.qname, dns.TypeToString[tt.qtype],
 					dns.RcodeToString[reply.Rcode], gotIP, asked, dns.RcodeToString[tt.wantRcode], tt.wantIP, tt.wantAsked)
+			}
+		})
+	}
+}
+
+// bypasses is a Bypasser that is bypassed for everyone or for no one.
+type bypasses bool
+
+func (s bypasses) IsBypassed(netip.Addr) bool { return bool(s) }
+
+func TestBypassedClientsGetTheRealAnswer(t *testing.T) {
+	u := startUpstream(t, 1)
+	u.ttl.Store(3600)
+	tests := []struct {
+		name       string
+		bypassed   bypasses
+		qname      string
+		wantIP     string
+		wantTTL    uint32
+		wantAction activity.Action
+	}{
+		{"an intercepted host, for a minute at most", true, "api.example.com.", "192.0.2.1", answerTTL, activity.DNSBypassed},
+		{"a host a rule blocks", true, "denied.example.com.", "192.0.2.1", answerTTL, activity.DNSBypassed},
+		{"the check host, still silencio's", true, "check.example.internal.", "192.0.2.10", answerTTL, activity.DNSSteered},
+		{"any other host, for as long as the upstream says", true, "example.net.", "192.0.2.1", 3600, activity.DNSForwarded},
+		{"an intercepted host, when not bypassed", false, "api.example.com.", "192.0.2.10", answerTTL, activity.DNSSteered},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			events := make(recorded, 1)
+			addr := serveConfig(t, &Config{Upstream: []netip.AddrPort{u.addr}, Recorder: events, Rules: denies{"denied.example.com": denied}, Bypasser: tt.bypassed})
+			reply, _, err := new(dns.Client).ExchangeContext(t.Context(), new(dns.Msg).SetQuestion(tt.qname, dns.TypeA), addr)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if len(reply.Answer) != 1 || reply.Answer[0].(*dns.A).A.String() != tt.wantIP || reply.Answer[0].Header().Ttl != tt.wantTTL {
+				t.Errorf("%s A = %v, want %s for %ds", tt.qname, reply.Answer, tt.wantIP, tt.wantTTL)
+			}
+
+			if event := <-events; event.Action != tt.wantAction {
+				t.Errorf("%s recorded as %q, want %q", tt.qname, event.Action, tt.wantAction)
 			}
 		})
 	}

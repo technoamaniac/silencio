@@ -16,6 +16,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -451,6 +452,43 @@ func TestHostsTheUpstreamBlocksAreHungUpOn(t *testing.T) {
 
 	if _, body, err := get(t, s.client(s.roots, false), "https://api.example.com/hello", nil); err != nil || body != "hello" {
 		t.Errorf("GET for a host the upstream answers = (%q, %v), want hello", body, err)
+	}
+}
+
+// bypassSwitch is a Bypasser that is bypassed for everyone while it is on.
+type bypassSwitch struct{ atomic.Bool }
+
+func (s *bypassSwitch) IsBypassed(netip.Addr) bool { return s.Load() }
+
+func TestBypassedClientsArePassedThrough(t *testing.T) {
+	bypassed := &bypassSwitch{}
+	s := startProxyWith(t, func(cfg *Config) { cfg.Bypasser = bypassed })
+
+	// A connection decrypted before the bypass carries its next requests out untouched.
+	client := s.client(s.roots, true)
+	if resp, _, err := get(t, client, "https://api.example.com/empty", nil); err != nil || resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("blocked GET before the bypass = (%v, %v), want 204", resp, err)
+	}
+
+	bypassed.Store(true)
+	for _, path := range []string{"/empty", "/rewrite"} {
+		resp, body, err := get(t, client, "https://api.example.com"+path, nil)
+		if err != nil || resp.StatusCode != http.StatusOK || body != "hello" || resp.TLS.PeerCertificates[0].Issuer.CommonName != "Silencio" {
+			t.Errorf("GET %s on a connection decrypted before the bypass = (%v, %q, %v), want 200 hello on the same connection", path, resp, body, err)
+		}
+	}
+
+	// A new connection goes to the real server, whose certificate the test upstream's doesn't name, so its issuer is checked by hand.
+	fresh := s.client(nil, true)
+	fresh.Transport.(*http.Transport).TLSClientConfig.InsecureSkipVerify = true
+	resp, body, err := get(t, fresh, "https://api.example.com/empty", nil)
+	if err != nil || body != "hello" || resp.TLS.PeerCertificates[0].Issuer.CommonName == "Silencio" {
+		t.Errorf("GET on a new connection while bypassed = (%v, %q, %v), want hello from the real server, not decrypted", resp, body, err)
+	}
+
+	// The check host is still answered, so the setup page can test the device.
+	if _, body, err := get(t, s.client(s.roots, true), "https://check.silencio.internal/", nil); err != nil || body != "this-silencio" {
+		t.Errorf("trust check while bypassed = (%q, %v), want this-silencio", body, err)
 	}
 }
 

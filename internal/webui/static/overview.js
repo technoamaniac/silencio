@@ -1,5 +1,5 @@
 // The overview (admin only): persistent totals and a chart, and the top hosts, devices and rules.
-import { boot, getJSON, h, icon, info, number, timeZone } from "/shared.js";
+import { boot, bypassMenu, bypassUntil, getJSON, h, icon, info, number, timeZone } from "/shared.js";
 
 const { status, ok } = await boot("overview", { admin: true });
 const days = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -8,6 +8,7 @@ const series = ["blocked", "rewritten", "allowed"];
 const names = { blocked: "Blocked", rewritten: "Cleaned", allowed: "Let through" };
 let range = new URLSearchParams(location.search).get("range") ?? "7d";
 if (!["24h", "7d", "30d"].includes(range)) range = "7d";
+let bypassEnds;
 
 // hour says an hour of the day in 12-hour form, e.g. 2 PM.
 const hour = (date) => date.toLocaleTimeString("en-US", { hour: "numeric", hour12: true });
@@ -30,6 +31,8 @@ if (ok && status) {
 }
 
 if (ok) {
+  showBypass();
+  addEventListener("bypasschange", showBypass);
   document.getElementById("legend").replaceChildren(
     ...series.map((name) => h("span", {}, h("span", { class: `swatch ${name}`, "aria-hidden": "true" }), names[name])),
   );
@@ -40,6 +43,25 @@ if (ok) {
       load();
     });
   }
+}
+
+// showBypass puts the switch for every device's bypass beside the ranges, amber while every device bypasses silencio, and shows it again when that ends.
+async function showBypass() {
+  clearTimeout(bypassEnds);
+  let bypasses;
+  try {
+    bypasses = await getJSON("/api/bypasses");
+  } catch {
+    return;
+  }
+
+  const all = bypasses.find((bypass) => bypass.kind === "every_device");
+  const title = all ? `Every device is bypassing silencio ${bypassUntil(all)}` : "Bypass silencio on every device";
+  const menu = bypassMenu("all", { title, bypassing: Boolean(all) });
+  menu.id = "bypass";
+  document.getElementById("bypass")?.remove();
+  document.getElementById("head-actions").append(menu);
+  if (all?.endsAt) bypassEnds = setTimeout(showBypass, Math.min(Math.max(0, new Date(all.endsAt) - Date.now()) + 1000, 2 ** 31 - 1));
 }
 
 async function load() {

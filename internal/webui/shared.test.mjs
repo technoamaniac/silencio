@@ -2,12 +2,23 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { copyrightYears, deviceCheck, sameOriginPath, versionURL } from "./static/shared.js";
+import { bypassUntil, copyrightYears, deviceCheck, sameOriginPath, versionURL } from "./static/shared.js";
 
 test("copyrightYears runs from the first year to this one", () => {
   const cases = { 2026: "2026", 2027: "2026–2027", 2031: "2026–2031" };
   for (const [year, want] of Object.entries(cases)) {
     assert.equal(copyrightYears(new Date(Number(year), 5, 1)), want, `copyrightYears(${year})`);
+  }
+});
+
+test("bypassUntil says when a bypass ends", () => {
+  const ends = new Date(2026, 11, 3, 15, 5);
+  const cases = [
+    [{ kind: "every_device", endsAt: ends.toISOString() }, "until 3:05 PM"],
+    [{ kind: "device", device: "10.0.0.2", endsAt: null }, "until you end it"],
+  ];
+  for (const [bypass, want] of cases) {
+    assert.equal(bypassUntil(bypass), want, `bypassUntil(${JSON.stringify(bypass)})`);
   }
 });
 

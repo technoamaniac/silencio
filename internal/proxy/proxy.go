@@ -24,6 +24,8 @@ import (
 const (
 	handshakeTimeout = 10 * time.Second
 	dialTimeout      = 10 * time.Second
+	// How often a connection passed through for a bypassing device checks that the bypass lasts, so ending one closes it.
+	bypassCheckInterval = 10 * time.Second
 )
 
 // Engine decides what happens to each request and its response.
@@ -67,7 +69,12 @@ type Limiter interface {
 	Allow(client netip.Addr) bool
 }
 
-// Config holds what a Proxy needs; Recorder, Capturer, Resolver, CheckHost, CheckAnswer, IsCheckOrigin, AllowedClients and Proxies may be empty, and Transport defaults to HTTPS through Dialer.
+// Bypasser says whether the admin has a client bypass silencio.
+type Bypasser interface {
+	IsBypassed(client netip.Addr) bool
+}
+
+// Config holds what a Proxy needs; Recorder, Capturer, Resolver, Bypasser, CheckHost, CheckAnswer, IsCheckOrigin, AllowedClients and Proxies may be empty, and Transport defaults to HTTPS through Dialer.
 type Config struct {
 	CheckHost      string                   // A host the proxy always intercepts and answers itself, so the setup page can test whether a device trusts the root.
 	CheckAnswer    string                   // What CheckHost answers with, so the page can tell this silencio from another one the device uses.
@@ -83,6 +90,7 @@ type Config struct {
 	AllowedClients iprange.Set // The only source addresses served; empty serves everyone.
 	Limiter        Limiter     // When set, a client over its limit of new connections is hung up on.
 	Proxies        iprange.Set // Proxies whose connections must start with a PROXY protocol header naming the real client.
+	Bypasser       Bypasser    // When set, the connections of a client bypassing silencio are passed through, and requests on those already decrypted go out untouched.
 	Log            *slog.Logger
 }
 
@@ -270,6 +278,22 @@ func (p *Proxy) handleConn(ctx context.Context, conn net.Conn, intercepted *conn
 		}
 	}
 
+	// A device bypassing silencio but still holding its address gets the real server, as it would have had from DNS.
+	if host != p.cfg.CheckHost && p.isBypassed(client.Addr()) {
+		_ = conn.SetReadDeadline(time.Time{})
+		bypassCtx, cancel := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			p.cancelWhenBypassEnds(bypassCtx, cancel, client.Addr())
+		}()
+		p.splice(bypassCtx, replay, host)
+		cancel()
+		<-done
+
+		return
+	}
+
 	tlsConn := tls.Server(replay, p.tlsConfig)
 	handshakeCtx, cancel := context.WithTimeout(ctx, handshakeTimeout)
 	err = tlsConn.HandshakeContext(handshakeCtx)
@@ -315,7 +339,12 @@ func (p *Proxy) serveHTTP(w http.ResponseWriter, req *http.Request) {
 		event.Client.IP = addr.Addr()
 	}
 
-	decision := p.cfg.Engine.Decide(req.Context(), req)
+	// A connection decrypted before its device began bypassing silencio carries its later requests out untouched, so the bypass starts at once.
+	var decision engine.Decision
+	if !p.isBypassed(event.Client.IP) {
+		decision = p.cfg.Engine.Decide(req.Context(), req)
+	}
+
 	if decision.Rule != nil {
 		event.Rule, event.Ruleset = decision.Rule.Text, decision.Rule.Ruleset
 	}
@@ -375,6 +404,30 @@ func replyTo(req *http.Request) *reply {
 	}
 
 	return &reply{}
+}
+
+// isBypassed reports whether client bypasses silencio.
+// cancelWhenBypassEnds calls cancel once client no longer bypasses silencio, or returns when ctx ends.
+func (p *Proxy) cancelWhenBypassEnds(ctx context.Context, cancel context.CancelFunc, client netip.Addr) {
+	ticker := time.NewTicker(bypassCheckInterval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if !p.isBypassed(client) {
+				cancel()
+
+				return
+			}
+		}
+	}
+}
+
+func (p *Proxy) isBypassed(client netip.Addr) bool {
+	return p.cfg.Bypasser != nil && p.cfg.Bypasser.IsBypassed(client)
 }
 
 func (p *Proxy) record(event activity.Event) {

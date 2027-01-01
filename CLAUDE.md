@@ -36,9 +36,9 @@ Layers; packages import downward only, and only `internal/apiserver` knows concr
   apiserver  config                             wiring: config → components → listeners
   dnsserver  proxy  webui                       edges: talk to clients
   api  api/controllers  api/middleware          the JSON API webui mounts: a controller per service exposed with its own routes; middleware finds the caller, the services decide what it may do
-  services/*                                    what a user does, one subpackage per service (devices, livefeed, metrics, rulesets): check the caller, use db
+  services/*                                    what a user does, one subpackage per service (bypasses, devices, livefeed, metrics, rulesets): check the caller, use db
   services                                      the Catalog: one of each service, built together and passed on as one value
-  core/*                                        everything else that runs: recorder (counts), reloader (ruleset changes), remoterulesets (downloads), roster (hostnames, last seen); no caller, used by edges and services
+  core/*                                        everything else that runs: bypasser (devices bypassing silencio), recorder (counts), reloader (ruleset changes), remoterulesets (downloads), roster (hostnames, last seen); no caller, used by edges and services
   auth                                          who is calling: the caller of a request in its context, the authenticator that finds it, passwords, sessions kept in the database
   db                                            the database client: the only code that runs queries
   models                                        the types stored in the database, each with Validate
@@ -63,9 +63,9 @@ Layers; packages import downward only, and only `internal/apiserver` knows concr
 | `transform/jsonbody`  | `$json-*` modifiers (not `json`, which would shadow `encoding/json`)                                                                                          |
 | `transform/builtin`   | `Registry`: every body format silencio ships with, listed explicitly                                                                                          |
 | `certauthority`       | Root CA and cached leaf certificates                                                                                                                          |
-| `proxy`               | Reads SNI, splices or decrypts, runs the engine, forwards upstream                                                                                            |
+| `proxy`               | Reads SNI, splices or decrypts, runs the engine unless the device bypasses silencio, forwards upstream                                                        |
 | `resolver`            | Real addresses of intercepted hosts from the upstream DNS servers                                                                                             |
-| `dnsserver`           | Answers intercepted hosts with silencio's address, or `0.0.0.0` if a rule blocks them outright, forwards the rest; `Listen` opens its sockets                 |
+| `dnsserver`           | Answers intercepted hosts with silencio's address, or `0.0.0.0` if blocked outright, forwards the rest and bypassing devices'; `Listen` opens its sockets     |
 | `limiter`             | Token bucket per client address: how fast each client may make requests; used by the edges                                                                    |
 | `library`             | The loaded rulesets; `Reload` swaps them atomically, `ReloadIfChanged` only if a file's contents changed                                                      |
 | `apiserver`           | Builds every component and runs them                                                                                                                          |
@@ -76,10 +76,12 @@ Layers; packages import downward only, and only `internal/apiserver` knows concr
 | `api/middleware`      | What wraps every request: limiting each client, finding the caller from the token; the services decide what it may do                                         |
 | `activity`            | `Event` and the `Log` that numbers, keeps and streams them                                                                                                    |
 | `services`            | `Catalog`: every service in one struct, built by `services.New`, so layers take one value                                                                     |
+| `services/bypasses`   | The admin's bypasses: list, set, end                                                                                                                          |
 | `services/devices`    | The admin's view of devices: list (with hostname), forget                                                                                                     |
 | `services/livefeed`   | The admin's live feed: recent activity, then new activity as it happens                                                                                       |
 | `services/metrics`    | The admin's view of counts: snapshots, top hosts, devices and rules, today's use                                                                              |
 | `services/rulesets`   | What is loaded, which rules stopped working, whether a host is intercepted, remote rulesets: refresh                                                          |
+| `core/bypasser`       | Bypasses in memory for a lock-free check per request, saved in the database and read again every minute                                                       |
 | `core/roster`         | Devices seen: hostnames kept fresh, when each was seen, 30 days kept                                                                                          |
 | `core/remoterulesets` | Downloads remote rulesets into `rulesets/remote/` when asked, recording each check in the database                                                            |
 | `core/reloader`       | Reloads the rulesets when their files change or on `SIGHUP`, and downloads the remote ones on a schedule or when the admin updates them, reloading after each |
@@ -123,6 +125,7 @@ Principles:
 - **The admin password is set as its hash,** which `silencio hash-password` prints from a password piped in (as Caddy's `hash-password` prints one, and `docker login --password-stdin` reads one), in the PBKDF2 form the database keeps and only that, so no plaintext sits in `.env` or the container's environment.
 - **Sign-ins are short-lived access tokens and single-use refresh tokens,** both kept as hashes in the database and sent as `__Host-` cookies: an access token works for minutes, a refresh token is swapped for a new pair and spending one twice ends the sign-in, a sign-in ends after a day whatever is refreshed, and a changed admin password ends them all (as in the OAuth 2.0 Security BCP, RFC 9700).
 - **Each edge limits every client with a token bucket,** one `limiter` per edge with its rate in `config` (as CoreDNS's `ratelimit` and BIND's response rate limiting): DNS drops, the proxy hangs up, the API answers 429, and sign-in attempts use the same limiter.
+- **A bypass lets a device go around silencio, not through it unfiltered:** its lookups are forwarded with TTLs capped at a minute and its connections spliced, so ending one takes effect within a minute; a device's bypass is deleted with it by a foreign key.
 - **Store counts and settings only,** never request history; the live feed stays in memory.
 - **Whatever clients choose is capped where it is kept:** names longer than DNS allows are never intercepted, the live feed cuts long text, each hour stores a fixed number of hosts, devices and rules, and the roster, like the limiter, forgets the least recently seen when full (as AdGuard Home stores only the top hosts and clients of each hour).
 - **Nothing every request touches takes a lock that every core shares:** state on that path is striped by client, kept in a `sync.Map` or atomics, copied on write, or claimed with an atomic counter (as CoreDNS shards its cache and the LMAX Disruptor claims ring slots), and a change to it is shown with parallel benchmarks at `-cpu 1` and at every core.

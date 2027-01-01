@@ -15,6 +15,8 @@
   --amber-soft: #f7edd8;
   --warn: #8a3b00;
   --warn-soft: #fbeadb;
+  --red: #e5484d;
+  --red-soft: #feebec;
   --selected: #edf5f2;
   --focus: #0b57d0;
   --c-blocked: #1d5c50;
@@ -40,6 +42,7 @@
     --amber-soft: #2c2414;
     --warn: #f2b878;
     --warn-soft: #2e2112;
+    --red-soft: #3b1219;
     --selected: #1a2b27;
     --focus: #8ab4ff;
     --c-blocked: #7fcfbc;
@@ -519,6 +522,14 @@ main {
   color: var(--warn);
 }
 
+.note.bypass {
+  background: var(--red-soft);
+}
+
+.note.bypass .icon {
+  color: var(--red);
+}
+
 .note p {
   flex: 1;
 }
@@ -541,8 +552,14 @@ main {
 
 /* Lined up with main's content: its side padding and the width left inside its max-width. */
 #banner {
+  display: grid;
+  gap: 0.5rem;
   width: min(66rem, 100% - 4rem);
   margin: 0.75rem auto 0;
+}
+
+#banner:empty {
+  display: none;
 }
 
 @media (max-width: 47.99rem) {
@@ -1187,6 +1204,12 @@ main {
 
 .a-forwarded {
   border-color: var(--line);
+  color: var(--muted);
+}
+
+.a-bypassed {
+  border-color: var(--line);
+  border-style: dashed;
   color: var(--muted);
 }
 
@@ -2170,11 +2193,95 @@ body [data-state="error"] > [data-when~="error"] {
   margin-left: auto;
 }
 
+.menu-item {
+  min-height: 2.5rem;
+  padding: 0 0.6rem;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.menu-item:hover,
+.menu-item:focus-visible {
+  background: var(--sunk);
+}
+
+.bypass-menu .menu-panel {
+  min-width: 11rem;
+}
+
+/* Only the chevron turns when the menu opens. */
+.bypass-menu[open] > summary .icon:first-child {
+  transform: none;
+}
+
+.menu-note {
+  margin: 0;
+  padding: 0.4rem 0.6rem 0.5rem;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+/* On the overview, the bypass switch is a red shield as tall as the range picker, filled red while every device bypasses silencio. */
+.head-actions .bypass-menu > summary {
+  width: 3.25rem;
+  min-height: 3.25rem;
+  padding: 0;
+  border: 0;
+  border-radius: 12px;
+  background: var(--sunk);
+  color: var(--red);
+}
+
+.head-actions .bypass-menu > summary .icon {
+  width: 1.35rem;
+  height: 1.35rem;
+}
+
+.head-actions .bypass-menu > summary.bypassing {
+  background: var(--red);
+  color: #fff;
+}
+
+.head-actions .bypass-menu .menu-panel {
+  min-width: 16.5rem;
+}
+
+/* A bypass menu showing only its icon says what it does in a tip like the (i)'s, on hover or focus while closed. */
+.bypass-menu .info-tip {
+  right: 0;
+  left: auto;
+}
+
+.bypass-menu:not([open]) > summary:is(:hover, :focus-visible) > .info-tip {
+  display: block;
+}
+
+/* A title beside actions gives way first, wrapping its facts, so the actions stay at the top right. */
+.page-head:has(.head-actions) > div:first-child {
+  flex: 1 1 24rem;
+  min-width: 0;
+}
+
+/* The page's own actions keep to the right when they wrap under the title, so a menu opening leftward stays on screen. */
+.head-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin-left: auto;
+}
+
 .device {
   display: grid;
   grid-template-areas:
-    "main actions"
-    "seen today";
+    "main main"
+    "seen today"
+    "actions actions";
   grid-template-columns: repeat(2, minmax(0, 1fr));
   align-items: center;
   gap: 0.5rem 1.5rem;
@@ -2213,9 +2320,25 @@ body [data-state="error"] > [data-when~="error"] {
 
 .device .actions {
   grid-area: actions;
-  justify-self: end;
+  justify-self: start;
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
+  gap: 0.5rem;
+}
+
+.device .bypassing {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+  color: var(--accent);
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+
+.device .bypassing .icon {
+  width: 0.9rem;
+  height: 0.9rem;
 }
 
 /* The rows are the same width, so a container query keeps their columns lined up whatever the sidebar takes. */
@@ -2226,7 +2349,11 @@ body [data-state="error"] > [data-when~="error"] {
 @container (min-width: 38rem) {
   .device {
     grid-template-areas: "main seen today actions";
-    grid-template-columns: minmax(0, 1fr) 7rem 14rem max-content;
+    grid-template-columns: minmax(0, 1fr) 7rem 14rem 15rem;
+  }
+
+  .device .actions {
+    justify-self: end;
   }
 }
 
@@ -2264,7 +2391,7 @@ body [data-state="error"] > [data-when~="error"] {
   width: 0.55rem;
   height: 0.55rem;
   border-radius: 50%;
-  background: #e5484d;
+  background: var(--red);
   animation: live-pulse 1.6s ease-out infinite;
 }
 

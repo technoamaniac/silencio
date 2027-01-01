@@ -21,6 +21,7 @@ import (
 	"github.com/technoamaniac/silencio/internal/auth"
 	"github.com/technoamaniac/silencio/internal/capture"
 	"github.com/technoamaniac/silencio/internal/certauthority"
+	"github.com/technoamaniac/silencio/internal/core/bypasser"
 	"github.com/technoamaniac/silencio/internal/core/recorder"
 	"github.com/technoamaniac/silencio/internal/core/reloader"
 	"github.com/technoamaniac/silencio/internal/core/remoterulesets"
@@ -74,6 +75,11 @@ func New(ctx context.Context, cfg *config.Config, log *slog.Logger, version stri
 
 	deviceRoster := roster.New(database, log)
 
+	bypasses, err := bypasser.New(ctx, database, log)
+	if err != nil {
+		return nil, err
+	}
+
 	// The downloader comes first: it removes copies of remote rulesets no longer configured, which the library would otherwise still load.
 	downloader, err := remoterulesets.New(ctx, &remoterulesets.Config{
 		URLs: cfg.RemoteRulesets, TrustedURLs: cfg.TrustedRemoteRulesets, Dir: remoteDir, Loader: loader, DB: database, Log: log,
@@ -101,7 +107,7 @@ func New(ctx context.Context, cfg *config.Config, log *slog.Logger, version stri
 	rulesetReloader := reloader.New(&reloader.Config{Library: lib, Downloader: downloader, Interval: rulesetCheckInterval, DownloadInterval: cfg.RemoteRefreshInterval, Log: log})
 	counts := recorder.New(database, log)
 	feed := activity.New(deviceRoster, deviceRoster, counts)
-	catalog := services.New(&services.Config{DB: database, Counts: counts, Library: lib, Refresher: rulesetReloader, Activity: feed})
+	catalog := services.New(&services.Config{DB: database, Counts: counts, Library: lib, Refresher: rulesetReloader, Activity: feed, Bypasser: bypasses})
 
 	if err = saveAdmin(ctx, database, cfg.AdminUsername, cfg.AdminPasswordHash); err != nil {
 		return nil, fmt.Errorf("SILENCIO_ADMIN_USERNAME or SILENCIO_ADMIN_PASSWORD_HASH: %w", err)
@@ -183,11 +189,12 @@ func New(ctx context.Context, cfg *config.Config, log *slog.Logger, version stri
 				AllowedClients: cfg.AllowedClients,
 				Limiter:        limiter.PerSecond(cfg.HTTPSRate),
 				Proxies:        cfg.HTTPSProxies,
+				Bypasser:       bypasses,
 				Log:            log,
 			}).Serve(ctx, sock.proxy)
 		},
 		func(ctx context.Context) error {
-			return dnsserver.New(&dnsserver.Config{Domains: lib, CheckHost: checkHost, Rules: lib, IPv4: cfg.IPv4, IPv6: cfg.IPv6, Upstream: cfg.UpstreamDNS, Recorder: feed, Resolver: dialer, AllowedClients: cfg.AllowedClients, Limiter: limiter.PerSecond(cfg.DNSRate), Log: log}).Serve(ctx, sock.dnsUDP, sock.dnsTCP)
+			return dnsserver.New(&dnsserver.Config{Domains: lib, CheckHost: checkHost, Rules: lib, IPv4: cfg.IPv4, IPv6: cfg.IPv6, Upstream: cfg.UpstreamDNS, Recorder: feed, Resolver: dialer, AllowedClients: cfg.AllowedClients, Limiter: limiter.PerSecond(cfg.DNSRate), Bypasser: bypasses, Log: log}).Serve(ctx, sock.dnsUDP, sock.dnsTCP)
 		},
 		func(ctx context.Context) error {
 			return web.Serve(ctx, sock.web)
@@ -204,6 +211,11 @@ func New(ctx context.Context, cfg *config.Config, log *slog.Logger, version stri
 		},
 		func(ctx context.Context) error {
 			counts.Run(ctx)
+
+			return nil
+		},
+		func(ctx context.Context) error {
+			bypasses.Run(ctx)
 
 			return nil
 		},

@@ -64,9 +64,11 @@ const scenarios = {
 };
 let rulesets, remoteRulesets, clients, loadError, scenario = "default";
 let checking = false;
+const bypasses = new Map(); // By device, "all" for every device, as the API names them.
 
 function seedScenario(name) {
   scenario = Object.hasOwn(scenarios, name) ? name : "default";
+  bypasses.clear();
   const data = scenarios[scenario]();
   rulesets = data.rulesets;
   remoteRulesets = data.remoteRulesets;
@@ -111,8 +113,10 @@ let id = 0;
 
 function fakeEvent() {
   const { ip, hostname } = clients.length ? clients[id % clients.length] : { ip: "10.0.0.9", hostname: "" };
-  const dns = rnd() < 0.35;
-  const action = dns ? ["steered", "denied", "forwarded", "forwarded", "failed"][id % 5] : actions[Math.floor(rnd() * actions.length)];
+  // A device bypassing silencio is never decrypted, so only its lookups show.
+  const bypassing = bypasses.has("all") || bypasses.has(ip);
+  const dns = bypassing || rnd() < 0.35;
+  const action = dns ? (bypassing ? "bypassed" : ["steered", "denied", "forwarded", "forwarded", "failed"][id % 5]) : actions[Math.floor(rnd() * actions.length)];
   const event = { id: ++id, time: new Date().toISOString(), kind: dns ? "dns" : "http", client: { ip, name: hostname }, host: ["example.com", "api.example.com", "ads.example.com"][id % 3], action, durationMs: Math.round(rnd() * 80) };
   if (dns) {
     event.qtype = id % 5 === 0 ? "AAAA" : "A";
@@ -171,6 +175,23 @@ createServer(async (req, res) => {
       clients = clients.filter((one) => one.ip !== decodeURIComponent(url.pathname.slice("/api/devices/".length)));
 
       return res.writeHead(204).end();
+    }
+    if (url.pathname === "/api/bypasses") {
+      for (const [device, bypass] of bypasses) if (bypass.endsAt && new Date(bypass.endsAt) <= Date.now()) bypasses.delete(device);
+      if (req.method === "GET") return json(res, [...bypasses.values()]);
+
+      let body = "";
+      for await (const chunk of req) body += chunk;
+      const { device, seconds = 0 } = JSON.parse(body || "{}");
+      if (bypasses.has(device)) return res.writeHead(409).end(`${device} is already bypassing silencio`);
+      const endsAt = seconds > 0 ? new Date(Date.now() + seconds * 1000).toISOString() : null;
+      const bypass = device === "all" ? { kind: "every_device", endsAt } : { kind: "device", device, endsAt };
+      bypasses.set(device, bypass);
+
+      return json(res, bypass, 201);
+    }
+    if (url.pathname.startsWith("/api/bypasses/") && req.method === "DELETE") {
+      return res.writeHead(bypasses.delete(decodeURIComponent(url.pathname.slice("/api/bypasses/".length))) ? 204 : 404).end();
     }
     if (url.pathname === "/api/remote-rulesets" && req.method === "GET") return json(res, remoteRulesets);
     if (url.pathname === "/api/rulesets/status") return json(res, { loadedAt: recent(1), ...(loadError ? { error: loadError } : {}) });

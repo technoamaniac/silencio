@@ -23,6 +23,7 @@ type Client struct {
 	Metrics        Metrics
 	RemoteRulesets RemoteRulesets
 	Sessions       Sessions
+	Bypasses       Bypasses
 	Users          Users
 
 	conn *Conn
@@ -85,7 +86,7 @@ func (c *Client) Close() error {
 }
 
 func withConn(conn *Conn, db *sql.DB) *Client {
-	return &Client{Devices: NewDevices(conn), Metrics: NewMetrics(conn), RemoteRulesets: NewRemoteRulesets(conn), Sessions: NewSessions(conn), Users: NewUsers(conn), conn: conn, sql: db}
+	return &Client{Devices: NewDevices(conn), Metrics: NewMetrics(conn), RemoteRulesets: NewRemoteRulesets(conn), Sessions: NewSessions(conn), Bypasses: NewBypasses(conn), Users: NewUsers(conn), conn: conn, sql: db}
 }
 
 // timestamp64 is t in Unix seconds, or 0 for nil.

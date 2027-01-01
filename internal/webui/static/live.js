@@ -9,13 +9,13 @@ function start() {
   const maxEvents = 2000;
   const groups = [
     { title: "Web requests", kind: "HTTPS", about: "A device asked a site in your rulesets for something.", actions: ["blocked", "aborted", "rewritten", "allowed"] },
-    { title: "Address lookups", kind: "DNS", about: "A device asked where a site is before visiting it.", actions: ["steered", "denied", "forwarded", "failed"] },
+    { title: "Address lookups", kind: "DNS", about: "A device asked where a site is before visiting it.", actions: ["steered", "denied", "bypassed", "forwarded", "failed"] },
   ];
   // What each action is called on screen, in words anyone can follow; the API keeps its own names.
-  const labels = { blocked: "emptied", aborted: "cut off", rewritten: "cleaned", allowed: "let through", steered: "sent to silencio", denied: "site blocked", forwarded: "passed on", failed: "no answer" };
+  const labels = { blocked: "emptied", aborted: "cut off", rewritten: "cleaned", allowed: "let through", steered: "sent to silencio", denied: "site blocked", bypassed: "bypassed", forwarded: "passed on", failed: "no answer" };
   const allActions = groups.flatMap((group) => group.actions);
-  // Address lookups are many, so they start hidden, except the few a rule blocked.
-  const hiddenAtFirst = groups[1].actions.filter((name) => name !== "denied");
+  // Address lookups are many, so they start hidden, except the few a rule blocked and those of devices bypassing silencio, which are all a bypass leaves to see.
+  const hiddenAtFirst = groups[1].actions.filter((name) => name !== "denied" && name !== "bypassed");
   const params = new URLSearchParams(location.search);
   const filters = {
     q: params.get("q") ?? "",
@@ -270,6 +270,7 @@ function start() {
     forwarded: "silencio doesn't filter this site, so it looked it up as usual.",
     steered: "silencio gave its own address for this site, so the device connects to silencio, which checks each request against your rules.",
     denied: "Blocked before the device could connect: a rule blocks this whole site.",
+    bypassed: "This device is bypassing silencio, so it looked this site up as usual and connects to it directly, unfiltered.",
     failed: "The lookup got no answer, so the device may not have reached this site.",
   };
   // What each action means in general, for the legend; notes say what happened to one event.
@@ -280,6 +281,7 @@ function start() {
     allowed: "No rule applied, or the cleaning rules found nothing to remove, so it went through unchanged.",
     steered: "silencio gave its own address instead of the real one, so the device connects to silencio, which checks each request against your rules. Nothing is blocked yet; each request shows up as its own row.",
     denied: "silencio gave no address, because a rule blocks the whole site, so the device can't connect at all.",
+    bypassed: "The device is bypassing silencio, set on Overview or Devices, so silencio looked the site up as usual and the device connects to it directly, unfiltered, until the bypass ends.",
     forwarded: "silencio doesn't filter this site, so it looked it up as usual and stays out of the way.",
     failed: "The lookup got no answer, so the device may not reach the site.",
   };

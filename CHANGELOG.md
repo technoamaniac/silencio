@@ -8,10 +8,11 @@ All notable changes to silencio. The format follows [Keep a Changelog](https://k
 
 - **Reload without signals:** changed ruleset files load within 30 seconds, and downloaded ones as soon as they arrive. The rulesets page says when a change didn't load (`GET /api/rulesets/status`), and **Update rulesets** reloads them too.
 - **`silencio validate`:** checks ruleset files, or the settings and local rulesets, without starting, and exits 1 on any problem.
-- **DNS blocking:** a `||host^` rule without `$method` or `$client` is answered at DNS with `0.0.0.0`, so devices never connect, even apps that pin certificates. The live feed shows these lookups as `denied` (`dnsDenied` in `GET /api/metrics`).
+- **DNS blocking:** a `||host^` rule without `$method` or `$client` is answered at DNS with `0.0.0.0` and `::`, so devices never connect, even apps that pin certificates. The live feed shows these lookups as `denied` (`dnsDenied` in `GET /api/metrics`).
 - **Rules that stopped working:** the rulesets page flags body-editing rules that ran 20+ times this week and removed nothing (`stale` in `GET /api/rulesets`).
 - **Top rules:** the overview lists the rules that matched the most requests (`topRules` in `GET /api/metrics`).
 - **Live feed:** an event lists every body-editing rule that ran on it, and **What these mean** explains every label.
+- **Bypass:** every device, or one, can bypass silencio for 5 minutes, an hour or until ended, from the overview's shield or the devices page (`/api/bypasses`). A red note on every page says while every device does, and the live feed shows their lookups as `bypassed`.
 - **Page guides:** [docs/pages/](docs/pages/) explains each web UI page in plain words.
 
 ### Changed
@@ -22,7 +23,7 @@ All notable changes to silencio. The format follows [Keep a Changelog](https://k
 - **Rulesets page:** what needs a look in a ruleset is one chip beside its name that opens to the details, not a box each; ignored lines alone stay grey.
 - **Overview:** top cards hold 50 entries, up from 6, and scroll.
 - **Overview:** each number has an (i) saying what it counts; DNS lookups has its own tile, and how many sites your rulesets name moved into the line below the tiles.
-- **Web UI:** plain words throughout: emptied (an empty reply) and cut off (a network error) instead of blocked and aborted, cleaned, let through, sites. The live feed's sheet leads with what each rule did and folds technical fields away.
+- **Web UI:** plain words throughout: emptied (an empty reply) and cut off (a network error) instead of blocked and aborted, cleaned, let through, sent to silencio, sites. The live feed's sheet leads with what each rule did, gives each rule a Copy button and folds technical fields away.
 
 ## [0.10.0] - 2026-12-30
 

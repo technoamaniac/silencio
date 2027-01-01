@@ -1,4 +1,4 @@
-// Package dnsserver answers DNS for intercepted hosts with silencio's own address, with 0.0.0.0 and :: when a rule blocks them outright or the upstream's answer when the upstream blocks them, and forwards every other query upstream, caching the answers.
+// Package dnsserver answers DNS for intercepted hosts with silencio's own address, with 0.0.0.0 and :: when a rule blocks them outright or the upstream's answer when the upstream blocks them, and forwards the rest upstream, caching the answers, as it does every query from a device bypassing silencio.
 package dnsserver
 
 import (
@@ -59,6 +59,11 @@ type Resolver interface {
 	LookupSinkhole(ctx context.Context, host string) ([]netip.Addr, bool)
 }
 
+// Bypasser says whether the admin has a client bypass silencio.
+type Bypasser interface {
+	IsBypassed(client netip.Addr) bool
+}
+
 // Config holds the addresses silencio answers with, where IPv6 may be invalid to leave AAAA answers empty, and the servers other queries go to, where none means refusing them; Recorder may be nil.
 type Config struct {
 	Domains        Domains
@@ -71,6 +76,7 @@ type Config struct {
 	Resolver       Resolver    // When set, asked for an intercepted host's real addresses before answering, so a host the upstream blocks gets the upstream's answer and the proxy finds the rest cached.
 	AllowedClients iprange.Set // The only source addresses answered; empty answers everyone.
 	Limiter        Limiter     // When set, a client over its limit gets no reply.
+	Bypasser       Bypasser    // When set, a client bypassing silencio gets intercepted hosts looked up as any other.
 	Log            *slog.Logger
 }
 
@@ -169,11 +175,14 @@ func (s *Server) answer(ctx context.Context, w dns.ResponseWriter, query *dns.Ms
 	start := time.Now()
 	question := query.Question[0]
 	name := strings.TrimSuffix(strings.ToLower(question.Name), ".")
+	intercepted := question.Qclass == dns.ClassINET && s.isIntercepted(name)
+	// The check host is answered whatever the bypass, so the setup page can still test the device.
+	bypassed := intercepted && name != s.cfg.CheckHost && s.cfg.Bypasser != nil && s.cfg.Bypasser.IsBypassed(client.Addr())
 	action := activity.DNSForwarded
 	var wire []byte
 	var denying *rule.Rule
 	switch {
-	case question.Qclass == dns.ClassINET && s.isIntercepted(name):
+	case intercepted && !bypassed:
 		action, wire, denying = s.answerIntercepted(ctx, query, name)
 
 	case len(s.cfg.Upstream) == 0:
@@ -190,6 +199,11 @@ func (s *Server) answer(ctx context.Context, w dns.ResponseWriter, query *dns.Ms
 			}
 
 			wire = truncate(wire, size)
+		}
+
+		// A bypassing device gets the real answer, but only for as long as silencio's own, so it comes back to silencio soon after the bypass ends.
+		if bypassed {
+			action, wire = activity.DNSBypassed, capTTL(wire, answerTTL)
 		}
 	}
 
@@ -432,6 +446,27 @@ func withAddress(reply *dns.Msg, ipv4, ipv6 netip.Addr) *dns.Msg {
 	}
 
 	return reply
+}
+
+// capTTL returns the wire-format reply with no record's TTL above ttl, leaving it as it was if it can't be read.
+func capTTL(wire []byte, ttl uint32) []byte {
+	reply := new(dns.Msg)
+	if reply.Unpack(wire) != nil {
+		return wire
+	}
+
+	for _, section := range [][]dns.RR{reply.Answer, reply.Ns, reply.Extra} {
+		for _, rr := range section {
+			// An OPT record's TTL field holds flags, not a time (RFC 6891 §6.1.3).
+			if header := rr.Header(); header.Rrtype != dns.TypeOPT {
+				header.Ttl = min(header.Ttl, ttl)
+			}
+		}
+	}
+
+	reply.Compress = true // As the upstream's was, so it still fits the size it was truncated to.
+
+	return pack(reply)
 }
 
 // isReplyTo reports whether reply is about query's question, which RFC 5452 asks a resolver to check before accepting a reply its ID and port match.

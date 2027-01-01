@@ -69,8 +69,8 @@ func TestNewCreatesTheSchemaOnceAndKeepsData(t *testing.T) {
 	}
 
 	var version int
-	if err := c.sql.QueryRowContext(t.Context(), "PRAGMA user_version").Scan(&version); err != nil || version != 1 {
-		t.Errorf("user_version = %d, %v, want 1, the one migration", version, err)
+	if err := c.sql.QueryRowContext(t.Context(), "PRAGMA user_version").Scan(&version); err != nil || version != 2 {
+		t.Errorf("user_version = %d, %v, want 2, the last migration", version, err)
 	}
 }
 

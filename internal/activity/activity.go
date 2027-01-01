@@ -36,7 +36,8 @@ const (
 const (
 	DNSSteered   Action = "steered"
 	DNSForwarded Action = "forwarded"
-	DNSDenied    Action = "denied" // A rule blocks the whole host, so the answer has no usable address.
+	DNSDenied    Action = "denied"   // A rule blocks the whole host, so the answer has no usable address.
+	DNSBypassed  Action = "bypassed" // An intercepted host looked up by a device bypassing silencio, so it was forwarded.
 	DNSFailed    Action = "failed"
 )
 

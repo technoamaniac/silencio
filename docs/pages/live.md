@@ -4,16 +4,17 @@ What silencio is doing right now, newest first. It starts empty each time silenc
 
 ## Address lookups (DNS)
 
-Before visiting a site, a device asks silencio, its DNS server, for the site's address. silencio answers in one of four ways:
+Before visiting a site, a device asks silencio, its DNS server, for the site's address. silencio answers in one of five ways:
 
-| Label            | Which sites                                        | silencio's answer                                                    |
-| ---------------- | -------------------------------------------------- | -------------------------------------------------------------------- |
-| passed on        | sites not in your rulesets                         | the real address, from your usual DNS; silencio never sees the visit |
-| sent to silencio | sites in your rulesets                             | its own address, so the device connects to silencio                  |
-| site blocked     | sites a rule blocks whole, e.g. `\|\|example.com^` | no address (`0.0.0.0`), so the device can't connect at all           |
-| no answer        | any, when your usual DNS fails                     | none, so the device may not reach the site                           |
+| Label            | Which sites                                              | silencio's answer                                                    |
+| ---------------- | -------------------------------------------------------- | -------------------------------------------------------------------- |
+| passed on        | sites not in your rulesets                               | the real address, from your usual DNS; silencio never sees the visit |
+| sent to silencio | sites in your rulesets                                   | its own address, so the device connects to silencio                  |
+| site blocked     | sites a rule blocks whole, e.g. `\|\|example.com^`       | no address (`0.0.0.0`), so the device can't connect at all           |
+| bypassed         | sites in your rulesets, from a device bypassing silencio | the real address, so the device connects to the site unfiltered      |
+| no answer        | any, when your usual DNS fails                           | none, so the device may not reach the site                           |
 
-"Sent to silencio" blocks nothing by itself: it puts silencio in the middle, so it can decide request by request. Lookups are many, so only "site blocked" shows until you turn the others on in **Show**.
+"Sent to silencio" blocks nothing by itself: it puts silencio in the middle, so it can decide request by request. Lookups are many, so only "site blocked" and "bypassed" show until you turn the others on in **Show**.
 
 ## Web requests (HTTPS)
 
@@ -32,4 +33,5 @@ A device sent to silencio connects to it, thinking it is the site, and accepts i
 - **"let through" where I expected a block.** No rule matched that request: compare its path with the rule's.
 - **"cleaned" but the ad still shows.** It may come from another request, or the app cached it; reopen the app. If it persists, the ruleset needs updating.
 - **Nothing from one device.** It isn't using silencio for DNS; see [Setup](setup.md).
+- **Only "bypassed" from one device.** It is bypassing silencio, set on [Devices](devices.md) or [Overview](overview.md); its requests go straight to the sites, so they don't show.
 - **Freeze** holds the list still while you read; new events wait above it.

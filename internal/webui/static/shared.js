@@ -35,6 +35,7 @@ const paths = {
   book: "M5 4.5A1.5 1.5 0 0 1 6.5 3H19v15H6.5A1.5 1.5 0 0 0 5 19.5zM5 19.5A1.5 1.5 0 0 0 6.5 21H19v-3",
   issue: "M4 5h16v11H10l-5 4v-4H4zM12 8v3.5M12 13.5v.01",
   link: "M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1",
+  bypassed: "M12 3l8 3v6c0 4.5-3.4 7.8-8 9-4.6-1.2-8-4.5-8-9V6zM2.5 2.5l19 19",
 };
 
 const svgNS = "http://www.w3.org/2000/svg";
@@ -199,6 +200,70 @@ export function info(text) {
   return wrap;
 }
 
+// bypassLengths are what a bypass menu offers, in seconds; 0 lasts until the admin ends it.
+const bypassLengths = [
+  ["For 5 minutes", 300],
+  ["For 1 hour", 3600],
+  ["Until I end it", 0],
+];
+
+let bypassMenus = 0;
+
+// bypassMenu opens the lengths the device at an address, or "all" for every device, may bypass silencio for, or a way to end its bypass; without a label it shows only its icon, with title in a tip and above the choices.
+export function bypassMenu(device, { label, title, bypassing = false }) {
+  const menu = h("details", { class: "menu bypass-menu" });
+  const choose = (method, path, body) => () => {
+    menu.open = false;
+    changeBypass(method, path, body);
+  };
+  const item = (text, onclick) => h("button", { class: "menu-item", type: "button", onclick }, text);
+  menu.append(
+    h(
+      "summary",
+      { class: `button plain compact${bypassing ? " bypassing" : ""}`, "aria-label": title },
+      icon("bypassed"),
+      label ?? h("span", { class: "info-tip", "aria-hidden": "true" }, title),
+      label ? icon("chevron") : null,
+    ),
+    h(
+      "div",
+      { class: "menu-panel" },
+      label ? null : h("p", { class: "menu-note" }, title),
+      bypassing ? item("End bypass", choose("DELETE", bypassPath(device))) : bypassLengths.map(([text, seconds]) => item(text, choose("POST", "/api/bypasses", { device, seconds }))),
+    ),
+  );
+  if (++bypassMenus === 1) {
+    addEventListener("click", (event) => closeBypassMenus(event.target));
+    addEventListener("keydown", (event) => event.key === "Escape" && closeBypassMenus());
+  }
+
+  return menu;
+}
+
+// endBypassButton ends the bypass of the device at an address, or "all".
+export function endBypassButton(device, ariaLabel) {
+  return h("button", { class: "button plain compact", type: "button", "aria-label": ariaLabel, onclick: () => changeBypass("DELETE", bypassPath(device)) }, icon("close"), "End bypass");
+}
+
+// bypassUntil says when a bypass ends, e.g. "until 3:05 PM".
+export function bypassUntil(bypass) {
+  return bypass.endsAt ? `until ${clockShort(bypass.endsAt)}` : "until you end it";
+}
+
+// changeBypass starts or ends a bypass, then tells the page, whose listeners of "bypasschange" reload what they show, even if it failed.
+async function changeBypass(method, path, body) {
+  await send(method, path, body).catch(() => {});
+  dispatchEvent(new Event("bypasschange"));
+}
+
+// bypassPath is where the bypass of the device at an address, or "all", is ended.
+const bypassPath = (device) => `/api/bypasses/${encodeURIComponent(device)}`;
+
+// closeBypassMenus closes every open bypass menu but the one holding target.
+function closeBypassMenus(target) {
+  for (const menu of document.querySelectorAll(".bypass-menu[open]")) if (!menu.contains(target)) menu.open = false;
+}
+
 // closeButton is the round × that closes dialog.
 export function closeButton(dialog) {
   return h("button", { class: "close", type: "button", "aria-label": "Close", onclick: () => dialog.close() }, icon("close"));
@@ -321,6 +386,11 @@ export async function boot(active, { admin = false } = {}) {
     return { status, ok: false };
   }
 
+  if (signedIn) {
+    bypassBanner(active);
+    addEventListener("bypasschange", () => bypassBanner(active));
+  }
+
   if (active !== "setup" && status) {
     deviceCheck(status).then((state) => {
       if (state !== "ok" && !sessionStorage.getItem("silencio.dismissed")) banner(state);
@@ -380,27 +450,58 @@ function about(status) {
   dialog.showModal();
 }
 
-function banner(state) {
-  const dismiss = h("button", { class: "close", type: "button", "aria-label": "Dismiss", onclick: () => {
-    sessionStorage.setItem("silencio.dismissed", "1");
-    holder.replaceChildren();
-  } }, icon("close"));
-  const holder = document.getElementById("banner");
-  holder.replaceChildren(
+let bypassEnds;
+
+// bypassBanner says, on every admin page, when every device is bypassing silencio, pointing to the overview's switch that ends it, and takes itself down when the bypass ends.
+async function bypassBanner(active) {
+  clearTimeout(bypassEnds);
+  let bypasses;
+  try {
+    bypasses = await getJSON("/api/bypasses");
+  } catch {
+    return;
+  }
+
+  document.getElementById("bypass-note")?.remove();
+  const all = bypasses.find((bypass) => bypass.kind === "every_device");
+  if (!all) return;
+
+  document.getElementById("banner").prepend(
     h(
       "div",
-      { class: "note warn", role: "status" },
-      icon("warn"),
+      { class: "note bypass", id: "bypass-note", role: "status" },
+      icon("bypassed"),
       h(
         "p",
         {},
-        h("strong", {}, "This device isn't set up. "),
-        state === "other" ? "It uses a different silencio for DNS than this one. " : "It isn't using silencio for DNS or doesn't trust its certificate yet. ",
-        h("a", { href: "/setup/" }, "Open Setup"),
+        h("strong", {}, `Every device is bypassing silencio ${bypassUntil(all)}. `),
+        "Nothing is blocked or cleaned. ",
+        active === "overview" ? "The red shield ends it." : h("a", { href: "/overview/" }, "End it on Overview"),
       ),
-      dismiss,
     ),
   );
+  if (all.endsAt) bypassEnds = setTimeout(() => bypassBanner(active), Math.min(Math.max(0, new Date(all.endsAt) - Date.now()) + 1000, 2 ** 31 - 1));
+}
+
+function banner(state) {
+  const dismiss = h("button", { class: "close", type: "button", "aria-label": "Dismiss", onclick: () => {
+    sessionStorage.setItem("silencio.dismissed", "1");
+    note.remove();
+  } }, icon("close"));
+  const note = h(
+    "div",
+    { class: "note warn", role: "status" },
+    icon("warn"),
+    h(
+      "p",
+      {},
+      h("strong", {}, "This device isn't set up. "),
+      state === "other" ? "It uses a different silencio for DNS than this one. " : "It isn't using silencio for DNS or doesn't trust its certificate yet. ",
+      h("a", { href: "/setup/" }, "Open Setup"),
+    ),
+    dismiss,
+  );
+  document.getElementById("banner").append(note);
 }
 
 // hideTips hides every tip a tap opened.
