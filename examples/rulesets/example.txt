@@ -1,4 +1,3 @@
-[Adblock Plus 2.0]
 ! Title: Example
 ! A ruleset for a fictional app; copy it as a starting point. See docs/RULESETS.md.
 

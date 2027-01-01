@@ -47,7 +47,7 @@ func NewLoader(transforms *transform.Registry) *Loader {
 	return &Loader{transforms: transforms}
 }
 
-// Untrusted returns a Loader that skips and reports body-editing rules, for rulesets from sources not trusted to change what sites show, as uBlock Origin and AdGuard allow $replace only in trusted lists.
+// Untrusted returns a Loader that skips and reports body-editing rules, for rulesets from sources not trusted to change what sites show.
 func (l *Loader) Untrusted() *Loader {
 	untrusted := *l
 	untrusted.untrusted = true

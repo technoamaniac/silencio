@@ -68,7 +68,7 @@ type Bypasser interface {
 type Config struct {
 	Domains        Domains
 	CheckHost      string // A name answered like an intercepted host though no ruleset names it, so the setup page can tell whether a device uses silencio.
-	Rules          Rules  // When set, an intercepted host one of its rules blocks outright is answered with 0.0.0.0 and ::, as AdGuard Home does, so devices never connect.
+	Rules          Rules  // When set, an intercepted host one of its rules blocks outright is answered with 0.0.0.0 and ::, so devices never connect.
 	IPv4           netip.Addr
 	IPv6           netip.Addr
 	Upstream       []netip.AddrPort

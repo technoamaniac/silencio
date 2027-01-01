@@ -88,7 +88,7 @@ func (e *Engine) Decide(ctx context.Context, req *http.Request) Decision {
 	return Decision{Action: r.Action, Rule: &r, log: e.log}
 }
 
-// BlocksHost returns the earliest rule that drops every request to host, whoever sends it, so DNS can refuse host before any connection; as in AdGuard Home's DNS filtering, only exceptions that name host or a parent domain keep it.
+// BlocksHost returns the earliest rule that drops every request to host, whoever sends it, so DNS can refuse host before any connection; only exceptions that name host or a parent domain keep it.
 func (e *Engine) BlocksHost(host string) (rule.Rule, bool) {
 	best := -1
 	for name := range domainsOf(host) {

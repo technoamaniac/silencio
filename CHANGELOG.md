@@ -156,7 +156,7 @@ Initial release.
 
 - **DNS-steered filtering:** devices use silencio as their DNS server. It answers the hosts named in rulesets with its own address and forwards every other lookup to the upstream DNS, caching the answers.
 - **TLS interception:** the proxy decrypts only ruleset hosts with its own root CA, blocks requests or rewrites response bodies, and re-encrypts them. If a rewrite fails, the original response goes through.
-- **Declarative rulesets:** Adblock Plus–style filter lists, plus modifiers that edit protobuf and JSON bodies by field or path.
+- **Declarative rulesets:** adblock-style filter lists, plus modifiers that edit protobuf and JSON bodies by field or path.
 - **Remote rulesets:** `SILENCIO_REMOTE_RULESETS` lists HTTPS URLs that are downloaded, checked for changes every `SILENCIO_REMOTE_REFRESH_INTERVAL` and saved in `rulesets/remote/`, with how each check went kept in the database. They may only block: body edits need `SILENCIO_TRUSTED_REMOTE_RULESETS`, and every reload logs the hosts it starts intercepting.
 - **No open relay:** HTTPS for a host silencio doesn't intercept is closed, except for an hour after a reload stops intercepting it.
 - **Loop detection:** at startup silencio sends a random probe upstream, as CoreDNS's `loop` plugin does, and stops if the upstream DNS sends it back.

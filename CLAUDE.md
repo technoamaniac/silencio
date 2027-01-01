@@ -1,6 +1,6 @@
 # silencio
 
-A generic TLS content filter in Go. It intercepts traffic for the hosts named in Adblock Plus–style rulesets, decrypts it with its own CA, and blocks requests or rewrites response bodies. The code knows no sites; all site knowledge lives in user rulesets.
+A generic TLS content filter in Go. It intercepts traffic for the hosts named in adblock-style rulesets, decrypts it with its own CA, and blocks requests or rewrites response bodies. The code knows no sites; all site knowledge lives in user rulesets.
 
 ## Philosophy
 
@@ -18,6 +18,7 @@ References: [Organizing a Go module](https://go.dev/doc/modules/layout), [Go Cod
 
 - **Keep everything generic:** code, comments, docs, tests and examples use `example.com`-style placeholders, not real names.
 - **Never commit captured traffic.** It contains account data; fixtures are synthetic.
+- **Never name other ad or content blockers,** or tools like silencio, in code, docs or commits; describe the behaviour instead.
 - Do not push. Commit only when asked.
 
 ## Architecture
@@ -56,7 +57,7 @@ Layers; packages import downward only, and only `internal/apiserver` knows concr
 | `iprange`             | Address ranges for allowed clients, trusted proxies and never-dialled IPs; finds a request's client behind trusted proxies                                    |
 | `rule`                | The model: `Rule`, `Match`, `Action`, `Transform`                                                                                                             |
 | `engine`              | Decides each request's action, which hosts are blocked outright, and rewrites matching responses                                                              |
-| `ruleset`             | Parses Adblock Plus–style filter lists into rules                                                                                                             |
+| `ruleset`             | Parses adblock-style filter lists into rules                                                                                                                  |
 | `ruleset/source`      | `RulesetSource` strategies: `LocalRuleset` files, `RemoteRuleset` downloaded files; `Validate` checks files without serving                                   |
 | `transform`           | Registry of body-editing modifiers by name                                                                                                                    |
 | `transform/protobuf`  | `$protobuf-*` modifiers, by field number without `.proto` files                                                                                               |
@@ -109,13 +110,13 @@ Principles:
 
 ## Decisions
 
-- **Rules can be scoped to devices with `$client`** (as AdGuard's `$client`), by address, range or hostname; the engine declares a `Namer` that the roster implements and asks it per request, so DHCP changes need no reload.
+- **Rules can be scoped to devices with `$client`**, by address, range or hostname; the engine declares a `Namer` that the roster implements and asks it per request, so DHCP changes need no reload.
 - **Traffic is steered by DNS, with each device using silencio as its DNS server,** not router rules or client proxy settings, so silencio needs nothing from the router and only declared hosts reach it.
-- **Behaviour lives in rulesets; code provides generic transforms.** Rulesets are Adblock Plus–style filter lists, so existing network rules work unchanged and a site change needs no release.
-- **A rule that blocks a whole host is answered at DNS** with `0.0.0.0` and `::`, as AdGuard Home does, so pinned apps are blocked too; only exceptions that name the host keep it in the proxy, as in AdGuard Home.
+- **Behaviour lives in rulesets; code provides generic transforms.** Rulesets are adblock-style filter lists, so existing network rules work unchanged and a site change needs no release.
+- **A rule that blocks a whole host is answered at DNS** with `0.0.0.0` and `::`, so pinned apps are blocked too; only exceptions that name the host keep it in the proxy.
 - **Go, standard library first.** Third-party modules are rare, justified and confined to one package: `miekg/dns` in `dnsserver`, `modernc.org/sqlite` and `goqu` in `db`, `caarlos0/env` in `config`, `x/net/publicsuffix` in `domains`, `x/time/rate` in `limiter`, `x/sys/unix` in `dnsserver` for the socket option the standard library lacks (`SO_REUSEPORT`), `google/uuid` for the IDs of models others refer to (users so far, as strings from `uuid.NewString()`).
-- **Follow established practice for networking and TLS** (CoreDNS, dnsmasq, Caddy, mitmproxy, the RFCs) and cite it in the commit.
-- **Remote rulesets are untrusted by default:** they may block, but only local rulesets and `SILENCIO_TRUSTED_REMOTE_RULESETS` may edit bodies (as uBlock Origin and AdGuard allow `$replace` only from trusted lists), and every reload logs the hosts it starts intercepting.
+- **Follow established practice for networking and TLS** (CoreDNS, dnsmasq, Caddy, the RFCs) and cite it in the commit.
+- **Remote rulesets are untrusted by default:** they may block, but only local rulesets and `SILENCIO_TRUSTED_REMOTE_RULESETS` may edit bodies, and every reload logs the hosts it starts intercepting.
 - **CI builds each artifact once and releases what it checked:** a release runs `ci.yml` on the tagged commit, which must be on main, and publishes the image that run started; third-party actions are kept to zizmor, which audits the workflows, and gitleaks, since any action can read the job's token (as `trivy-action`'s hijacked tags showed in 2026).
 - **Least privilege in the container:** the image runs as distroless `nonroot` and the binary carries only `cap_net_bind_service` as a file capability; CI starts the image to prove it binds its ports.
 - **Keep the upstream DNS's blocks:** an intercepted host the upstream answers with no such name or only addresses silencio never dials gets that answer, looked up before answering, and the proxy hangs up on connections for it before the handshake (as a forwarding resolver passes the upstream's answer on).
@@ -127,7 +128,7 @@ Principles:
 - **Each edge limits every client with a token bucket,** one `limiter` per edge with its rate in `config` (as CoreDNS's `ratelimit` and BIND's response rate limiting): DNS drops, the proxy hangs up, the API answers 429, and sign-in attempts use the same limiter.
 - **A bypass lets a device go around silencio, not through it unfiltered:** its lookups are forwarded with TTLs capped at a minute and its connections spliced, so ending one takes effect within a minute; a device's bypass is deleted with it by a foreign key.
 - **Store counts and settings only,** never request history; the live feed stays in memory.
-- **Whatever clients choose is capped where it is kept:** names longer than DNS allows are never intercepted, the live feed cuts long text, each hour stores a fixed number of hosts, devices and rules, and the roster, like the limiter, forgets the least recently seen when full (as AdGuard Home stores only the top hosts and clients of each hour).
+- **Whatever clients choose is capped where it is kept:** names longer than DNS allows are never intercepted, the live feed cuts long text, each hour stores a fixed number of hosts, devices and rules, and the roster, like the limiter, forgets the least recently seen when full.
 - **Nothing every request touches takes a lock that every core shares:** state on that path is striped by client, kept in a `sync.Map` or atomics, copied on write, or claimed with an atomic counter (as CoreDNS shards its cache and the LMAX Disruptor claims ring slots), and a change to it is shown with parallel benchmarks at `-cpu 1` and at every core.
 - **DNS answers are cached as wire-format packets** patched for each client (as dnsdist's packet cache does), a question already being asked upstream is not asked again (as in dnsmasq), and on Linux one UDP socket for every two cores shares the port (as CoreDNS's `multisocket`, sized by load tests).
 - **All database access goes through `db.Client`,** built once by `apiserver` and passed to every service that keeps state. Each entity is an interface-typed field of it (`s.dbClient.Devices.Update`), declared in `db` beside its queries, so a test can replace one with a fake; no database or driver type leaves `db` (a client of entity fields as in Mattermost's `Store.User()`, transactions as sqlc's `WithTx`).

@@ -1,6 +1,6 @@
 # Rulesets
 
-A ruleset is an Adblock Plus–style filter list: one rule per line, `!` for comments. Existing network filter lists work as they are, and silencio adds modifiers that edit response bodies. See [examples/rulesets/example.txt](../examples/rulesets/example.txt).
+A ruleset is an adblock-style filter list: one rule per line, `!` for comments. Existing network filter lists work as they are, and silencio adds modifiers that edit response bodies. See [examples/rulesets/example.txt](../examples/rulesets/example.txt).
 
 ```
 ! Title: Example
@@ -33,11 +33,11 @@ Each rule's pattern is matched against the full URL, such as `https://api.exampl
 | `@@pattern`                     | exception: never block this, whatever the order of rules                              |
 | `\|\|host/path$<body modifier>` | forward, then edit the response body; every matching body rule applies, in file order |
 
-`||host^` alone, without `$method` or `$client`, is blocked at DNS: silencio answers `0.0.0.0` and `::`, so devices never connect, even apps that pin certificates. An exception or `$redirect` rule that names the host or a parent keeps it in the proxy; as in AdGuard Home, one that names no host, such as `@@/ok/`, doesn't.
+`||host^` alone, without `$method` or `$client`, is blocked at DNS: silencio answers `0.0.0.0` and `::`, so devices never connect, even apps that pin certificates. An exception or `$redirect` rule that names the host or a parent keeps it in the proxy; one that names no host, such as `@@/ok/`, doesn't.
 
 Rules that edit bodies must start with `||host`, so they only ever touch that host, and should name the exact path: the same field numbers mean different things on different endpoints.
 
-Only local rulesets and remote ones in `SILENCIO_TRUSTED_REMOTE_RULESETS` may edit bodies, since an edit changes what a site shows; as uBlock Origin and AdGuard do with `$replace`, a body edit in any other remote ruleset is skipped and reported.
+Only local rulesets and remote ones in `SILENCIO_TRUSTED_REMOTE_RULESETS` may edit bodies, since an edit changes what a site shows; a body edit in any other remote ruleset is skipped and reported.
 
 ## Modifiers
 

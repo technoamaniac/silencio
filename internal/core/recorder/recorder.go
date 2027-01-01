@@ -19,7 +19,7 @@ const (
 	retention      = 30 * 24 * time.Hour
 	flushInterval  = 10 * time.Second
 	stripes        = 16   // Parts the counts are split into by device, so devices don't wait for each other.
-	maxKeysPerHour = 1000 // The most hosts, devices and rules an hour stores each, since clients choose them, rules by the requests they make: the first seen, as AdGuard Home stores only 100 hosts and clients an hour.
+	maxKeysPerHour = 1000 // The most hosts, devices and rules an hour stores each, since clients choose them, rules by the requests they make: the first seen.
 )
 
 // counts is what has been counted of each kind, for one hour or one device in an hour.

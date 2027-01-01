@@ -3,7 +3,7 @@
 A TLS content filter. silencio intercepts HTTPS for the domains you choose, decrypts it with its own CA, and blocks requests or rewrites response bodies (JSON, protobuf) according to rulesets.
 
 - **Standalone:** devices use silencio as their DNS server. Only ruleset hosts reach its proxy; every other lookup goes to your usual DNS. Nothing on the router changes.
-- **Declarative:** rules are Adblock Plus–style filter lists, so existing lists work as they are.
+- **Declarative:** rules are adblock-style filter lists, so existing lists work as they are.
 - **Safe:** if a rewrite fails, the original response goes through.
 - **Small:** one static binary, or a container image.
 
@@ -25,7 +25,7 @@ silencio blocks whole hosts at DNS too, and steers the other hosts in its rulese
 | Edits responses | no                    | yes: JSON and protobuf                            |
 | Sees            | the names looked up   | decrypted HTTPS, for ruleset hosts only           |
 | Device setup    | DNS server            | DNS server and root certificate                   |
-| Rules           | lists of domain names | Adblock Plus–style filter lists, with body edits  |
+| Rules           | lists of domain names | adblock-style filter lists, with body edits       |
 
 ### Using both
 
@@ -113,7 +113,7 @@ Each page has a guide in [docs/pages/](docs/pages/): [Overview](docs/pages/overv
 - Write them by hand, or use `SILENCIO_REMOTE_RULESETS`. Format: [docs/RULESETS.md](docs/RULESETS.md).
 - A changed file loads within 30 seconds, with no restart; **Update rulesets** on the rulesets page or `kill -HUP` loads it now. An invalid change keeps the old rules, and the rulesets page says why.
 - `silencio validate [file or directory…]` checks rulesets without starting silencio, and exits 1 on any problem. With no arguments it checks the settings and `SILENCIO_RULESETS`.
-- A remote ruleset may only block. Editing response bodies changes what sites show, so, as in uBlock Origin and AdGuard, only local rulesets and those in `SILENCIO_TRUSTED_REMOTE_RULESETS` may; other lists' body edits are skipped and reported.
+- A remote ruleset may only block. Editing response bodies changes what sites show, so only local rulesets and those in `SILENCIO_TRUSTED_REMOTE_RULESETS` may; other lists' body edits are skipped and reported.
 - Remote rulesets are saved in `rulesets/remote/`, and how each check went in the database; removing one deletes its saved copy at the next start.
 - To find what a rule should match, set `SILENCIO_CAPTURE_DIR` for a while. Each start saves into its own folder, named for when it started, and deletes folders older than a week. The saved bodies hold account data: keep the directory private and delete them when you're done.
 

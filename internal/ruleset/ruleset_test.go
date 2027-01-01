@@ -44,7 +44,7 @@ func loadLine(t *testing.T, line string) *Ruleset {
 }
 
 func TestLoad(t *testing.T) {
-	const list = `[Adblock Plus 2.0]
+	const list = `[Adblock 2.0]
 ! Title: Example list
 ! A comment.
 
