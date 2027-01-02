@@ -1,0 +1,2 @@
+# Mock data the generic-api-key rule mistook for a key; the key is now plain words.
+2e26de96da3299a361b162d05d8623906adaaf5f:internal/webui/mock/server.mjs:generic-api-key:53
