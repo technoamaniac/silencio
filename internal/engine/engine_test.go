@@ -318,11 +318,12 @@ func TestRuleIndexAgreesWithScanningEveryRule(t *testing.T) {
 
 func TestBlocksHost(t *testing.T) {
 	tests := []struct {
-		name  string
-		list  string
-		hosts string // A host list, as downloaded.
-		host  string
-		want  string // The rule returned, empty when none is.
+		name   string
+		list   string
+		hosts  string // A host list, as downloaded.
+		host   string
+		client string // The address asking, none if empty; 192.0.2.7 is named alice-phone.
+		want   string // The rule returned, empty when none is.
 	}{
 		{name: "the host", list: "||ads.example.com^", host: "ads.example.com", want: "||ads.example.com^"},
 		{name: "a subdomain", list: "||ads.example.com^", host: "x.ads.example.com", want: "||ads.example.com^"},
@@ -331,7 +332,19 @@ func TestBlocksHost(t *testing.T) {
 		{name: "a longer name", list: "||ads.example.com^", host: "ads.example.community"},
 		{name: "a path", list: "||ads.example.com/x^", host: "ads.example.com"},
 		{name: "some methods", list: "||ads.example.com^$method=get", host: "ads.example.com"},
-		{name: "some clients", list: "||ads.example.com^$client=192.0.2.1", host: "ads.example.com"},
+		{name: "some clients, for no device they name", list: "||ads.example.com^$client=192.0.2.1", host: "ads.example.com"},
+		{name: "one device's rule, for that device", list: "||ads.example.com^$client=192.0.2.1", host: "ads.example.com", client: "192.0.2.1", want: "||ads.example.com^$client=192.0.2.1"},
+		{name: "one device's rule, for another", list: "||ads.example.com^$client=192.0.2.1", host: "ads.example.com", client: "192.0.2.2"},
+		{name: "a device's rule by hostname", list: "||ads.example.com^$client=alice-phone", host: "x.ads.example.com", client: "192.0.2.7", want: "||ads.example.com^$client=alice-phone"},
+		{name: "a rule for all but one device, for another", list: "||ads.example.com^$client=~192.0.2.1", host: "ads.example.com", client: "192.0.2.2", want: "||ads.example.com^$client=~192.0.2.1"},
+		{name: "a rule for all but one device, for that device", list: "||ads.example.com^$client=~192.0.2.1", host: "ads.example.com", client: "192.0.2.1"},
+		{name: "an earlier rule for another device", list: "||example.com^$client=192.0.2.1\n||ads.example.com^", host: "ads.example.com", client: "192.0.2.2", want: "||ads.example.com^"},
+		{name: "an earlier rule for this device", list: "||example.com^$client=192.0.2.1\n||ads.example.com^", host: "ads.example.com", client: "192.0.2.1", want: "||example.com^$client=192.0.2.1"},
+		{name: "one device's exception, for that device", list: "||ads.example.com^\n@@||ads.example.com^$client=192.0.2.1", host: "ads.example.com", client: "192.0.2.1"},
+		{name: "one device's exception keeps the host in the proxy for another", list: "||ads.example.com^\n@@||ads.example.com^$client=192.0.2.1", host: "ads.example.com", client: "192.0.2.2"},
+		{name: "one device's path exception, for that device", list: "||ads.example.com^\n@@||ads.example.com/ok$client=192.0.2.1", host: "ads.example.com", client: "192.0.2.1"},
+		{name: "one device's path exception keeps the host in the proxy for another", list: "||ads.example.com^\n@@||ads.example.com/ok$client=192.0.2.1", host: "ads.example.com", client: "192.0.2.2"},
+		{name: "one device's exception, for another, on a listed host", list: "@@||ads.example.net^$client=192.0.2.1", hosts: "||ads.example.net^", host: "ads.example.net", client: "192.0.2.2", want: "||ads.example.net^"},
 		{name: "an empty reply", list: "||ads.example.com^$redirect=nooptext", host: "ads.example.com"},
 		{name: "the earliest rule", list: "||example.com^\n||ads.example.com^", host: "ads.example.com", want: "||example.com^"},
 		{name: "an exception on the host", list: "||ads.example.com^\n@@||ads.example.com/ok", host: "ads.example.com"},
@@ -352,7 +365,8 @@ func TestBlocksHost(t *testing.T) {
 		{name: "a rule's exception on a listed host's parent", list: "@@||example.net^", hosts: "||ads.example.net^", host: "x.ads.example.net"},
 		{name: "a rule's exception on a path of a listed host", list: "@@||ads.example.net/ok", hosts: "0.0.0.0 ads.example.net", host: "ads.example.net", want: "ads.example.net"},
 		{name: "a rule's exception on a path of a listed host's parent", list: "@@||example.net/ok", hosts: "||ads.example.net^", host: "ads.example.net", want: "||ads.example.net^"},
-		{name: "a rule's exception for one device on a listed host", list: "@@||ads.example.net^$client=192.0.2.1", hosts: "0.0.0.0 ads.example.net", host: "ads.example.net", want: "ads.example.net"},
+		{name: "a rule's exception for one device on a listed host", list: "@@||ads.example.net^$client=192.0.2.1", hosts: "0.0.0.0 ads.example.net", host: "ads.example.net", client: "192.0.2.2", want: "ads.example.net"},
+		{name: "a rule's exception for one device on a listed host, for that device", list: "@@||ads.example.net^$client=192.0.2.1", hosts: "0.0.0.0 ads.example.net", host: "ads.example.net", client: "192.0.2.1"},
 		{name: "an empty reply on a path of a listed host's parent", list: "||example.net/x$redirect=nooptext", hosts: "||ads.example.net^", host: "ads.example.net", want: "||ads.example.net^"},
 		{name: "a host list's exception on a rule", list: "||ads.example.com^", hosts: "@@||example.com^", host: "ads.example.com"},
 		{name: "a host list's exception on its own entry", hosts: "||example.net^\n@@||ok.example.net^", host: "a.ok.example.net"},
@@ -370,9 +384,15 @@ func TestBlocksHost(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			got, ok := New(rs.Rules, hosts.Build(), nil, slog.New(slog.DiscardHandler)).BlocksHost(tt.host)
+			var client netip.Addr
+			if tt.client != "" {
+				client = netip.MustParseAddr(tt.client)
+			}
+
+			names := hostnames{netip.MustParseAddr("192.0.2.7"): "Alice-Phone.lan."}
+			got, ok := New(rs.Rules, hosts.Build(), names, slog.New(slog.DiscardHandler)).BlocksHost(tt.host, client)
 			if got.Text != tt.want || ok != (tt.want != "") {
-				t.Errorf("BlocksHost(%q) = %q, %t, want %q", tt.host, got.Text, ok, tt.want)
+				t.Errorf("BlocksHost(%q, %s) = %q, %t, want %q", tt.host, client, got.Text, ok, tt.want)
 			}
 		})
 	}

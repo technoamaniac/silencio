@@ -58,7 +58,7 @@ type Library interface {
 	Rulesets() []*ruleset.Ruleset
 	HostCount() int
 	Lookup(host string) []library.Match
-	BlocksHost(host string) (rule.Rule, bool)
+	BlocksHost(host string, client netip.Addr) (rule.Rule, bool)
 	Status() library.Status
 }
 
@@ -186,7 +186,8 @@ func (s *service) CheckHost(ctx context.Context, host string) (*Check, error) {
 	}
 
 	check := &Check{Host: host, Matches: s.lib.Lookup(host)}
-	if r, ok := s.lib.BlocksHost(host); ok {
+	// Asked for a device no $client names, as the check is for the network, not one device.
+	if r, ok := s.lib.BlocksHost(host, netip.Addr{}); ok {
 		check.Blocked = &library.Match{List: r.Ruleset, Entry: r.Text}
 	}
 

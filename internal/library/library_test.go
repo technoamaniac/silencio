@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -131,7 +132,7 @@ func TestReloadIfChanged(t *testing.T) {
 			t.Errorf("%s: hosts = %v, want %s", step.name, book.Hosts(), step.wantHost)
 		}
 
-		if _, ok := book.BlocksHost(step.wantBlocked); step.wantBlocked != "" && !ok {
+		if _, ok := book.BlocksHost(step.wantBlocked, netip.Addr{}); step.wantBlocked != "" && !ok {
 			t.Errorf("%s: BlocksHost(%s) = false, want true", step.name, step.wantBlocked)
 		}
 	}
@@ -153,7 +154,7 @@ func TestLookupNamesTheListsThatCoverAHost(t *testing.T) {
 		t.Errorf("after New: hosts %v, %d counted, want the host list's hosts not intercepted and counted with example.com", book.Hosts(), book.HostCount())
 	}
 
-	if r, ok := book.BlocksHost("a.tracker.example.org"); !ok || r.Ruleset != "Hosts" || r.Text != "||tracker.example.org^" {
+	if r, ok := book.BlocksHost("a.tracker.example.org", netip.Addr{}); !ok || r.Ruleset != "Hosts" || r.Text != "||tracker.example.org^" {
 		t.Errorf("BlocksHost(a.tracker.example.org) = %+v, %v, want the host list's entry", r, ok)
 	}
 

@@ -14,6 +14,8 @@
 
 ! Block only for some devices, named by address, range or hostname.
 ||example.com/promo^$client=192.168.1.20|10.0.0.0/24|kids-tablet
+! A whole site for one device is blocked at DNS, pinned apps included.
+||games.example.com^$client=kids-tablet
 
 ! Remove fields by number on one exact endpoint.
 ||api.example.com/v1/item^$protobuf-drop=7|12.3

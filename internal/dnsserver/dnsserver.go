@@ -42,9 +42,9 @@ type Domains interface {
 	IsIntercepted(host string) bool
 }
 
-// Rules finds the rule that drops every request to a host, a host list's entry included.
+// Rules finds the rule that drops every request to a host from a client, a host list's entry included.
 type Rules interface {
-	BlocksHost(host string) (rule.Rule, bool)
+	BlocksHost(host string, client netip.Addr) (rule.Rule, bool)
 }
 
 // Recorder is told about every lookup; it must not block.
@@ -185,7 +185,7 @@ func (s *Server) answer(ctx context.Context, w dns.ResponseWriter, query *dns.Ms
 	start := time.Now()
 	question := query.Question[0]
 	name := strings.TrimSuffix(strings.ToLower(question.Name), ".")
-	denying, denied := s.blocks(question, name)
+	denying, denied := s.blocks(question, name, client.Addr())
 	intercepted := question.Qclass == dns.ClassINET && s.isIntercepted(name)
 	// The check host is answered whatever the bypass, so the setup page can still test the device.
 	bypassed := (denied || intercepted) && name != s.cfg.CheckHost && s.cfg.Bypasser != nil && s.cfg.Bypasser.IsBypassed(client.Addr())
@@ -250,13 +250,13 @@ func (s *Server) isIntercepted(name string) bool {
 	return (s.cfg.CheckHost != "" && name == s.cfg.CheckHost) || s.cfg.Domains.IsIntercepted(name)
 }
 
-// blocks returns the rule that blocks name outright, if one does and question is about the internet.
-func (s *Server) blocks(question dns.Question, name string) (rule.Rule, bool) {
+// blocks returns the rule that blocks name outright for client, if one does and question is about the internet.
+func (s *Server) blocks(question dns.Question, name string, client netip.Addr) (rule.Rule, bool) {
 	if s.cfg.Rules == nil || question.Qclass != dns.ClassINET {
 		return rule.Rule{}, false
 	}
 
-	return s.cfg.Rules.BlocksHost(name)
+	return s.cfg.Rules.BlocksHost(name, client)
 }
 
 // answerIntercepted answers a lookup of name, an intercepted host, and says what it did.

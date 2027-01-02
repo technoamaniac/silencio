@@ -33,7 +33,7 @@ Each rule's pattern is matched against the full URL, such as `https://api.exampl
 | `@@pattern`                     | exception: never block this, whatever the order of rules                              |
 | `\|\|host/path$<body modifier>` | forward, then edit the response body; every matching body rule applies, in file order |
 
-`||host^` alone, without `$method` or `$client`, is blocked at DNS: silencio answers `0.0.0.0` and `::`, so devices never connect, even apps that pin certificates. An exception or `$redirect` rule that names the host or a parent keeps it in the proxy; one that names no host, such as `@@/ok/`, doesn't.
+`||host^` alone, without `$method`, is blocked at DNS: silencio answers `0.0.0.0` and `::`, so devices never connect, even apps that pin certificates. With `$client`, only the devices it names are blocked at DNS, by the address they look sites up from; a device named by hostname is matched once silencio has learned its name, moments after its first lookup, and the proxy blocks it until then. An exception or `$redirect` rule that names the host or a parent keeps it in the proxy, whichever devices it applies to, as a device may look sites up from another address than it connects from; one that names no host, such as `@@/ok/`, doesn't.
 
 Rules that edit bodies must start with `||host`, so they only ever touch that host, and should name the exact path: the same field numbers mean different things on different endpoints.
 
@@ -64,7 +64,7 @@ A remote ruleset, downloaded from a URL in `SILENCIO_REMOTE_RULESETS`, is a list
 | `\|\|example.com^`                                       | blocks the domain and its subdomains                                 |
 | `@@\|\|example.com^`                                     | keeps any ruleset from blocking the domain and its subdomains at DNS |
 
-A local exception lifts a remote list's block only when it lets the whole site through, such as `@@||example.com^` without `$method` or `$client`: no request to a listed site reaches silencio, so an exception for a path has nothing to act on.
+A local exception lifts a remote list's block only when it lets the whole site through, such as `@@||example.com^` without `$method`, and with `$client` only for the devices it names: no request to a listed site reaches silencio, so an exception for a path has nothing to act on.
 
 `#` and `!` start comments, and `# Title:` or `! Title:` names the list. Every other line, such as a path, a `$` option, a cosmetic rule or a hosts line pointing at a real address, is skipped and counted. A list may hold millions of sites: silencio keeps a 64-bit hash of each name, not the name, about 16 bytes each. A download that lists no sites keeps the previous copy.
 

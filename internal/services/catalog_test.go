@@ -21,11 +21,11 @@ func (fakeCounts) Flush(context.Context) error { return nil }
 
 type fakeLibrary struct{}
 
-func (fakeLibrary) Rulesets() []*ruleset.Ruleset        { return nil }
-func (fakeLibrary) HostCount() int                      { return 0 }
-func (fakeLibrary) Lookup(string) []library.Match       { return nil }
-func (fakeLibrary) BlocksHost(string) (rule.Rule, bool) { return rule.Rule{}, false }
-func (fakeLibrary) Status() library.Status              { return library.Status{} }
+func (fakeLibrary) Rulesets() []*ruleset.Ruleset                    { return nil }
+func (fakeLibrary) HostCount() int                                  { return 0 }
+func (fakeLibrary) Lookup(string) []library.Match                   { return nil }
+func (fakeLibrary) BlocksHost(string, netip.Addr) (rule.Rule, bool) { return rule.Rule{}, false }
+func (fakeLibrary) Status() library.Status                          { return library.Status{} }
 
 type fakeRemote struct{}
 

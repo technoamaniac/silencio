@@ -19,6 +19,7 @@ import (
 
 	"github.com/technoamaniac/silencio/internal/activity"
 	"github.com/technoamaniac/silencio/internal/domains"
+	"github.com/technoamaniac/silencio/internal/iprange"
 	"github.com/technoamaniac/silencio/internal/limiter"
 	"github.com/technoamaniac/silencio/internal/rule"
 )
@@ -26,16 +27,21 @@ import (
 // denied is a rule that drops every request to denied.example.com, which silencio intercepts.
 var denied = rule.Rule{Ruleset: "Example", Text: "||denied.example.com^"}
 
-// blocked is the Rules of the tests: denied, and a host list's entry for ads.example.net, which silencio doesn't intercept.
-var blocked = denies{"denied.example.com": denied, "ads.example.net": {Ruleset: "Hosts", Text: "ads.example.net"}}
+// blocked is the Rules of the tests: denied, a host list's entry for ads.example.net, which silencio doesn't intercept, and hosts blocked only for the tests' own device or only for another.
+var blocked = denies{
+	"denied.example.com": denied,
+	"ads.example.net":    {Ruleset: "Hosts", Text: "ads.example.net"},
+	"mine.example.net":   {Ruleset: "test", Text: "||mine.example.net^$client=127.0.0.1", Match: rule.Match{Clients: rule.ClientSet{Ranges: iprange.Set{netip.MustParsePrefix("127.0.0.1/32")}}}},
+	"theirs.example.net": {Ruleset: "test", Text: "||theirs.example.net^$client=192.0.2.1", Match: rule.Match{Clients: rule.ClientSet{Ranges: iprange.Set{netip.MustParsePrefix("192.0.2.1/32")}}}},
+}
 
-// denies is Rules that drops every request to the hosts it names, each by its rule.
+// denies is Rules that drops every request to the hosts it names from the clients each's rule applies to.
 type denies map[string]rule.Rule
 
-func (d denies) BlocksHost(host string) (rule.Rule, bool) {
+func (d denies) BlocksHost(host string, client netip.Addr) (rule.Rule, bool) {
 	r, ok := d[host]
 
-	return r, ok
+	return r, ok && r.Match.HasClient(rule.Client{Addr: client})
 }
 
 // startServer runs a Server on local UDP and TCP ports and returns their address.
@@ -111,6 +117,8 @@ func TestAnswers(t *testing.T) {
 		{name: "SVCB is empty", qname: "example.com.", qtype: dns.TypeSVCB, wantRcode: dns.RcodeSuccess},
 		{name: "other host refused without upstream", qname: "example.net.", qtype: dns.TypeA, wantRcode: dns.RcodeRefused},
 		{name: "A for a host a list blocks, though not intercepted", qname: "ads.example.net.", qtype: dns.TypeA, wantRcode: dns.RcodeSuccess, wantIP: "0.0.0.0"},
+		{name: "A for a host blocked for this device", qname: "mine.example.net.", qtype: dns.TypeA, wantRcode: dns.RcodeSuccess, wantIP: "0.0.0.0"},
+		{name: "host blocked for another device refused without upstream", qname: "theirs.example.net.", qtype: dns.TypeA, wantRcode: dns.RcodeRefused},
 		{name: "lookalike refused without upstream", qname: "notexample.com.", qtype: dns.TypeA, wantRcode: dns.RcodeRefused},
 		{name: "check host", qname: "check.example.internal.", qtype: dns.TypeA, wantRcode: dns.RcodeSuccess, wantIP: "192.0.2.10"},
 		{name: "check host's subdomain refused without upstream", qname: "sub.check.example.internal.", qtype: dns.TypeA, wantRcode: dns.RcodeRefused},

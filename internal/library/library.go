@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -151,9 +152,9 @@ func (l *Library) WasIntercepted(host string) bool {
 	return false
 }
 
-// BlocksHost returns the rule, by the rules loaded now, that drops every request to host; see engine.Engine.
-func (l *Library) BlocksHost(host string) (rule.Rule, bool) {
-	return l.current.Load().engine.BlocksHost(host)
+// BlocksHost returns the rule, by the rules loaded now, that drops every request to host from the client at addr; see engine.Engine.
+func (l *Library) BlocksHost(host string, addr netip.Addr) (rule.Rule, bool) {
+	return l.current.Load().engine.BlocksHost(host, addr)
 }
 
 // Decide returns what to do with req and its response, by the rules loaded now; see engine.Engine.

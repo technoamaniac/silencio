@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -47,7 +48,7 @@ func (fakeLibrary) Lookup(host string) []library.Match {
 	return nil
 }
 
-func (fakeLibrary) BlocksHost(host string) (rule.Rule, bool) {
+func (fakeLibrary) BlocksHost(host string, _ netip.Addr) (rule.Rule, bool) {
 	if host == "ads.example.net" {
 		return rule.Rule{Ruleset: "Hosts", Text: "ads.example.net", Action: rule.Abort}, true
 	}

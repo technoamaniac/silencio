@@ -95,7 +95,7 @@ Layers; packages import downward only, and only `internal/apiserver` knows concr
 | `atomicfile`          | Writes files so readers never see half of one                                                                                                                 |
 | `limits`              | Every fixed cap on what silencio keeps, as constants in one place                                                                                             |
 
-Request lifecycle: `dnsserver` answers `0.0.0.0` when `engine.BlocksHost` finds a rule or host list entry blocking the whole host, its own address for intercepted names, and forwards the rest → `proxy` reads SNI and splices, closes or issues a leaf → `engine.Decide` returns `Allow`, or the first matching blocking rule's action (`Abort` = drop the connection, `Block` = empty response) → `resolver` finds the real server → if `Decision.IsRewritable`, the proxy buffers the body and `Decision.RewriteResponse` runs every matching rewrite rule in order.
+Request lifecycle: `dnsserver` answers `0.0.0.0` when `engine.BlocksHost` finds a rule or host list entry blocking the whole host for the device asking, its own address for intercepted names, and forwards the rest → `proxy` reads SNI and splices, closes or issues a leaf → `engine.Decide` returns `Allow`, or the first matching blocking rule's action (`Abort` = drop the connection, `Block` = empty response) → `resolver` finds the real server → if `Decision.IsRewritable`, the proxy buffers the body and `Decision.RewriteResponse` runs every matching rewrite rule in order.
 
 Principles:
 
@@ -111,10 +111,10 @@ Principles:
 
 ## Decisions
 
-- **Rules can be scoped to devices with `$client`**, by address, range or hostname; the engine declares a `Namer` that the roster implements and asks it per request, so DHCP changes need no reload.
+- **Rules can be scoped to devices with `$client`**, by address, range or hostname; the engine declares a `Namer` that the roster implements and asks it per request and per lookup, so DHCP changes need no reload.
 - **Traffic is steered by DNS, with each device using silencio as its DNS server,** not router rules or client proxy settings, so silencio needs nothing from the router and only declared hosts reach it.
 - **Behaviour lives in rulesets; code provides generic transforms.** Rulesets are adblock-style filter lists, so existing network rules work unchanged and a site change needs no release.
-- **A rule that blocks a whole host is answered at DNS** with `0.0.0.0` and `::`, so pinned apps are blocked too; only exceptions that name the host keep it in the proxy.
+- **A rule that blocks a whole host is answered at DNS** with `0.0.0.0` and `::`, for the devices its `$client` names if it has one, so pinned apps are blocked too; only exceptions that name the host keep it in the proxy, for every device, as a device may look hosts up from another address than it connects from.
 - **Go, standard library first.** Third-party modules are rare, justified and confined to one package: `miekg/dns` in `dnsserver`, `modernc.org/sqlite` and `goqu` in `db`, `caarlos0/env` in `config`, `x/net/publicsuffix` in `domains`, `x/time/rate` in `limiter`, `x/sys/unix` in `dnsserver` for the socket option the standard library lacks (`SO_REUSEPORT`), `google/uuid` for the IDs of models others refer to (users so far, as strings from `uuid.NewString()`).
 - **Follow established practice for networking and TLS** (CoreDNS, dnsmasq, Caddy, the RFCs) and cite it in the commit.
 - **Remote rulesets are host lists blocked at DNS** (hosts files, plain domains, `||domain^`, `@@||domain^`; all else skipped): they never make silencio intercept a host, so only local rulesets decide what is decrypted, and every reload logs the hosts it starts intercepting. Their entries are one sorted table of 64-bit name hashes, not rules, so millions cost megabytes, not gigabytes.

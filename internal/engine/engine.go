@@ -28,10 +28,10 @@ type Engine struct {
 	allowRules   ruleIndex
 	blockRules   ruleIndex
 	rewriteRules ruleIndex
-	hostBlocks   map[string]int      // For each host, the position in blockRules of the earliest rule that drops every request to it, as BlocksHost describes.
-	hostKept     map[string]struct{} // Hosts an exception or $redirect rule is anchored on or names, so requests to them and their subdomains may not all be dropped.
-	hostAllowed  map[string]struct{} // Hosts an exception lets through whole, from every client, which alone lifts a host list's block.
-	hostList     *domains.Blocklist  // Hosts that host lists block at DNS, or allow.
+	hostBlocks   map[string][]int        // For each host, the positions in blockRules, ascending, of the rules that drop every request to it from the clients they apply to, as BlocksHost describes.
+	hostKept     map[string]struct{}     // Hosts an exception or $redirect rule is anchored on or names, whichever clients it applies to, as a device may look a host up from another address than it connects from, so requests to them and their subdomains may not all be dropped.
+	hostAllowed  map[string][]rule.Match // For each host, the exceptions that let it through whole for the clients they apply to, which alone lift a host list's block.
+	hostList     *domains.Blocklist      // Hosts that host lists block at DNS, or allow.
 	namer        Namer
 	log          *slog.Logger
 }
@@ -42,7 +42,7 @@ func New(rules []rule.Rule, hostList *domains.Blocklist, namer Namer, log *slog.
 		namer = nil
 	}
 
-	e := &Engine{hostBlocks: map[string]int{}, hostKept: map[string]struct{}{}, hostAllowed: map[string]struct{}{}, hostList: hostList, namer: namer, log: log}
+	e := &Engine{hostBlocks: map[string][]int{}, hostKept: map[string]struct{}{}, hostAllowed: map[string][]rule.Match{}, hostList: hostList, namer: namer, log: log}
 	for _, r := range rules {
 		if r.Action == rule.Allow || r.Action == rule.Block {
 			for _, host := range keptBy(r) {
@@ -51,7 +51,7 @@ func New(rules []rule.Rule, hostList *domains.Blocklist, namer Namer, log *slog.
 		}
 
 		if r.Action == rule.Allow && isWholeHost(r) {
-			e.hostAllowed[r.Host] = struct{}{}
+			e.hostAllowed[r.Host] = append(e.hostAllowed[r.Host], r.Match)
 		}
 
 		switch r.Action {
@@ -61,8 +61,8 @@ func New(rules []rule.Rule, hostList *domains.Blocklist, namer Namer, log *slog.
 			e.rewriteRules.add(r)
 		default:
 			e.blockRules.add(r)
-			if _, seen := e.hostBlocks[r.Host]; !seen && dropsWholeHost(r) {
-				e.hostBlocks[r.Host] = len(e.blockRules.rules) - 1
+			if dropsWholeHost(r) {
+				e.hostBlocks[r.Host] = append(e.hostBlocks[r.Host], len(e.blockRules.rules)-1)
 			}
 		}
 	}
@@ -95,16 +95,17 @@ func (e *Engine) Decide(ctx context.Context, req *http.Request) Decision {
 	return Decision{Action: r.Action, Rule: &r, log: e.log}
 }
 
-// BlocksHost returns the earliest rule that drops every request to host, whoever sends it, unless an exception or $redirect rule names host or a parent domain, so the proxy decides each request; or else the host list entry that blocks host, which only an exception for the whole host or a parent lifts, as no request to it reaches the proxy.
-func (e *Engine) BlocksHost(host string) (rule.Rule, bool) {
+// BlocksHost returns the earliest rule that drops every request to host from the client at addr, unless an exception or $redirect rule for any client names host or a parent domain, so the proxy decides each request by the address it comes from; or else the host list entry that blocks host, which only an exception for the whole host or a parent, for this client, lifts, as no request to it reaches the proxy; an invalid addr asks for a client no $client names.
+func (e *Engine) BlocksHost(host string, addr netip.Addr) (rule.Rule, bool) {
 	listed, isListed := e.hostList.Find(host)
 	if isListed && listed.Kind == domains.Allow {
 		return rule.Rule{}, false
 	}
 
+	client := e.client(addr)
 	best, kept := -1, false
 	for name := range domainsOf(host) {
-		if _, ok := e.hostAllowed[name]; ok {
+		if hasClient(e.hostAllowed[name], client) {
 			return rule.Rule{}, false
 		}
 
@@ -112,8 +113,16 @@ func (e *Engine) BlocksHost(host string) (rule.Rule, bool) {
 			kept = true
 		}
 
-		if p, ok := e.hostBlocks[name]; ok && (best < 0 || p < best) {
-			best = p
+		for _, p := range e.hostBlocks[name] {
+			if best >= 0 && p > best {
+				break
+			}
+
+			if e.blockRules.rules[p].Match.HasClient(client) {
+				best = p
+
+				break
+			}
 		}
 	}
 
@@ -202,11 +211,14 @@ func (d Decision) RewriteResponse(ctx context.Context, req *http.Request, resp *
 
 // clientOf returns who made req: its address and, if there is a namer, its hostname.
 func (e *Engine) clientOf(req *http.Request) rule.Client {
-	var client rule.Client
-	if addr, err := netip.ParseAddrPort(req.RemoteAddr); err == nil {
-		client.Addr = addr.Addr().Unmap()
-	}
+	addr, _ := netip.ParseAddrPort(req.RemoteAddr)
 
+	return e.client(addr.Addr())
+}
+
+// client returns the client at addr, with its hostname if there is a namer.
+func (e *Engine) client(addr netip.Addr) rule.Client {
+	client := rule.Client{Addr: addr.Unmap()}
 	if e.namer != nil && client.Addr.IsValid() {
 		client.Name = strings.ToLower(strings.TrimSuffix(e.namer.Name(client.Addr), "."))
 	}
@@ -339,16 +351,19 @@ func listedRule(entry domains.Entry) rule.Rule {
 	return rule.Rule{Ruleset: entry.List, Text: text, Host: entry.Name, Action: rule.Abort}
 }
 
-// dropsWholeHost reports whether r aborts every request to its host and subdomains from any client.
+// dropsWholeHost reports whether r aborts every request to its host and subdomains from the clients it applies to.
 func dropsWholeHost(r rule.Rule) bool {
 	return r.Action == rule.Abort && isWholeHost(r)
 }
 
-// isWholeHost reports whether r matches every request to its host and subdomains from any client.
+// isWholeHost reports whether r matches every request to its host and subdomains from the clients it applies to.
 func isWholeHost(r rule.Rule) bool {
-	m := r.Match
+	return r.HostOnly && len(r.Match.Methods) == 0 && len(r.Match.NotMethods) == 0
+}
 
-	return r.HostOnly && len(m.Methods) == 0 && len(m.NotMethods) == 0 && m.Clients.IsEmpty() && m.NotClients.IsEmpty()
+// hasClient reports whether any of matches applies to client.
+func hasClient(matches []rule.Match, client rule.Client) bool {
+	return slices.ContainsFunc(matches, func(m rule.Match) bool { return m.HasClient(client) })
 }
 
 // namesClients reports whether any rule matches clients by hostname.

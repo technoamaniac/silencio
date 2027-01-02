@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"testing"
 
@@ -50,7 +51,7 @@ func BenchmarkDecide(b *testing.B) {
 	}
 }
 
-// BenchmarkBlocksHost times the check every DNS query now makes, from all cores at once, with no host list as the baseline and with a million listed names.
+// BenchmarkBlocksHost times the check every DNS query makes, from all cores at once, with no host list as the baseline, with a million listed names, and with a rule naming a device, so every check also asks the device's hostname.
 func BenchmarkBlocksHost(b *testing.B) {
 	var list strings.Builder
 	for i := range 1000 {
@@ -62,6 +63,11 @@ func BenchmarkBlocksHost(b *testing.B) {
 		b.Fatal(err)
 	}
 
+	named, err := ruleset.NewLoader(transform.NewRegistry()).Load("bench", strings.NewReader(list.String()+"||kids.example.com^$client=alice-phone\n"))
+	if err != nil {
+		b.Fatal(err)
+	}
+
 	hosts := domains.NewBlocklistBuilder()
 	hosts.StartList()
 	for i := range 1_000_000 {
@@ -69,20 +75,25 @@ func BenchmarkBlocksHost(b *testing.B) {
 	}
 
 	hostList := hosts.Build()
+	names := hostnames{netip.MustParseAddr("192.0.2.7"): "Alice-Phone.lan."}
 	for _, bm := range []struct {
 		name     string
+		rules    []rule.Rule
 		hostList *domains.Blocklist
 		host     string
 	}{
-		{name: "no host list/unlisted", host: "www.example.org"},
-		{name: "1M listed/unlisted", hostList: hostList, host: "www.example.org"},
-		{name: "1M listed/listed", hostList: hostList, host: "cdn.tracker42.example.net"},
+		{name: "no host list/unlisted", rules: rs.Rules, host: "www.example.org"},
+		{name: "1M listed/unlisted", rules: rs.Rules, hostList: hostList, host: "www.example.org"},
+		{name: "1M listed/listed", rules: rs.Rules, hostList: hostList, host: "cdn.tracker42.example.net"},
+		{name: "naming devices/unlisted", rules: named.Rules, hostList: hostList, host: "www.example.org"},
+		{name: "naming devices/blocked for this one", rules: named.Rules, hostList: hostList, host: "kids.example.com"},
 	} {
-		e := New(rs.Rules, bm.hostList, nil, slog.New(slog.DiscardHandler))
+		e := New(bm.rules, bm.hostList, names, slog.New(slog.DiscardHandler))
 		b.Run(bm.name, func(b *testing.B) {
 			b.RunParallel(func(pb *testing.PB) {
+				client := netip.MustParseAddr("192.0.2.7")
 				for pb.Next() {
-					e.BlocksHost(bm.host)
+					e.BlocksHost(bm.host, client)
 				}
 			})
 		})

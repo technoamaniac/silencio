@@ -55,11 +55,12 @@ func (m Match) IsMatch(method, url string, client Client) bool {
 		return false
 	}
 
-	if !m.Clients.IsEmpty() && !m.Clients.Has(client) || m.NotClients.Has(client) {
-		return false
-	}
+	return m.HasClient(client) && m.URL.MatchString(url)
+}
 
-	return m.URL.MatchString(url)
+// HasClient reports whether m applies to requests from client.
+func (m Match) HasClient(client Client) bool {
+	return (m.Clients.IsEmpty() || m.Clients.Has(client)) && !m.NotClients.Has(client)
 }
 
 // RequestHost returns req's host in lower case without port or trailing dot, from the Host header as a server receives it.
