@@ -40,11 +40,12 @@ type StaleRule struct {
 	Runs       int64 // Responses it ran on.
 }
 
-// Check says which rulesets make silencio intercept Host, none if it passes through, and which entry blocks it, if one does.
+// Check says which rulesets make silencio intercept Host, none if it passes through, which entry blocks it, if one does, and which rule redirects it, which comes first.
 type Check struct {
-	Host    string
-	Matches []library.Match
-	Blocked *library.Match
+	Host       string
+	Matches    []library.Match
+	Blocked    *library.Match
+	Redirected *library.Match
 }
 
 // ReloadStatus says how the rulesets in use were loaded, and whether an update asked for is still running.
@@ -59,6 +60,7 @@ type Library interface {
 	HostCount() int
 	Lookup(host string) []library.Match
 	BlocksHost(host string, client netip.Addr) (rule.Rule, bool)
+	RedirectsHost(host string, client netip.Addr) []rule.Rule
 	Status() library.Status
 }
 
@@ -84,7 +86,7 @@ type Service interface {
 	// GetReloadStatus returns when the rulesets in use were loaded, why the files couldn't be loaded since, if they couldn't, and whether an update asked for is running.
 	GetReloadStatus(ctx context.Context) (*ReloadStatus, error)
 
-	// CheckHost says which rulesets intercept or block host, a domain or a pasted address that is reduced to its host name; it returns an invalid error if that is not a domain.
+	// CheckHost says which rulesets intercept, block or redirect host, a domain or a pasted address that is reduced to its host name; it returns an invalid error if that is not a domain.
 	CheckHost(ctx context.Context, host string) (*Check, error)
 
 	// GetRemoteRulesets returns how each remote ruleset was last downloaded, by URL.
@@ -189,6 +191,10 @@ func (s *service) CheckHost(ctx context.Context, host string) (*Check, error) {
 	// Asked for a device no $client names, as the check is for the network, not one device.
 	if r, ok := s.lib.BlocksHost(host, netip.Addr{}); ok {
 		check.Blocked = &library.Match{List: r.Ruleset, Entry: r.Text}
+	}
+
+	if redirecting := s.lib.RedirectsHost(host, netip.Addr{}); len(redirecting) > 0 {
+		check.Redirected = &library.Match{List: redirecting[0].Ruleset, Entry: redirecting[0].Text}
 	}
 
 	return check, nil

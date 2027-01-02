@@ -48,8 +48,16 @@ func (fakeLibrary) Lookup(host string) []library.Match {
 	return nil
 }
 
+func (fakeLibrary) RedirectsHost(host string, _ netip.Addr) []rule.Rule {
+	if host == "search.example.net" {
+		return []rule.Rule{{Ruleset: "Example", Text: "||search.example.net^$dnsrewrite=safe.example.net", Action: rule.Redirect}}
+	}
+
+	return nil
+}
+
 func (fakeLibrary) BlocksHost(host string, _ netip.Addr) (rule.Rule, bool) {
-	if host == "ads.example.net" {
+	if host == "ads.example.net" || host == "search.example.net" {
 		return rule.Rule{Ruleset: "Hosts", Text: "ads.example.net", Action: rule.Abort}, true
 	}
 
@@ -137,23 +145,25 @@ func TestGetReloadStatus(t *testing.T) {
 func TestCheckHost(t *testing.T) {
 	svc := New(newDB(t), fakeLibrary{}, &fakeRemote{}, &fakeFlusher{})
 	tests := []struct {
-		name      string
-		input     string
-		host      string
-		intercept bool
-		blocked   *library.Match
+		name       string
+		input      string
+		host       string
+		intercept  bool
+		blocked    *library.Match
+		redirected *library.Match
 	}{
-		{"a subdomain", "api.example.com", "api.example.com", true, nil},
-		{"a pasted address", "https://Sub.Example.com/path?q=1", "sub.example.com", true, nil},
-		{"a trailing dot", "example.com.", "example.com", true, nil},
-		{"a domain not listed", "example.net", "example.net", false, nil},
-		{"a domain a host list blocks", "ads.example.net", "ads.example.net", false, &library.Match{List: "Hosts", Entry: "ads.example.net"}},
+		{"a subdomain", "api.example.com", "api.example.com", true, nil, nil},
+		{"a pasted address", "https://Sub.Example.com/path?q=1", "sub.example.com", true, nil, nil},
+		{"a trailing dot", "example.com.", "example.com", true, nil, nil},
+		{"a domain not listed", "example.net", "example.net", false, nil, nil},
+		{"a domain a host list blocks", "ads.example.net", "ads.example.net", false, &library.Match{List: "Hosts", Entry: "ads.example.net"}, nil},
+		{"a domain a rule redirects", "search.example.net", "search.example.net", false, &library.Match{List: "Hosts", Entry: "ads.example.net"}, &library.Match{List: "Example", Entry: "||search.example.net^$dnsrewrite=safe.example.net"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			got, err := svc.CheckHost(adminContext(t), tt.input)
-			if err != nil || got.Host != tt.host || (len(got.Matches) > 0) != tt.intercept || !reflect.DeepEqual(got.Blocked, tt.blocked) {
-				t.Errorf("CheckHost(%q) = %+v, %v, want host %s intercepted %v blocked by %+v", tt.input, got, err, tt.host, tt.intercept, tt.blocked)
+			if err != nil || got.Host != tt.host || (len(got.Matches) > 0) != tt.intercept || !reflect.DeepEqual(got.Blocked, tt.blocked) || !reflect.DeepEqual(got.Redirected, tt.redirected) {
+				t.Errorf("CheckHost(%q) = %+v, %v, want host %s intercepted %v blocked by %+v redirected by %+v", tt.input, got, err, tt.host, tt.intercept, tt.blocked, tt.redirected)
 			}
 		})
 	}

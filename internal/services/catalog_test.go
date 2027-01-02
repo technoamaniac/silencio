@@ -25,6 +25,7 @@ func (fakeLibrary) Rulesets() []*ruleset.Ruleset                    { return nil
 func (fakeLibrary) HostCount() int                                  { return 0 }
 func (fakeLibrary) Lookup(string) []library.Match                   { return nil }
 func (fakeLibrary) BlocksHost(string, netip.Addr) (rule.Rule, bool) { return rule.Rule{}, false }
+func (fakeLibrary) RedirectsHost(string, netip.Addr) []rule.Rule    { return nil }
 func (fakeLibrary) Status() library.Status                          { return library.Status{} }
 
 type fakeRemote struct{}

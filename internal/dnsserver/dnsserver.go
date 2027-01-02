@@ -1,4 +1,4 @@
-// Package dnsserver answers DNS for hosts a rule blocks outright with 0.0.0.0 and ::, for intercepted hosts with silencio's own address or the upstream's answer when the upstream blocks them, and forwards the rest upstream, caching the answers, as it does every query from a device bypassing silencio.
+// Package dnsserver answers DNS for hosts a rule redirects with the name or address it gives, for hosts a rule blocks outright with 0.0.0.0 and ::, for intercepted hosts with silencio's own address or the upstream's answer when the upstream blocks them, and forwards the rest upstream, caching the answers, as it does every query from a device bypassing silencio.
 package dnsserver
 
 import (
@@ -42,9 +42,10 @@ type Domains interface {
 	IsIntercepted(host string) bool
 }
 
-// Rules finds the rule that drops every request to a host from a client, a host list's entry included.
+// Rules finds the rule that drops every request to a host from a client, a host list's entry included, and the rules that redirect its lookups.
 type Rules interface {
 	BlocksHost(host string, client netip.Addr) (rule.Rule, bool)
+	RedirectsHost(host string, client netip.Addr) []rule.Rule
 }
 
 // Recorder is told about every lookup; it must not block.
@@ -71,7 +72,7 @@ type Bypasser interface {
 type Config struct {
 	Domains        Domains
 	CheckHost      string // A name answered like an intercepted host though no ruleset names it, so the setup page can tell whether a device uses silencio.
-	Rules          Rules  // When set, a host one of its rules blocks outright is answered with 0.0.0.0 and ::, so devices never connect.
+	Rules          Rules  // When set, a host its rules redirect gets their answer, and one they block outright 0.0.0.0 and ::, so devices never connect.
 	IPv4           netip.Addr
 	IPv6           netip.Addr
 	Upstream       []netip.AddrPort
@@ -154,7 +155,7 @@ func (s *Server) Serve(ctx context.Context, packetConns []net.PacketConn, listen
 	return err
 }
 
-// answer replies with no address for hosts a rule blocks outright, with silencio's for intercepted hosts, and with no records for their HTTPS and SVCB, so clients can't switch to ECH, and forwards everything else.
+// answer replies with a rule's answer for hosts it redirects, with no address for hosts a rule blocks outright, with silencio's for intercepted hosts, and with no records for their HTTPS and SVCB, so clients can't switch to ECH, and forwards everything else.
 func (s *Server) answer(ctx context.Context, w dns.ResponseWriter, query *dns.Msg) {
 	// Others get no reply at all, as dnsmasq's --local-service, so silencio can't be used to amplify floods of spoofed queries.
 	client, _ := netip.ParseAddrPort(w.RemoteAddr().String())
@@ -185,13 +186,20 @@ func (s *Server) answer(ctx context.Context, w dns.ResponseWriter, query *dns.Ms
 	start := time.Now()
 	question := query.Question[0]
 	name := strings.TrimSuffix(strings.ToLower(question.Name), ".")
+	redirecting := s.redirects(question, name, client.Addr())
 	denying, denied := s.blocks(question, name, client.Addr())
 	intercepted := question.Qclass == dns.ClassINET && s.isIntercepted(name)
 	// The check host is answered whatever the bypass, so the setup page can still test the device.
-	bypassed := (denied || intercepted) && name != s.cfg.CheckHost && s.cfg.Bypasser != nil && s.cfg.Bypasser.IsBypassed(client.Addr())
+	bypassed := (len(redirecting) > 0 || denied || intercepted) && name != s.cfg.CheckHost && s.cfg.Bypasser != nil && s.cfg.Bypasser.IsBypassed(client.Addr())
+	_, overTCP := w.RemoteAddr().(*net.TCPAddr)
 	action := activity.DNSForwarded
 	var wire []byte
 	switch {
+	// A redirect beats a block, so a rule can send a site that a host list blocks to another address.
+	case len(redirecting) > 0 && !bypassed:
+		s.cfg.Log.InfoContext(ctx, "lookup redirected", "name", name, "ruleset", redirecting[0].Ruleset, "rule", redirecting[0].Text)
+		action, wire = activity.DNSRedirected, s.redirect(ctx, query, redirecting, overTCP)
+
 	case denied && !bypassed:
 		s.cfg.Log.InfoContext(ctx, "lookup denied", "name", name, "ruleset", denying.Ruleset, "rule", denying.Text)
 		action, wire = activity.DNSDenied, pack(withAddress(new(dns.Msg).SetReply(query), netip.IPv4Unspecified(), netip.IPv6Unspecified()))
@@ -203,22 +211,21 @@ func (s *Server) answer(ctx context.Context, w dns.ResponseWriter, query *dns.Ms
 		wire = pack(new(dns.Msg).SetRcode(query, dns.RcodeRefused))
 
 	default:
-		_, overTCP := w.RemoteAddr().(*net.TCPAddr)
 		wire = s.lookup(ctx, query, overTCP)
-		// A UDP client gets a truncated answer and retries over TCP itself, as CoreDNS's forward plugin does.
-		if !overTCP {
-			size := dns.MinMsgSize
-			if opt := query.IsEdns0(); opt != nil {
-				size = int(opt.UDPSize())
-			}
-
-			wire = truncate(wire, size)
-		}
-
 		// A bypassing device gets the real answer, but only for as long as silencio's own, so it comes back to silencio soon after the bypass ends.
 		if bypassed {
 			action, wire = activity.DNSBypassed, capTTL(wire, answerTTL)
 		}
+	}
+
+	// A UDP client gets a truncated answer and retries over TCP itself, as CoreDNS's forward plugin does.
+	if !overTCP {
+		size := dns.MinMsgSize
+		if opt := query.IsEdns0(); opt != nil {
+			size = int(opt.UDPSize())
+		}
+
+		wire = truncate(wire, size)
 	}
 
 	if _, err := w.Write(wire); err != nil && !errors.Is(err, net.ErrClosed) {
@@ -238,7 +245,10 @@ func (s *Server) answer(ctx context.Context, w dns.ResponseWriter, query *dns.Ms
 		event.Client.IP = client.Addr()
 	}
 
-	if action == activity.DNSDenied {
+	switch action {
+	case activity.DNSRedirected:
+		event.Rule, event.Ruleset = redirecting[0].Text, redirecting[0].Ruleset
+	case activity.DNSDenied:
 		event.Rule, event.Ruleset = denying.Text, denying.Ruleset
 	}
 
@@ -250,6 +260,15 @@ func (s *Server) isIntercepted(name string) bool {
 	return (s.cfg.CheckHost != "" && name == s.cfg.CheckHost) || s.cfg.Domains.IsIntercepted(name)
 }
 
+// redirects returns the rules that redirect lookups of name from client, if question is about the internet.
+func (s *Server) redirects(question dns.Question, name string, client netip.Addr) []rule.Rule {
+	if s.cfg.Rules == nil || question.Qclass != dns.ClassINET {
+		return nil
+	}
+
+	return s.cfg.Rules.RedirectsHost(name, client)
+}
+
 // blocks returns the rule that blocks name outright for client, if one does and question is about the internet.
 func (s *Server) blocks(question dns.Question, name string, client netip.Addr) (rule.Rule, bool) {
 	if s.cfg.Rules == nil || question.Qclass != dns.ClassINET {
@@ -257,6 +276,42 @@ func (s *Server) blocks(question dns.Question, name string, client netip.Addr) (
 	}
 
 	return s.cfg.Rules.BlocksHost(name, client)
+}
+
+// redirect answers query as rules say, from Rules.RedirectsHost: with a CNAME to the first's name followed by the upstream's records of that name, or with their addresses of the question's family.
+func (s *Server) redirect(ctx context.Context, query *dns.Msg, rules []rule.Rule, overTCP bool) []byte {
+	reply := new(dns.Msg).SetReply(query)
+	target := rules[0].DNSRewrite.Name
+	if target == "" {
+		addrs := make([]netip.Addr, len(rules))
+		for i, r := range rules {
+			addrs[i] = r.DNSRewrite.Addr
+		}
+
+		reply.Authoritative = true
+
+		return pack(withAddresses(reply, addrs...))
+	}
+
+	// The target is asked of the upstream, never answered by silencio's own rules, so a redirect is one hop and never a loop.
+	if len(s.cfg.Upstream) > 0 {
+		asked := query.Copy()
+		asked.Question[0].Name = dns.Fqdn(target)
+		reply = new(dns.Msg)
+		if reply.Unpack(s.lookup(ctx, asked, overTCP)) != nil {
+			return pack(new(dns.Msg).SetRcode(query, dns.RcodeServerFailure))
+		}
+
+		reply.Question = query.Question
+	}
+
+	question := query.Question[0]
+	cname := &dns.CNAME{Hdr: dns.RR_Header{Name: question.Name, Rrtype: dns.TypeCNAME, Class: dns.ClassINET, Ttl: answerTTL}, Target: dns.Fqdn(target)}
+	reply.Answer = append([]dns.RR{cname}, reply.Answer...)
+	shortenTTLs(reply, answerTTL)
+	reply.Compress = true
+
+	return pack(reply)
 }
 
 // answerIntercepted answers a lookup of name, an intercepted host, and says what it did.
@@ -434,6 +489,18 @@ func passBlock(reply *dns.Msg, addrs []netip.Addr) *dns.Msg {
 		return reply
 	}
 
+	return withAddresses(reply, addrs...)
+}
+
+// withAddress makes reply an authoritative answer to its A or AAAA question with ipv4 or ipv6, left empty when that address is invalid or another type is asked for.
+func withAddress(reply *dns.Msg, ipv4, ipv6 netip.Addr) *dns.Msg {
+	reply.Authoritative = true
+
+	return withAddresses(reply, ipv4, ipv6)
+}
+
+// withAddresses answers reply's A or AAAA question with those of addrs in the question's family, and leaves it empty for other types.
+func withAddresses(reply *dns.Msg, addrs ...netip.Addr) *dns.Msg {
 	question := reply.Question[0]
 	header := dns.RR_Header{Name: question.Name, Rrtype: question.Qtype, Class: dns.ClassINET, Ttl: answerTTL}
 	for _, addr := range addrs {
@@ -448,21 +515,6 @@ func passBlock(reply *dns.Msg, addrs []netip.Addr) *dns.Msg {
 	return reply
 }
 
-// withAddress makes reply an authoritative answer to its A or AAAA question with ipv4 or ipv6, left empty when that address is invalid or another type is asked for.
-func withAddress(reply *dns.Msg, ipv4, ipv6 netip.Addr) *dns.Msg {
-	reply.Authoritative = true
-	question := reply.Question[0]
-	header := dns.RR_Header{Name: question.Name, Rrtype: question.Qtype, Class: dns.ClassINET, Ttl: answerTTL}
-	switch {
-	case question.Qtype == dns.TypeA && ipv4.IsValid():
-		reply.Answer = append(reply.Answer, &dns.A{Hdr: header, A: net.IP(ipv4.AsSlice())})
-	case question.Qtype == dns.TypeAAAA && ipv6.IsValid():
-		reply.Answer = append(reply.Answer, &dns.AAAA{Hdr: header, AAAA: net.IP(ipv6.AsSlice())})
-	}
-
-	return reply
-}
-
 // capTTL returns the wire-format reply with no record's TTL above ttl, leaving it as it was if it can't be read.
 func capTTL(wire []byte, ttl uint32) []byte {
 	reply := new(dns.Msg)
@@ -470,6 +522,14 @@ func capTTL(wire []byte, ttl uint32) []byte {
 		return wire
 	}
 
+	shortenTTLs(reply, ttl)
+	reply.Compress = true // As the upstream's was, so it still fits the size it was truncated to.
+
+	return pack(reply)
+}
+
+// shortenTTLs lowers every record's TTL in reply above ttl to ttl.
+func shortenTTLs(reply *dns.Msg, ttl uint32) {
 	for _, section := range [][]dns.RR{reply.Answer, reply.Ns, reply.Extra} {
 		for _, rr := range section {
 			// An OPT record's TTL field holds flags, not a time (RFC 6891 §6.1.3).
@@ -478,10 +538,6 @@ func capTTL(wire []byte, ttl uint32) []byte {
 			}
 		}
 	}
-
-	reply.Compress = true // As the upstream's was, so it still fits the size it was truncated to.
-
-	return pack(reply)
 }
 
 // isReplyTo reports whether reply is about query's question, which RFC 5452 asks a resolver to check before accepting a reply its ID and port match.

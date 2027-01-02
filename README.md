@@ -112,6 +112,7 @@ Each page has a guide in [docs/pages/](docs/pages/): [Overview](docs/pages/overv
 - Write them by hand, or use `SILENCIO_REMOTE_RULESETS`. Format: [docs/RULESETS.md](docs/RULESETS.md).
 - A changed file loads within 30 seconds, with no restart; **Update rulesets** on the rulesets page or `kill -HUP` loads it now. An invalid change keeps the old rules, and the rulesets page says why.
 - `silencio validate [file or directory…]` checks rulesets without starting silencio, and exits 1 on any problem. With no arguments it checks the settings and `SILENCIO_RULESETS`.
+- `$dnsrewrite` sends a site to another name or address at DNS, such as a search site's safe version, without decrypting it.
 - Remote rulesets are lists of sites to block at DNS: hosts files, plain domains and `||domain^`, with `@@||domain^` exceptions. Other lines are skipped. They never make silencio decrypt a site, and millions of sites are fine.
 - Remote rulesets are saved in `rulesets/remote/`, and how each check went in the database; removing one deletes its saved copy at the next start.
 - At most 100 remote rulesets of 256 MiB each, listing 10 million sites in all; the one that passes that, and those after it in `SILENCIO_REMOTE_RULESETS`, aren't loaded, and the rulesets page says so. Local rulesets hold at most 50,000 rules in all, or they don't load.
@@ -122,7 +123,7 @@ Each page has a guide in [docs/pages/](docs/pages/): [Overview](docs/pages/overv
 - **Local devices only:** by default silencio serves only private, link-local and loopback addresses, plus the IPv6 /64 of `SILENCIO_IPV6`. A port opened to the internet by mistake serves no one there. `SILENCIO_ALLOWED_CLIENTS` replaces this list.
 - **No reaching into your network:** silencio never connects to local addresses on a device's behalf.
 - **No open relay:** HTTPS for a host silencio doesn't intercept is closed. Only a host a reload stopped intercepting in the last hour is passed through unopened, for devices that still have silencio's address for it.
-- **Only local rulesets choose what is decrypted.** A remote list can only block sites at DNS; each reload logs the hosts it starts intercepting.
+- **Only local rulesets choose what is decrypted or redirected.** A remote list can only block sites at DNS; each reload logs the hosts it starts intercepting or redirecting.
 - **Storage a device can't fill:** each hour stores at most 1,000 blocked hosts, 1,000 devices and 1,000 rules, silencio keeps at most 10,000 devices, and the live feed holds the last 2,000 events with long text cut.
 - **No device can take everyone's share:** the proxy holds at most 10,000 connections, 1,000 from one device, and DNS over TCP 1,000, 100 from one device; new ones past that are closed. Responses being edited hold at most 256 MiB, 64 MiB for one device; one past that is sent on unedited.
 - **No history:** only counts, and each device's hostname and when it was last seen, are stored, in `silencio.db`. The live feed stays in memory.

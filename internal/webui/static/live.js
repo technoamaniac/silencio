@@ -9,13 +9,13 @@ function start() {
   const maxEvents = 2000;
   const groups = [
     { title: "Web requests", kind: "HTTPS", about: "A device asked a site in your rulesets for something.", actions: ["blocked", "aborted", "rewritten", "allowed"] },
-    { title: "Address lookups", kind: "DNS", about: "A device asked where a site is before visiting it.", actions: ["steered", "denied", "bypassed", "forwarded", "failed"] },
+    { title: "Address lookups", kind: "DNS", about: "A device asked where a site is before visiting it.", actions: ["steered", "denied", "redirected", "bypassed", "forwarded", "failed"] },
   ];
   // What each action is called on screen, in words anyone can follow; the API keeps its own names.
-  const labels = { blocked: "emptied", aborted: "cut off", rewritten: "cleaned", allowed: "let through", steered: "sent for filtering", denied: "site blocked", bypassed: "bypassed", forwarded: "passed on", failed: "no answer" };
+  const labels = { blocked: "emptied", aborted: "cut off", rewritten: "cleaned", allowed: "let through", steered: "sent for filtering", denied: "site blocked", redirected: "redirected", bypassed: "bypassed", forwarded: "passed on", failed: "no answer" };
   const allActions = groups.flatMap((group) => group.actions);
-  // Address lookups are many, so they start hidden, except the few a rule blocked and those of devices bypassing silencio, which are all a bypass leaves to see.
-  const hiddenAtFirst = groups[1].actions.filter((name) => name !== "denied" && name !== "bypassed");
+  // Address lookups are many, so they start hidden, except the few a rule blocked or redirected and those of devices bypassing silencio, which are all a bypass leaves to see.
+  const hiddenAtFirst = groups[1].actions.filter((name) => !["denied", "redirected", "bypassed"].includes(name));
   const params = new URLSearchParams(location.search);
   const filters = {
     q: params.get("q") ?? "",
@@ -266,6 +266,7 @@ function start() {
     forwarded: "This site isn't filtered, so it was looked up as usual.",
     steered: "The device was sent here instead of to the real site, so each request is checked against your rules.",
     denied: "Blocked before the device could connect: a rule blocks this whole site.",
+    redirected: "A rule sent the device somewhere else for this site, so it connects there instead.",
     bypassed: "This device is bypassing filtering, so it looked this site up as usual and connects to it directly.",
     failed: "The lookup got no answer, so the device may not have reached this site.",
   };
@@ -277,6 +278,7 @@ function start() {
     allowed: "No rule applied, or the cleaning rules found nothing to remove, so it went through unchanged.",
     steered: "The device was sent here instead of to the real site, so each request is checked against your rules. Nothing is blocked yet; each request shows up as its own row.",
     denied: "The lookup got no address, because a rule blocks the whole site, so the device can't connect at all.",
+    redirected: ["A rule answered with another site or address, such as a safer version of a search site, so the device connects there instead. Only rules with ", h("code", {}, "$dnsrewrite"), " do this."],
     bypassed: "The device is bypassing filtering, set on Overview or Devices, so the site was looked up as usual and the device connects to it directly until the bypass ends.",
     forwarded: "This site isn't in your rulesets, so it was looked up as usual and left alone.",
     failed: "The lookup got no answer, so the device may not reach the site.",

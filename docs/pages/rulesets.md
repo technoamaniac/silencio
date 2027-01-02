@@ -20,4 +20,4 @@ The rulesets silencio has loaded, where each came from, and whether they work. T
 
 ## Check a site
 
-Enter a site to see whether silencio blocks or filters it, and which ruleset names it, directly or through a parent domain.
+Enter a site to see whether silencio redirects, blocks or filters it, and which ruleset names it, directly or through a parent domain.

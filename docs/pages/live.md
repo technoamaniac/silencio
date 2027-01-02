@@ -4,17 +4,18 @@ What silencio is doing right now, newest first. It starts empty each time silenc
 
 ## Address lookups (DNS)
 
-Before visiting a site, a device asks silencio, its DNS server, for the site's address. silencio answers in one of five ways:
+Before visiting a site, a device asks silencio, its DNS server, for the site's address. silencio answers in one of six ways:
 
 | Label              | Which sites                                              | silencio's answer                                                    |
 | ------------------ | -------------------------------------------------------- | -------------------------------------------------------------------- |
 | passed on          | sites not in your rulesets                               | the real address, from your usual DNS; silencio never sees the visit |
 | sent for filtering | sites in your rulesets                                   | its own address, so the device connects to silencio                  |
 | site blocked       | sites a rule or remote list blocks whole                 | no address (`0.0.0.0`), so the device can't connect at all           |
+| redirected         | sites a `$dnsrewrite` rule sends elsewhere               | the rule's site or address, so the device connects there instead     |
 | bypassed           | sites in your rulesets, from a device bypassing silencio | the real address, so the device connects to the site unfiltered      |
 | no answer          | any, when your usual DNS fails                           | none, so the device may not reach the site                           |
 
-"Sent for filtering" blocks nothing by itself: it puts silencio in the middle, so it can decide request by request. Lookups are many, so only "site blocked" and "bypassed" show until you turn the others on in **Show**.
+"Sent for filtering" blocks nothing by itself: it puts silencio in the middle, so it can decide request by request. Lookups are many, so only "site blocked", "redirected" and "bypassed" show until you turn the others on in **Show**.
 
 ## Web requests (HTTPS)
 

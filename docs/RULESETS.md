@@ -10,7 +10,7 @@ A local ruleset is an adblock-style filter list: one rule per line, `!` for comm
 ||api.example.com/v1/item^$protobuf-drop=7|12.3
 ```
 
-The hosts silencio intercepts are the ones named by `||host` anchors in blocking and body-editing rules; exceptions never add a host. silencio's DNS server answers them with its own address and forwards every other lookup, so other hosts never reach its proxy, and requests on an intercepted host that match no rule are forwarded unchanged. A request is checked only against the rules for its host and the rules without a `||host` anchor, so large lists stay fast; end the host with `^`, `/` or `:` (`||example.com^`), since `||example.com` alone also matches hosts such as `example.community` and is checked on every request. A `! Title:` line names the ruleset in logs, otherwise the file name is used.
+The hosts silencio intercepts are the ones named by `||host` anchors in blocking and body-editing rules; exceptions and [redirects](#redirects) never add a host. silencio's DNS server answers them with its own address and forwards every other lookup, so other hosts never reach its proxy, and requests on an intercepted host that match no rule are forwarded unchanged. A request is checked only against the rules for its host and the rules without a `||host` anchor, so large lists stay fast; end the host with `^`, `/` or `:` (`||example.com^`), since `||example.com` alone also matches hosts such as `example.community` and is checked on every request. A `! Title:` line names the ruleset in logs, otherwise the file name is used.
 
 ## Patterns
 
@@ -32,6 +32,7 @@ Each rule's pattern is matched against the full URL, such as `https://api.exampl
 | `pattern$redirect=nooptext`     | answer with an empty response                                                         |
 | `@@pattern`                     | exception: never block this, whatever the order of rules                              |
 | `\|\|host/path$<body modifier>` | forward, then edit the response body; every matching body rule applies, in file order |
+| `\|\|host^$dnsrewrite=…`        | answer lookups of the site with another name or address; see [Redirects](#redirects)  |
 
 `||host^` alone, without `$method`, is blocked at DNS: silencio answers `0.0.0.0` and `::`, so devices never connect, even apps that pin certificates. With `$client`, only the devices it names are blocked at DNS, by the address they look sites up from; a device named by hostname is matched once silencio has learned its name, moments after its first lookup, and the proxy blocks it until then. An exception or `$redirect` rule that names the host or a parent keeps it in the proxy, whichever devices it applies to, as a device may look sites up from another address than it connects from; one that names no host, such as `@@/ok/`, doesn't.
 
@@ -52,6 +53,23 @@ Modifiers follow the last `$`, separated by commas. Escape a literal `,` or `$` 
 | `$json-prune=keys=ads;items=promoted;wrappers=item.content`              | remove `keys` anywhere, and list items that are a single-key object with an `items` key, directly or at the end of a `wrappers` path                                                                                                                                                                                                                    |
 
 A hostname comes from the reverse DNS lookup silencio makes for each device, so a hostname rule applies once that lookup has an answer and never to a device whose network gives it no name; use its address for those.
+
+## Redirects
+
+`$dnsrewrite` answers lookups of a site and its subdomains at DNS, so devices connect elsewhere and nothing is decrypted, such as a search site's safe version:
+
+```
+||search.example.com^$dnsrewrite=safe.search.example.com
+||tracker.example.net^$dnsrewrite=192.0.2.1,client=kids-tablet
+@@||www.search.example.com^$dnsrewrite
+```
+
+- A name is answered as a CNAME to it, followed by its records from your usual DNS, for every record type. An address answers `A` or `AAAA` lookups, and others get no records. Answers last a minute at most.
+- When several rules match, the first that gives a name wins; otherwise every matching address is answered.
+- A rule never redirects a lookup of its own target or the target's subdomains, so a site can be sent to one of its subdomains.
+- A redirect comes before a block, and before interception for the devices it applies to, which never reach the proxy. Only `@@||host^$dnsrewrite` turns redirects off; a plain exception doesn't.
+- Only `||host^` with at most `$client`; anything else stops the load. Response codes such as `NXDOMAIN`, and the `NOERROR;…` form, are skipped.
+- A device bypassing silencio, or using its own encrypted DNS, isn't redirected.
 
 ## Remote rulesets
 
@@ -76,6 +94,6 @@ The rulesets page flags a body-editing rule that ran 20+ times in 7 days and rem
 
 ## Errors and skipped lines
 
-- **Skipped and reported:** standard syntax silencio doesn't support, as ad blockers do with syntax they don't know. This covers cosmetic rules (`##`), regular-expression rules (`/…/`), and modifiers such as `$third-party` or `$script` that a proxy can't evaluate. A blocking rule anchored on a public suffix, such as `||co.uk^`, is skipped too, because silencio would have to decrypt or block every site under it.
-- **Errors that stop the load:** a misused silencio modifier, such as a bad field path, an unknown option or a body rule without `||host`.
+- **Skipped and reported:** standard syntax silencio doesn't support, as ad blockers do with syntax they don't know. This covers cosmetic rules (`##`), regular-expression rules (`/…/`), and modifiers such as `$third-party` or `$script` that a proxy can't evaluate. A blocking or redirecting rule anchored on a public suffix, such as `||co.uk^`, is skipped too, because silencio would have to decrypt, block or redirect every site under it.
+- **Errors that stop the load:** a misused silencio modifier, such as a bad field path, an unknown option or a body rule without `||host`, and a `$dnsrewrite` rule that isn't `||host^`.
 - **At runtime:** if a body can't be decoded or a modifier fails on it, the original response is forwarded and a warning is logged.

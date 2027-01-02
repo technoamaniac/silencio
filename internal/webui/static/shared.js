@@ -24,6 +24,7 @@ const paths = {
   blocked: "M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18M5.7 5.7l12.6 12.6",
   aborted: "M7 7l10 10M17 7L7 17",
   denied: "M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18M5.7 5.7l12.6 12.6",
+  redirected: "M5 19v-7a4 4 0 0 1 4-4h10M15 4l4 4-4 4",
   rewritten: "M4 7h16M4 12h10M4 17h6",
   allowed: "M5 12h14M13 6l6 6-6 6",
   steered: "M12 4a8 8 0 1 0 0 16a8 8 0 1 0 0-16M12 9a3 3 0 1 0 0 6a3 3 0 1 0 0-6",

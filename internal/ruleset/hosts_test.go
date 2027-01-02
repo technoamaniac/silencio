@@ -32,6 +32,7 @@ plain.example.org
 ||path.example.org/ads
 ||modifier.example.org^$third-party
 @@||modifier.example.org^$important
+||redirect.example.org^$dnsrewrite=192.0.2.1
 example.org##.banner
 /ads[0-9]+/
 ||co.uk^
@@ -76,7 +77,7 @@ notahost
 		skipped = append(skipped, line.Line)
 	}
 
-	if wantSkipped := []int{11, 12, 19, 20, 21, 22, 23, 24, 25, 26, 27}; !slices.Equal(skipped, wantSkipped) {
+	if wantSkipped := []int{11, 12, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28}; !slices.Equal(skipped, wantSkipped) {
 		t.Errorf("LoadHostList() skipped lines %v, want %v", skipped, wantSkipped)
 	}
 

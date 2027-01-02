@@ -69,6 +69,8 @@ func (*fakeRulesets) CheckHost(_ context.Context, host string) (*rulesets.Check,
 		return &rulesets.Check{Host: host}, nil
 	case "ads.example.net":
 		return &rulesets.Check{Host: host, Blocked: &library.Match{List: "Hosts", Entry: "ads.example.net"}}, nil
+	case "search.example.net":
+		return &rulesets.Check{Host: host, Redirected: &library.Match{List: "Example", Entry: "||search.example.net^$dnsrewrite=safe.example.net"}}, nil
 	}
 
 	return nil, fault.Errorf(fault.Invalid, "%q is not a domain", host)
@@ -167,6 +169,7 @@ func TestRulesetsCheck(t *testing.T) {
 		Intercepted bool
 		Matches     []match
 		Blocked     *match
+		Redirected  *match
 	}
 
 	tests := []struct {
@@ -177,6 +180,7 @@ func TestRulesetsCheck(t *testing.T) {
 		{"example.com", http.StatusOK, result{Host: "example.com", Intercepted: true, Matches: []match{{"Example", "example.com"}}}},
 		{"example.net", http.StatusOK, result{Host: "example.net"}},
 		{"ads.example.net", http.StatusOK, result{Host: "ads.example.net", Blocked: &match{"Hosts", "ads.example.net"}}},
+		{"search.example.net", http.StatusOK, result{Host: "search.example.net", Redirected: &match{"Example", "||search.example.net^$dnsrewrite=safe.example.net"}}},
 		{"nonsense", http.StatusBadRequest, result{}},
 	}
 	for _, tt := range tests {
@@ -193,7 +197,7 @@ func TestRulesetsCheck(t *testing.T) {
 			}
 
 			got := decode[result](t, w.Result())
-			if got.Host != tt.want.Host || got.Intercepted != tt.want.Intercepted || len(got.Matches) != len(tt.want.Matches) || !reflect.DeepEqual(got.Blocked, tt.want.Blocked) {
+			if got.Host != tt.want.Host || got.Intercepted != tt.want.Intercepted || len(got.Matches) != len(tt.want.Matches) || !reflect.DeepEqual(got.Blocked, tt.want.Blocked) || !reflect.DeepEqual(got.Redirected, tt.want.Redirected) {
 				t.Errorf("GET /api/check?host=%s = %+v, want %+v", tt.query, got, tt.want)
 			}
 		})

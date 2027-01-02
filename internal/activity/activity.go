@@ -30,11 +30,12 @@ const (
 
 // What silencio did with a DNS lookup.
 const (
-	DNSSteered   Action = "steered"
-	DNSForwarded Action = "forwarded"
-	DNSDenied    Action = "denied"   // A rule blocks the whole host, so the answer has no usable address.
-	DNSBypassed  Action = "bypassed" // An intercepted host looked up by a device bypassing silencio, so it was forwarded.
-	DNSFailed    Action = "failed"
+	DNSSteered    Action = "steered"
+	DNSForwarded  Action = "forwarded"
+	DNSDenied     Action = "denied"     // A rule blocks the whole host, so the answer has no usable address.
+	DNSBypassed   Action = "bypassed"   // An intercepted host looked up by a device bypassing silencio, so it was forwarded.
+	DNSRedirected Action = "redirected" // A rule answers with another name or address, so the device connects there.
+	DNSFailed     Action = "failed"
 )
 
 // Action is what silencio did for an event; the HTTP actions are for Kind HTTP and the DNS actions for Kind DNS.

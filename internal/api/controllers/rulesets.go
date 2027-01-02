@@ -112,7 +112,7 @@ func (c *Rulesets) status(w http.ResponseWriter, req *http.Request) {
 	}{status.LoadedAt.UTC(), text, status.Updating})
 }
 
-// check says whether silencio intercepts a domain and which rulesets make it do so.
+// check says whether silencio intercepts a domain and which rulesets make it do so, and which entries block or redirect it.
 func (c *Rulesets) check(w http.ResponseWriter, req *http.Request) {
 	checked, err := c.service.CheckHost(req.Context(), req.URL.Query().Get("host"))
 	if err != nil {
@@ -130,9 +130,13 @@ func (c *Rulesets) check(w http.ResponseWriter, req *http.Request) {
 		matches = append(matches, match{List: m.List, Entry: m.Entry})
 	}
 
-	var blocked *match
+	var blocked, redirected *match
 	if checked.Blocked != nil {
 		blocked = &match{List: checked.Blocked.List, Entry: checked.Blocked.Entry}
+	}
+
+	if checked.Redirected != nil {
+		redirected = &match{List: checked.Redirected.List, Entry: checked.Redirected.Entry}
 	}
 
 	writeJSON(w, struct {
@@ -140,7 +144,8 @@ func (c *Rulesets) check(w http.ResponseWriter, req *http.Request) {
 		Intercepted bool    `json:"intercepted"`
 		Matches     []match `json:"matches"`
 		Blocked     *match  `json:"blocked,omitempty"`
-	}{checked.Host, len(matches) > 0, matches, blocked})
+		Redirected  *match  `json:"redirected,omitempty"`
+	}{checked.Host, len(matches) > 0, matches, blocked, redirected})
 }
 
 // listRemote reports how each remote ruleset was last downloaded; its URL can hold an access token, so only the admin sees it.

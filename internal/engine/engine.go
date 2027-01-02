@@ -32,6 +32,8 @@ type Engine struct {
 	hostKept     map[string]struct{}     // Hosts an exception or $redirect rule is anchored on or names, whichever clients it applies to, as a device may look a host up from another address than it connects from, so requests to them and their subdomains may not all be dropped.
 	hostAllowed  map[string][]rule.Match // For each host, the exceptions that let it through whole for the clients they apply to, which alone lift a host list's block.
 	hostList     *domains.Blocklist      // Hosts that host lists block at DNS, or allow.
+	redirects    ruleIndex               // The $dnsrewrite rules, by the host they redirect.
+	redirectsOff map[string][]rule.Match // For each host, the $dnsrewrite exceptions that turn off redirects of it and its subdomains for the clients they apply to.
 	namer        Namer
 	log          *slog.Logger
 }
@@ -42,8 +44,19 @@ func New(rules []rule.Rule, hostList *domains.Blocklist, namer Namer, log *slog.
 		namer = nil
 	}
 
-	e := &Engine{hostBlocks: map[string][]int{}, hostKept: map[string]struct{}{}, hostAllowed: map[string][]rule.Match{}, hostList: hostList, namer: namer, log: log}
+	e := &Engine{hostBlocks: map[string][]int{}, hostKept: map[string]struct{}{}, hostAllowed: map[string][]rule.Match{}, hostList: hostList, redirectsOff: map[string][]rule.Match{}, namer: namer, log: log}
 	for _, r := range rules {
+		// $dnsrewrite rules act at DNS alone, so they never decide a request.
+		if r.DNSRewrite != nil {
+			if r.Action == rule.Redirect {
+				e.redirects.add(r)
+			} else {
+				e.redirectsOff[r.Host] = append(e.redirectsOff[r.Host], r.Match)
+			}
+
+			continue
+		}
+
 		if r.Action == rule.Allow || r.Action == rule.Block {
 			for _, host := range keptBy(r) {
 				e.hostKept[host] = struct{}{}
@@ -134,6 +147,40 @@ func (e *Engine) BlocksHost(host string, addr netip.Addr) (rule.Rule, bool) {
 	default:
 		return rule.Rule{}, false
 	}
+}
+
+// RedirectsHost returns the $dnsrewrite rules that answer lookups of host from the client at addr: the earliest that names another name, or else every one that gives an address, in ruleset order; none if an exception for host or a parent turns them off for this client, and a rule never redirects a lookup of its own target or the target's subdomains, so a site can be sent to one of its subdomains.
+func (e *Engine) RedirectsHost(host string, addr netip.Addr) []rule.Rule {
+	if len(e.redirects.rules) == 0 {
+		return nil
+	}
+
+	client := e.client(addr)
+	var matched []int
+	for name := range domainsOf(host) {
+		if hasClient(e.redirectsOff[name], client) {
+			return nil
+		}
+
+		for _, p := range e.redirects.byHost[name] {
+			if r := e.redirects.rules[p]; !isWithin(host, r.DNSRewrite.Name) && r.Match.HasClient(client) {
+				matched = append(matched, p)
+			}
+		}
+	}
+
+	slices.Sort(matched)
+	var redirecting []rule.Rule
+	for _, p := range matched {
+		r := e.redirects.rules[p]
+		if r.DNSRewrite.Name != "" {
+			return []rule.Rule{r}
+		}
+
+		redirecting = append(redirecting, r)
+	}
+
+	return redirecting
 }
 
 // IsRewritable reports whether a rewrite rule matches the request, so the proxy only buffers bodies it must.
@@ -328,6 +375,13 @@ func domainsOf(host string) iter.Seq[string] {
 			name = rest
 		}
 	}
+}
+
+// isWithin reports whether host is domain or one of its subdomains.
+func isWithin(host, domain string) bool {
+	rest, found := strings.CutSuffix(host, domain)
+
+	return found && (rest == "" || strings.HasSuffix(rest, "."))
 }
 
 // keptBy returns the hosts r keeps out of DNS blocking: the one it is anchored on, or, when it ends the host with no separator, the host names its pattern mentions, such as ads.example.com in "|https://ads.example.com/ok" or "||ads.example.com*/ok".

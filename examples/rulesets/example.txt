@@ -17,6 +17,9 @@
 ! A whole site for one device is blocked at DNS, pinned apps included.
 ||games.example.com^$client=kids-tablet
 
+! Send lookups of a site elsewhere at DNS, here to its safe version, without decrypting it.
+||search.example.com^$dnsrewrite=safe.search.example.com
+
 ! Remove fields by number on one exact endpoint.
 ||api.example.com/v1/item^$protobuf-drop=7|12.3
 

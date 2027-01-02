@@ -117,11 +117,12 @@ function fakeEvent() {
   // A device bypassing silencio is never decrypted, so only its lookups show.
   const bypassing = bypasses.has("all") || bypasses.has(ip);
   const dns = bypassing || rnd() < 0.35;
-  const action = dns ? (bypassing ? "bypassed" : ["steered", "denied", "forwarded", "forwarded", "failed"][id % 5]) : actions[Math.floor(rnd() * actions.length)];
+  const action = dns ? (bypassing ? "bypassed" : ["steered", "denied", "forwarded", "redirected", "forwarded", "failed"][id % 6]) : actions[Math.floor(rnd() * actions.length)];
   const event = { id: ++id, time: new Date().toISOString(), kind: dns ? "dns" : "http", client: { ip, name: hostname }, host: ["example.com", "api.example.com", "ads.example.com"][id % 3], action, durationMs: Math.round(rnd() * 80) };
   if (dns) {
     event.qtype = id % 5 === 0 ? "AAAA" : "A";
     if (action === "denied") Object.assign(event, { host: "ads.example.com", rule: "||ads.example.com^", ruleset: "Example" });
+    if (action === "redirected") Object.assign(event, { host: "search.example.com", rule: "||search.example.com^$dnsrewrite=safe.example.com", ruleset: "Example" });
   } else {
     Object.assign(event, { method: id % 4 === 0 ? "POST" : "GET", path: paths[id % paths.length] });
     if (["blocked", "aborted"].includes(action)) Object.assign(event, { rule: "||example.com/ads^", ruleset: "Example" });
@@ -171,7 +172,8 @@ createServer(async (req, res) => {
       const covering = (r) => r.hosts.filter((entry) => host === entry || host.endsWith(`.${entry}`)).slice(0, 1).map((entry) => ({ list: r.name, entry }));
       const matches = rulesets.filter((r) => r.source === "local").flatMap(covering);
       const [blocked] = rulesets.filter((r) => r.source === "remote").flatMap(covering).map((m) => ({ ...m, entry: `||${m.entry}^` }));
-      return json(res, { host, intercepted: matches.length > 0, matches, blocked });
+      const redirected = host === "search.example.com" ? { list: "Example", entry: "||search.example.com^$dnsrewrite=safe.example.com" } : undefined;
+      return json(res, { host, intercepted: matches.length > 0, matches, blocked, redirected });
     }
     if (url.pathname === "/api/devices" && req.method === "GET") return json(res, clients);
     if (url.pathname.startsWith("/api/devices/") && req.method === "DELETE") {

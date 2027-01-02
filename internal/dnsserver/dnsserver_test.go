@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/netip"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -27,21 +28,50 @@ import (
 // denied is a rule that drops every request to denied.example.com, which silencio intercepts.
 var denied = rule.Rule{Ruleset: "Example", Text: "||denied.example.com^"}
 
-// blocked is the Rules of the tests: denied, a host list's entry for ads.example.net, which silencio doesn't intercept, and hosts blocked only for the tests' own device or only for another.
-var blocked = denies{
-	"denied.example.com": denied,
-	"ads.example.net":    {Ruleset: "Hosts", Text: "ads.example.net"},
-	"mine.example.net":   {Ruleset: "test", Text: "||mine.example.net^$client=127.0.0.1", Match: rule.Match{Clients: rule.ClientSet{Ranges: iprange.Set{netip.MustParsePrefix("127.0.0.1/32")}}}},
-	"theirs.example.net": {Ruleset: "test", Text: "||theirs.example.net^$client=192.0.2.1", Match: rule.Match{Clients: rule.ClientSet{Ranges: iprange.Set{netip.MustParsePrefix("192.0.2.1/32")}}}},
+// pinned is a rule that redirects lookups of pinned.example.net to an address.
+var pinned = rule.Rule{Ruleset: "Example", Text: "||pinned.example.net^$dnsrewrite=192.0.2.20", DNSRewrite: &rule.DNSRewrite{Addr: netip.MustParseAddr("192.0.2.20")}}
+
+// testRules is the Rules of the tests.
+var testRules = fakeRules{
+	// denied, a host list's entry for ads.example.net, which silencio doesn't intercept, and hosts blocked only for the tests' own device or only for another.
+	blocks: map[string]rule.Rule{
+		"denied.example.com":  denied,
+		"ads.example.net":     {Ruleset: "Hosts", Text: "ads.example.net"},
+		"mine.example.net":    {Ruleset: "test", Text: "||mine.example.net^$client=127.0.0.1", Match: rule.Match{Clients: rule.ClientSet{Ranges: iprange.Set{netip.MustParsePrefix("127.0.0.1/32")}}}},
+		"theirs.example.net":  {Ruleset: "test", Text: "||theirs.example.net^$client=192.0.2.1", Match: rule.Match{Clients: rule.ClientSet{Ranges: iprange.Set{netip.MustParsePrefix("192.0.2.1/32")}}}},
+		"blocked.example.net": {Ruleset: "Hosts", Text: "blocked.example.net"},
+	},
+	// pinned, a host sent to another name, and hosts silencio intercepts or blocks that are redirected for the tests' own device or for another.
+	redirects: map[string][]rule.Rule{
+		"pinned.example.net":  {pinned, {Text: "||pinned.example.net^$dnsrewrite=2001:db8::20", DNSRewrite: &rule.DNSRewrite{Addr: netip.MustParseAddr("2001:db8::20")}}},
+		"moved.example.net":   {{Text: "||moved.example.net^$dnsrewrite=safe.example.org", DNSRewrite: &rule.DNSRewrite{Name: "safe.example.org"}}},
+		"kids.example.com":    {{Text: "||kids.example.com^$dnsrewrite=192.0.2.30,client=127.0.0.1", DNSRewrite: &rule.DNSRewrite{Addr: netip.MustParseAddr("192.0.2.30")}, Match: rule.Match{Clients: rule.ClientSet{Ranges: iprange.Set{netip.MustParsePrefix("127.0.0.1/32")}}}}},
+		"theirs.example.com":  {{Text: "||theirs.example.com^$dnsrewrite=192.0.2.30,client=192.0.2.1", DNSRewrite: &rule.DNSRewrite{Addr: netip.MustParseAddr("192.0.2.30")}, Match: rule.Match{Clients: rule.ClientSet{Ranges: iprange.Set{netip.MustParsePrefix("192.0.2.1/32")}}}}},
+		"blocked.example.net": {{Text: "||blocked.example.net^$dnsrewrite=192.0.2.30", DNSRewrite: &rule.DNSRewrite{Addr: netip.MustParseAddr("192.0.2.30")}}},
+	},
 }
 
-// denies is Rules that drops every request to the hosts it names from the clients each's rule applies to.
-type denies map[string]rule.Rule
+// fakeRules is Rules that drops every request to the hosts in blocks and redirects lookups of those in redirects, for the clients each rule applies to.
+type fakeRules struct {
+	blocks    map[string]rule.Rule
+	redirects map[string][]rule.Rule
+}
 
-func (d denies) BlocksHost(host string, client netip.Addr) (rule.Rule, bool) {
-	r, ok := d[host]
+func (f fakeRules) BlocksHost(host string, client netip.Addr) (rule.Rule, bool) {
+	r, ok := f.blocks[host]
 
 	return r, ok && r.Match.HasClient(rule.Client{Addr: client})
+}
+
+func (f fakeRules) RedirectsHost(host string, client netip.Addr) []rule.Rule {
+	var redirecting []rule.Rule
+	for _, r := range f.redirects[host] {
+		if r.Match.HasClient(rule.Client{Addr: client}) {
+			redirecting = append(redirecting, r)
+		}
+	}
+
+	return redirecting
 }
 
 // startServer runs a Server on local UDP and TCP ports and returns their address.
@@ -55,7 +85,7 @@ func startServer(t *testing.T, ipv6 netip.Addr, upstream ...netip.AddrPort) stri
 func startRecordingServer(t *testing.T, recorder Recorder, ipv6 netip.Addr, upstream ...netip.AddrPort) string {
 	t.Helper()
 
-	return serveConfig(t, &Config{Upstream: upstream, Recorder: recorder, IPv6: ipv6, Rules: blocked})
+	return serveConfig(t, &Config{Upstream: upstream, Recorder: recorder, IPv6: ipv6, Rules: testRules})
 }
 
 // listenBoth returns a UDP and a TCP socket on the same free local port; the TCP port may be taken by someone else, so it tries again.
@@ -297,17 +327,73 @@ func TestInterceptedHostsAreNotForwarded(t *testing.T) {
 	}
 }
 
+func TestRedirects(t *testing.T) {
+	tests := []struct {
+		name       string
+		network    string // udp when empty.
+		qname      string
+		qtype      uint16
+		upstream   int // Addresses the upstream answers each query with; no upstream when 0.
+		wantRcode  int
+		wantAnswer []string // Each record as "name ttl class type data".
+		wantTC     bool
+	}{
+		{name: "an address for A", qname: "pinned.example.net.", qtype: dns.TypeA, wantAnswer: []string{"pinned.example.net. 60 IN A 192.0.2.20"}},
+		{name: "an address for AAAA", qname: "pinned.example.net.", qtype: dns.TypeAAAA, wantAnswer: []string{"pinned.example.net. 60 IN AAAA 2001:db8::20"}},
+		{name: "no records of other types", qname: "pinned.example.net.", qtype: dns.TypeHTTPS},
+		{name: "a name, with the upstream's answer for it", qname: "Moved.Example.NET.", qtype: dns.TypeA, upstream: 1, wantAnswer: []string{"Moved.Example.NET. 60 IN CNAME safe.example.org.", "safe.example.org. 60 IN A 192.0.2.1"}},
+		{name: "a name, for every type", qname: "moved.example.net.", qtype: dns.TypeHTTPS, upstream: 1, wantAnswer: []string{"moved.example.net. 60 IN CNAME safe.example.org.", "safe.example.org. 60 IN A 192.0.2.1"}},
+		{name: "a name without an upstream", qname: "moved.example.net.", qtype: dns.TypeA, wantAnswer: []string{"moved.example.net. 60 IN CNAME safe.example.org."}},
+		{name: "a name with a large answer truncated over udp", qname: "moved.example.net.", qtype: dns.TypeA, upstream: 40, wantTC: true},
+		{name: "a name with a large answer whole over tcp", network: "tcp", qname: "moved.example.net.", qtype: dns.TypeA, upstream: 2, wantAnswer: []string{"moved.example.net. 60 IN CNAME safe.example.org.", "safe.example.org. 60 IN A 192.0.2.1", "safe.example.org. 60 IN A 192.0.2.2"}},
+		{name: "an intercepted host, for the device it names", qname: "kids.example.com.", qtype: dns.TypeA, wantAnswer: []string{"kids.example.com. 60 IN A 192.0.2.30"}},
+		{name: "an intercepted host, for another device", qname: "theirs.example.com.", qtype: dns.TypeA, wantAnswer: []string{"theirs.example.com. 60 IN A 192.0.2.10"}},
+		{name: "a blocked host", qname: "blocked.example.net.", qtype: dns.TypeA, wantAnswer: []string{"blocked.example.net. 60 IN A 192.0.2.30"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := &Config{Rules: testRules}
+			if tt.upstream > 0 {
+				u := startUpstream(t, tt.upstream)
+				u.ttl.Store(3600)
+				cfg.Upstream = []netip.AddrPort{u.addr}
+			}
+
+			client := &dns.Client{Net: cmp.Or(tt.network, "udp")}
+			query := new(dns.Msg).SetQuestion(tt.qname, tt.qtype)
+			reply, _, err := client.ExchangeContext(t.Context(), query, serveConfig(t, cfg))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			// Resolvers drop a reply about another question, so it must be the one asked, not the target's.
+			if !slices.Equal(reply.Question, query.Question) {
+				t.Errorf("%s %s reply question = %v, want %v", tt.qname, dns.TypeToString[tt.qtype], reply.Question, query.Question)
+			}
+
+			var answer []string
+			for _, rr := range reply.Answer {
+				answer = append(answer, strings.Join(strings.Fields(rr.String()), " "))
+			}
+
+			if reply.Rcode != tt.wantRcode || reply.Truncated != tt.wantTC || (!tt.wantTC && !slices.Equal(answer, tt.wantAnswer)) {
+				t.Errorf("%s %s = rcode %s, truncated %t, %q, want %s, %t, %q", tt.qname, dns.TypeToString[tt.qtype], dns.RcodeToString[reply.Rcode], reply.Truncated, answer, dns.RcodeToString[tt.wantRcode], tt.wantTC, tt.wantAnswer)
+			}
+		})
+	}
+}
+
 type recorded chan activity.Event
 
 func (r recorded) Record(event activity.Event) { r <- event }
 
 func TestLookupsAreRecorded(t *testing.T) {
-	events := make(recorded, 4)
+	events := make(recorded, 5)
 	good := startUpstream(t, 1).addr
 	addr := startRecordingServer(t, events, netip.Addr{}, good)
 	failing := startRecordingServer(t, events, netip.Addr{}, netip.MustParseAddrPort("127.0.0.1:1"))
 
-	for _, q := range []struct{ server, name string }{{addr, "api.example.com."}, {addr, "denied.example.com."}, {addr, "example.net."}, {failing, "example.org."}} {
+	for _, q := range []struct{ server, name string }{{addr, "api.example.com."}, {addr, "denied.example.com."}, {addr, "pinned.example.net."}, {addr, "example.net."}, {failing, "example.org."}} {
 		if _, _, err := new(dns.Client).ExchangeContext(t.Context(), new(dns.Msg).SetQuestion(q.name, dns.TypeA), q.server); err != nil {
 			t.Fatal(err)
 		}
@@ -315,7 +401,7 @@ func TestLookupsAreRecorded(t *testing.T) {
 
 	// A server records after it replies, so the events may arrive in any order.
 	got := map[string]activity.Event{}
-	for range 4 {
+	for range 5 {
 		event := <-events
 		got[event.Host] = event
 	}
@@ -324,7 +410,7 @@ func TestLookupsAreRecorded(t *testing.T) {
 		host   string
 		action activity.Action
 		rule   string
-	}{{"api.example.com", activity.DNSSteered, ""}, {"denied.example.com", activity.DNSDenied, denied.Text}, {"example.net", activity.DNSForwarded, ""}, {"example.org", activity.DNSFailed, ""}} {
+	}{{"api.example.com", activity.DNSSteered, ""}, {"denied.example.com", activity.DNSDenied, denied.Text}, {"pinned.example.net", activity.DNSRedirected, pinned.Text}, {"example.net", activity.DNSForwarded, ""}, {"example.org", activity.DNSFailed, ""}} {
 		event := got[want.host]
 		if event.Host != want.host || event.Action != want.action || event.Rule != want.rule || event.Kind != activity.KindDNS || event.QType != "A" || !event.Client.IP.IsLoopback() {
 			t.Errorf("event = %+v, want a %s DNS event for %s from loopback by rule %q", event, want.action, want.host, want.rule)
@@ -473,7 +559,7 @@ func TestSteer(t *testing.T) {
 		},
 		asked: make(chan string, 1),
 	}
-	addr := serveConfig(t, &Config{Resolver: resolver, Rules: blocked})
+	addr := serveConfig(t, &Config{Resolver: resolver, Rules: testRules})
 	tests := []struct {
 		name      string
 		qname     string
@@ -541,6 +627,7 @@ func TestBypassedClientsGetTheRealAnswer(t *testing.T) {
 		{"an intercepted host, for a minute at most", true, "api.example.com.", "192.0.2.1", answerTTL, activity.DNSBypassed},
 		{"a host a rule blocks", true, "denied.example.com.", "192.0.2.1", answerTTL, activity.DNSBypassed},
 		{"a host a list blocks", true, "ads.example.net.", "192.0.2.1", answerTTL, activity.DNSBypassed},
+		{"a host a rule redirects", true, "pinned.example.net.", "192.0.2.1", answerTTL, activity.DNSBypassed},
 		{"the check host, still silencio's", true, "check.example.internal.", "192.0.2.10", answerTTL, activity.DNSSteered},
 		{"any other host, for as long as the upstream says", true, "example.net.", "192.0.2.1", 3600, activity.DNSForwarded},
 		{"an intercepted host, when not bypassed", false, "api.example.com.", "192.0.2.10", answerTTL, activity.DNSSteered},
@@ -549,7 +636,7 @@ func TestBypassedClientsGetTheRealAnswer(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			events := make(recorded, 1)
-			addr := serveConfig(t, &Config{Upstream: []netip.AddrPort{u.addr}, Recorder: events, Rules: blocked, Bypasser: tt.bypassed})
+			addr := serveConfig(t, &Config{Upstream: []netip.AddrPort{u.addr}, Recorder: events, Rules: testRules, Bypasser: tt.bypassed})
 			reply, _, err := new(dns.Client).ExchangeContext(t.Context(), new(dns.Msg).SetQuestion(tt.qname, dns.TypeA), addr)
 			if err != nil {
 				t.Fatal(err)

@@ -22,7 +22,7 @@ import (
 	"github.com/technoamaniac/silencio/internal/transform"
 )
 
-// maxLoggedHosts is how many newly intercepted hosts a reload names in its log line.
+// maxLoggedHosts is how many newly intercepted or redirected hosts a reload names in its log line.
 const maxLoggedHosts = 20
 
 // retiredFor is how long a host a reload stopped intercepting is still passed through by the proxy, so devices that cached silencio's address for it still reach it.
@@ -51,11 +51,12 @@ type Status struct {
 
 // snapshot is one loaded state, never modified after it is built.
 type snapshot struct {
-	rulesets []*ruleset.Ruleset
-	engine   *engine.Engine
-	hosts    *domains.Set       // The hosts silencio intercepts.
-	hostList *domains.Blocklist // The hosts that host lists block at DNS, or allow.
-	retired  []retired          // Hosts of earlier states, oldest first.
+	rulesets   []*ruleset.Ruleset
+	engine     *engine.Engine
+	hosts      *domains.Set       // The hosts silencio intercepts.
+	redirected *domains.Set       // The hosts rules redirect at DNS.
+	hostList   *domains.Blocklist // The hosts that host lists block at DNS, or allow.
+	retired    []retired          // Hosts of earlier states, oldest first.
 }
 
 // retired is the hosts a state intercepted before a reload replaced it, and until when they are still passed through.
@@ -157,6 +158,11 @@ func (l *Library) BlocksHost(host string, addr netip.Addr) (rule.Rule, bool) {
 	return l.current.Load().engine.BlocksHost(host, addr)
 }
 
+// RedirectsHost returns the rules, by the rules loaded now, that redirect lookups of host from the client at addr; see engine.Engine.
+func (l *Library) RedirectsHost(host string, addr netip.Addr) []rule.Rule {
+	return l.current.Load().engine.RedirectsHost(host, addr)
+}
+
 // Decide returns what to do with req and its response, by the rules loaded now; see engine.Engine.
 func (l *Library) Decide(ctx context.Context, req *http.Request) engine.Decision {
 	return l.current.Load().engine.Decide(ctx, req)
@@ -185,7 +191,7 @@ func (l *Library) reload(stamp []byte) error {
 func (l *Library) load() error {
 	var rulesets []*ruleset.Ruleset
 	var rules []rule.Rule
-	var hosts []string
+	var hosts, redirected []string
 	loader, hostList := ruleset.NewLoader(l.transforms), domains.NewBlocklistBuilder()
 	for _, source := range l.sources {
 		loaded, err := source.Load(loader, hostList)
@@ -209,8 +215,14 @@ func (l *Library) load() error {
 		}
 	}
 
+	for _, r := range rules {
+		if r.Action == rule.Redirect {
+			redirected = append(redirected, r.Host)
+		}
+	}
+
 	blocklist := hostList.Build()
-	next := &snapshot{rulesets: rulesets, engine: engine.New(rules, blocklist, l.namer, l.log), hosts: domains.NewSet(hosts), hostList: blocklist}
+	next := &snapshot{rulesets: rulesets, engine: engine.New(rules, blocklist, l.namer, l.log), hosts: domains.NewSet(hosts), redirected: domains.NewSet(redirected), hostList: blocklist}
 	if previous := l.current.Load(); previous != nil {
 		now := l.now()
 		for _, r := range previous.retired {
@@ -221,22 +233,28 @@ func (l *Library) load() error {
 
 		next.retired = append(next.retired, retired{hosts: previous.hosts, until: now.Add(retiredFor)})
 
-		// A changed ruleset can make silencio decrypt a new site, so every new host is logged where the admin can see it.
-		var added []string
-		for _, host := range next.hosts.List() {
-			if !previous.hosts.IsIntercepted(host) {
-				added = append(added, host)
-			}
-		}
-
-		if len(added) > 0 {
-			l.log.Warn("now intercepting new hosts", "count", len(added), "hosts", added[:min(len(added), maxLoggedHosts)])
-		}
+		// A changed ruleset can make silencio decrypt or redirect a new site, so every new host is logged where the admin can see it.
+		l.logAdded("now intercepting new hosts", previous.hosts, next.hosts)
+		l.logAdded("now redirecting new hosts", previous.redirected, next.redirected)
 	}
 
 	l.current.Store(next)
 
 	return nil
+}
+
+// logAdded warns, with message, of the hosts in next that previous doesn't cover.
+func (l *Library) logAdded(message string, previous, next *domains.Set) {
+	var added []string
+	for _, host := range next.List() {
+		if _, ok := previous.Covering(host); !ok {
+			added = append(added, host)
+		}
+	}
+
+	if len(added) > 0 {
+		l.log.Warn(message, "count", len(added), "hosts", added[:min(len(added), maxLoggedHosts)])
+	}
 }
 
 // fingerprint hashes what identifies every file the sources would read.

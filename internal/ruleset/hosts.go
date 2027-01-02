@@ -12,8 +12,11 @@ import (
 	"github.com/technoamaniac/silencio/internal/domains"
 )
 
-// maxHostLength is the longest name DNS can carry, without its trailing dot (RFC 1035 §2.3.4).
-const maxHostLength = 253
+// maxHostLength is the longest name DNS can carry, without its trailing dot, and maxLabelLength its longest label (RFC 1035 §2.3.4).
+const (
+	maxHostLength  = 253
+	maxLabelLength = 63
+)
 
 // notAHost is why a line that names no host, such as a path, a modifier or a cosmetic rule, is skipped from a host list.
 const notAHost = "not a site: downloaded lists can only block whole sites"

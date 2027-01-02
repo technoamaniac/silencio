@@ -1,4 +1,4 @@
-// Rulesets (admin only): what is loaded, whether the latest changes loaded, where remote rulesets come from and how their last download went, and a way to check whether a domain is blocked or intercepted, and by which list.
+// Rulesets (admin only): what is loaded, whether the latest changes loaded, where remote rulesets come from and how their last download went, and a way to check whether a domain is redirected, blocked or intercepted, and by which list.
 import { ago, boot, fetchAuthed, getJSON, h, icon, number } from "/shared.js";
 
 const { ok } = await boot("rulesets", { admin: true });
@@ -195,14 +195,16 @@ function checkForm() {
       const found = await getJSON(`/api/check?${new URLSearchParams({ host })}`, { signal: pending.signal });
       const note = (text, items) => h("div", { class: "note warn" }, icon("warn"), h("div", {}, h("p", {}, h("strong", {}, found.host), text), h("ul", { class: "matches" }, ...items)));
       result.replaceChildren(
-        found.blocked
-          ? note(" is blocked, so devices can't reach it.", [h("li", {}, h("strong", {}, found.blocked.list), " blocks it with ", h("code", {}, found.blocked.entry))])
-          : found.intercepted
-            ? note(
-                " is filtered.",
-                found.matches.map((m) => h("li", {}, h("strong", {}, m.list), m.entry === found.host ? "" : ` lists ${m.entry}, which covers it`)),
-              )
-            : h("div", { class: "note ok" }, icon("ok"), h("p", {}, h("strong", {}, found.host), " isn't in any ruleset, so it's left alone.")),
+        found.redirected
+          ? note(" is redirected, so devices go somewhere else instead.", [h("li", {}, h("strong", {}, found.redirected.list), " redirects it with ", h("code", {}, found.redirected.entry))])
+          : found.blocked
+            ? note(" is blocked, so devices can't reach it.", [h("li", {}, h("strong", {}, found.blocked.list), " blocks it with ", h("code", {}, found.blocked.entry))])
+            : found.intercepted
+              ? note(
+                  " is filtered.",
+                  found.matches.map((m) => h("li", {}, h("strong", {}, m.list), m.entry === found.host ? "" : ` lists ${m.entry}, which covers it`)),
+                )
+              : h("div", { class: "note ok" }, icon("ok"), h("p", {}, h("strong", {}, found.host), " isn't in any ruleset, so it's left alone.")),
       );
     } catch (err) {
       if (err.name !== "AbortError") result.replaceChildren(h("p", { class: "note warn" }, icon("warn"), h("p", {}, err.status === 400 ? "Enter a site such as example.com." : "Couldn't check that site.")));

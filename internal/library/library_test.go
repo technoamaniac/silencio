@@ -50,17 +50,21 @@ func TestReloadSwapsRulesetsAndKeepsOldOnError(t *testing.T) {
 		t.Errorf("Decide(blocked host) = %v, want Abort", got)
 	}
 
-	write(t, second, "b.txt", "||other.example.org^\n")
+	write(t, second, "b.txt", "||other.example.org^\n||search.example.org^$dnsrewrite=safe.example.org\n")
 	if err := book.Reload(); err != nil {
 		t.Fatal(err)
 	}
 
-	if book.IsIntercepted("tracker.example.net") || !book.IsIntercepted("other.example.org") {
-		t.Errorf("after Reload hosts = %v, want the new ruleset's host only from the second directory", book.Hosts())
+	if book.IsIntercepted("tracker.example.net") || !book.IsIntercepted("other.example.org") || book.IsIntercepted("search.example.org") {
+		t.Errorf("after Reload hosts = %v, want the new ruleset's blocked host only from the second directory", book.Hosts())
 	}
 
-	if line := logged.String(); !strings.Contains(line, "now intercepting new hosts") || !strings.Contains(line, "other.example.org") || strings.Contains(line, "hosts=[ads.example.com") {
-		t.Errorf("log after Reload = %q, want a warning naming other.example.org, the only new host", line)
+	if got := book.RedirectsHost("search.example.org", netip.Addr{}); len(got) != 1 || got[0].DNSRewrite.Name != "safe.example.org" {
+		t.Errorf("RedirectsHost(search.example.org) = %+v, want the new ruleset's redirect", got)
+	}
+
+	if log := logged.String(); !strings.Contains(log, `"now intercepting new hosts" count=1 hosts=[other.example.org]`) || !strings.Contains(log, `"now redirecting new hosts" count=1 hosts=[search.example.org]`) {
+		t.Errorf("log after Reload = %q, want warnings naming other.example.org and search.example.org, the only new hosts", log)
 	}
 
 	write(t, second, "b.txt", "||broken.example.org^$json-prune=[\n")

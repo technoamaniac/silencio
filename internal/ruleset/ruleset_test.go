@@ -56,6 +56,9 @@ func TestLoad(t *testing.T) {
 /banner/*
 example.com##.ad
 ||example.com^$third-party
+||search.example.net^$dnsrewrite=Safe.Example.NET.
+||tracker.example.net^$dnsrewrite=::ffff:192.0.2.1,client=kids-tablet
+@@||search.example.net^$dnsrewrite
 `
 	rs, err := testLoader().Load("fallback", strings.NewReader(list))
 	if err != nil {
@@ -76,16 +79,22 @@ example.com##.ad
 		}
 	}
 
-	if want := []rule.Action{rule.Abort, rule.Block, rule.Allow, rule.Allow, rule.Rewrite, rule.Abort}; !slices.Equal(actions, want) {
+	if want := []rule.Action{rule.Abort, rule.Block, rule.Allow, rule.Allow, rule.Rewrite, rule.Abort, rule.Redirect, rule.Redirect, rule.Allow}; !slices.Equal(actions, want) {
 		t.Errorf("actions = %v, want %v", actions, want)
 	}
 
-	if want := []int{5, 6, 7, 8, 9, 10}; !slices.Equal(lines, want) {
+	if want := []int{5, 6, 7, 8, 9, 10, 13, 14, 15}; !slices.Equal(lines, want) {
 		t.Errorf("lines = %v, want %v, counting the header, comments and blank lines", lines, want)
 	}
 
-	if want := []bool{false, false, false, true, false, false}; !slices.Equal(hostOnly, want) {
-		t.Errorf("HostOnly = %v, want %v, only for ||bank.example.org^", hostOnly, want)
+	if want := []bool{false, false, false, true, false, false, true, true, true}; !slices.Equal(hostOnly, want) {
+		t.Errorf("HostOnly = %v, want %v, only for ||bank.example.org^ and the $dnsrewrite rules", hostOnly, want)
+	}
+
+	for i, want := range map[int]rule.DNSRewrite{6: {Name: "safe.example.net"}, 7: {Addr: netip.MustParseAddr("192.0.2.1")}, 8: {}} {
+		if got := rs.Rules[i].DNSRewrite; got == nil || *got != want {
+			t.Errorf("rule %q DNSRewrite = %+v, want %+v", rs.Rules[i].Text, got, want)
+		}
 	}
 
 	rewrite := rs.Rules[4]
@@ -98,7 +107,7 @@ example.com##.ad
 	}
 
 	if got, want := rs.Domains.List(), []string{"example.com"}; !slices.Equal(got, want) {
-		t.Errorf("Domains = %v, want %v, without the exception's bank.example.org", got, want)
+		t.Errorf("Domains = %v, want %v, without the exception's bank.example.org or the redirected hosts", got, want)
 	}
 
 	var skippedLines []int
@@ -112,13 +121,13 @@ example.com##.ad
 
 	// One Loader parses at most its maxRules rules, over every ruleset it loads.
 	loader := testLoader()
-	loader.maxRules = 8
+	loader.maxRules = 11
 	if _, err := loader.Load("first", strings.NewReader(list)); err != nil {
 		t.Fatal(err)
 	}
 
 	if _, err := loader.Load("second", strings.NewReader("||a.example.com^\n||b.example.com^\n||c.example.com^\n")); err == nil || !strings.HasPrefix(err.Error(), "line 3:") {
-		t.Errorf("Load() of a ninth rule = %v, want an error on line 3", err)
+		t.Errorf("Load() of a twelfth rule = %v, want an error on line 3", err)
 	}
 }
 
@@ -179,17 +188,22 @@ func TestRuleMatches(t *testing.T) {
 
 func TestLoadSkipsUnsupportedSyntax(t *testing.T) {
 	tests := map[string]string{
-		"example.com##.banner":               "cosmetic",
-		"/ads[0-9]/":                         "regular expression",
-		"||example.com^$third-party":         "$third-party",
-		"||example.com^$redirect=noopjs":     "$redirect",
-		"@@||example.com^$test-edit=x":       "exceptions",
-		"*$method=get":                       "every request",
-		"||example.com^$method=get|~post":    "mixes",
-		"||example.com^$client=a-phone|~b":   "mixes",
-		"@@||example.com^$redirect=nooptext": "exceptions",
-		"||co.uk^":                           "public suffix",
-		"||CO.UK/ads/$redirect=nooptext":     "public suffix",
+		"example.com##.banner":                          "cosmetic",
+		"/ads[0-9]/":                                    "regular expression",
+		"||example.com^$third-party":                    "$third-party",
+		"||example.com^$redirect=noopjs":                "$redirect",
+		"@@||example.com^$test-edit=x":                  "exceptions",
+		"*$method=get":                                  "every request",
+		"||example.com^$method=get|~post":               "mixes",
+		"||example.com^$client=a-phone|~b":              "mixes",
+		"@@||example.com^$redirect=nooptext":            "exceptions",
+		"||co.uk^":                                      "public suffix",
+		"||CO.UK/ads/$redirect=nooptext":                "public suffix",
+		"||co.uk^$dnsrewrite=192.0.2.1":                 "redirect every site",
+		"||example.com^$dnsrewrite":                     "no answer",
+		"||example.com^$dnsrewrite=nxdomain":            "only a name",
+		"||example.com^$dnsrewrite=NOERROR;A;192.0.2.1": "only a name",
+		"@@||example.com^$dnsrewrite=192.0.2.1":         "exceptions for one",
 	}
 	for line, reason := range tests {
 		t.Run(line, func(t *testing.T) {
@@ -216,6 +230,19 @@ func TestLoadRejectsMisusedModifiers(t *testing.T) {
 		"||example.com^$client=-phone",
 		"||example.com^$client=.phone",
 		"||example.com^$client=a-phone,client=b-phone",
+		"||example.com/feed^$dnsrewrite=192.0.2.1",
+		"example.com$dnsrewrite=192.0.2.1",
+		"||example.com^$dnsrewrite=192.0.2.1,method=get",
+		"||example.com^$dnsrewrite=192.0.2.1,redirect=nooptext",
+		"||example.com^$dnsrewrite=192.0.2.1,test-edit=x",
+		"||example.com^$dnsrewrite=a.example.net,dnsrewrite=b.example.net",
+		"||example.com^$dnsrewrite=bad name",
+		"||example.com^$dnsrewrite=fe80::1%eth0",
+		"||example.com^$dnsrewrite=192.0.2",
+		"||example.com^$dnsrewrite=localhost",
+		"||example.com^$dnsrewrite=" + strings.Repeat("a", 64) + ".example.net",
+		"||example.com^$dnsrewrite=" + strings.Repeat("a.", 126) + "example.net",
+		"||example.com^$client=" + strings.Repeat("a", 64),
 	} {
 		t.Run(line, func(t *testing.T) {
 			if _, err := testLoader().Load("test", strings.NewReader(line)); err == nil {

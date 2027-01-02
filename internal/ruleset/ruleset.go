@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -100,8 +101,8 @@ func (l *Loader) Load(name string, r io.Reader) (*Ruleset, error) {
 		default:
 			parsed.Line = lineNumber
 			rs.Rules = append(rs.Rules, parsed)
-			// Exceptions never add a host: they exist to leave traffic alone.
-			if parsed.Host != "" && parsed.Action != rule.Allow {
+			// Exceptions never add a host, as they exist to leave traffic alone, and neither do redirects, which act at DNS alone.
+			if parsed.Host != "" && parsed.Action != rule.Allow && parsed.Action != rule.Redirect {
 				hosts = append(hosts, parsed.Host)
 			}
 		}
@@ -174,6 +175,17 @@ func (l *Loader) parseRule(text string) (rule.Rule, error) {
 				}
 
 				redirect = true
+			case "dnsrewrite":
+				if r.DNSRewrite != nil {
+					return rule.Rule{}, errors.New("$dnsrewrite given twice")
+				}
+
+				rewrite, err := parseDNSRewrite(value, isException)
+				if err != nil {
+					return rule.Rule{}, err
+				}
+
+				r.DNSRewrite = rewrite
 			default:
 				t, err := l.transforms.Build(name, value)
 				switch {
@@ -191,6 +203,8 @@ func (l *Loader) parseRule(text string) (rule.Rule, error) {
 	}
 
 	switch {
+	case r.DNSRewrite != nil && (r.Transform != nil || redirect || len(r.Match.Methods) > 0 || len(r.Match.NotMethods) > 0):
+		return rule.Rule{}, errors.New("$dnsrewrite combines with $client alone")
 	case isException && (r.Transform != nil || redirect):
 		return rule.Rule{}, fmt.Errorf("%w: exceptions with $redirect or body-editing modifiers", errUnsupported)
 	case r.Transform != nil && redirect:
@@ -199,6 +213,8 @@ func (l *Loader) parseRule(text string) (rule.Rule, error) {
 		r.Action = rule.Rewrite
 	case redirect:
 		r.Action = rule.Block
+	case r.DNSRewrite != nil && !isException:
+		r.Action = rule.Redirect
 	}
 
 	host, ended := anchoredHost(pattern)
@@ -208,8 +224,17 @@ func (l *Loader) parseRule(text string) (rule.Rule, error) {
 		r.HostOnly = strings.EqualFold(pattern, "||"+host+"^")
 	}
 
+	if r.DNSRewrite != nil && !r.HostOnly {
+		return rule.Rule{}, errors.New("$dnsrewrite rules must be ||host^ alone, as they answer lookups of a host")
+	}
+
 	if _, ok := domains.Registrable(r.Host); r.Host != "" && !ok && r.Action != rule.Allow {
-		return rule.Rule{}, fmt.Errorf("%w: ||%s is a public suffix, so silencio would decrypt every site under it", errUnsupported, r.Host)
+		effect := "decrypt"
+		if r.Action == rule.Redirect {
+			effect = "redirect"
+		}
+
+		return rule.Rule{}, fmt.Errorf("%w: ||%s is a public suffix, so silencio would %s every site under it", errUnsupported, r.Host, effect)
 	}
 
 	if r.Action == rule.Rewrite && r.Host == "" {
@@ -228,6 +253,38 @@ func (l *Loader) parseRule(text string) (rule.Rule, error) {
 	r.Match.URL = url
 
 	return r, nil
+}
+
+// parseDNSRewrite reads "$dnsrewrite=name" or "$dnsrewrite=address", or "$dnsrewrite" alone on an exception, which turns redirects off; response codes and the long form are unsupported.
+func parseDNSRewrite(value string, isException bool) (*rule.DNSRewrite, error) {
+	switch strings.ToUpper(value) {
+	case "":
+		if isException {
+			return &rule.DNSRewrite{}, nil
+		}
+
+		return nil, fmt.Errorf("%w: $dnsrewrite with no answer", errUnsupported)
+	case "NOERROR", "NXDOMAIN", "REFUSED", "SERVFAIL":
+		return nil, fmt.Errorf("%w: $dnsrewrite=%s (only a name or an address)", errUnsupported, value)
+	}
+
+	switch {
+	case isException:
+		return nil, fmt.Errorf("%w: exceptions for one $dnsrewrite answer", errUnsupported)
+	case strings.Contains(value, ";"):
+		return nil, fmt.Errorf("%w: $dnsrewrite=%s (only a name or an address)", errUnsupported, value)
+	}
+
+	if addr, err := netip.ParseAddr(value); err == nil && addr.Zone() == "" {
+		return &rule.DNSRewrite{Addr: addr.Unmap()}, nil
+	}
+
+	name := strings.ToLower(strings.TrimSuffix(value, "."))
+	if !isHost(name) {
+		return nil, fmt.Errorf("invalid $dnsrewrite=%s: use a site's name or an IP address", value)
+	}
+
+	return &rule.DNSRewrite{Name: name}, nil
 }
 
 // parseMethods reads "$method=get|post" or "$method=~get" into m; mixing plain and negated methods is invalid.
@@ -295,11 +352,11 @@ func addClient(set *rule.ClientSet, entry string) error {
 	return nil
 }
 
-// isHostname reports whether s is dot-separated labels of letters, digits, hyphens and underscores, none empty or starting or ending with a hyphen, with at least one letter so a mistyped address isn't taken for a name.
+// isHostname reports whether s is dot-separated labels of letters, digits, hyphens and underscores, none empty, longer than DNS allows or starting or ending with a hyphen, with at least one letter so a mistyped address isn't taken for a name.
 func isHostname(s string) bool {
 	hasLetter := false
 	for _, label := range strings.Split(strings.TrimSuffix(s, "."), ".") {
-		if label == "" || label[0] == '-' || label[len(label)-1] == '-' {
+		if label == "" || len(label) > maxLabelLength || label[0] == '-' || label[len(label)-1] == '-' {
 			return false
 		}
 

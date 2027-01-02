@@ -68,12 +68,18 @@ func TestDecide(t *testing.T) {
 	byName.Match.Clients = rule.ClientSet{Names: []string{"alice-phone"}}
 	byRange := newRule(`example\.com/lan/`, rule.Abort, nil)
 	byRange.Match.NotClients = rule.ClientSet{Ranges: iprange.Set{netip.MustParsePrefix("192.0.2.0/29")}}
+	redirect := newRule(`example\.com/moved/`, rule.Redirect, nil)
+	redirect.DNSRewrite = &rule.DNSRewrite{Name: "elsewhere.example.net"}
+	redirectsOff := newRule(`example\.com/ads/dns`, rule.Allow, nil)
+	redirectsOff.DNSRewrite = &rule.DNSRewrite{}
 	e := newEngine(
 		newRule(`example\.com/ads/`, rule.Abort, nil),
 		newRule(`example\.com/ads/required`, rule.Allow, nil),
 		newRule(`example\.com/beacon`, rule.Block, nil),
 		byName,
 		byRange,
+		redirect,
+		redirectsOff,
 	)
 	tests := []struct {
 		name string
@@ -91,6 +97,8 @@ func TestDecide(t *testing.T) {
 		{name: "exception wins regardless of order", url: "https://example.com/ads/required.js", want: rule.Allow, rule: `example\.com/ads/required`},
 		{name: "empty response", url: "https://example.com/beacon", want: rule.Block, rule: `example\.com/beacon`},
 		{name: "no rule", url: "https://example.com/video", want: rule.Allow},
+		{name: "a redirect, which acts at DNS alone", url: "https://example.com/moved/x", want: rule.Allow},
+		{name: "a redirect's exception, which lifts no block", url: "https://example.com/ads/dns", want: rule.Abort, rule: `example\.com/ads/`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -370,6 +378,8 @@ func TestBlocksHost(t *testing.T) {
 		{name: "an empty reply on a path of a listed host's parent", list: "||example.net/x$redirect=nooptext", hosts: "||ads.example.net^", host: "ads.example.net", want: "||ads.example.net^"},
 		{name: "a host list's exception on a rule", list: "||ads.example.com^", hosts: "@@||example.com^", host: "ads.example.com"},
 		{name: "a host list's exception on its own entry", hosts: "||example.net^\n@@||ok.example.net^", host: "a.ok.example.net"},
+		{name: "a redirect", list: "||ads.example.com^$dnsrewrite=192.0.2.1", host: "ads.example.com"},
+		{name: "a redirect's exception", list: "||ads.example.com^\n@@||ads.example.com^$dnsrewrite", host: "ads.example.com", want: "||ads.example.com^"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -393,6 +403,59 @@ func TestBlocksHost(t *testing.T) {
 			got, ok := New(rs.Rules, hosts.Build(), names, slog.New(slog.DiscardHandler)).BlocksHost(tt.host, client)
 			if got.Text != tt.want || ok != (tt.want != "") {
 				t.Errorf("BlocksHost(%q, %s) = %q, %t, want %q", tt.host, client, got.Text, ok, tt.want)
+			}
+		})
+	}
+}
+
+func TestRedirectsHost(t *testing.T) {
+	tests := []struct {
+		name   string
+		list   string
+		host   string
+		client string   // The address asking, none if empty; 192.0.2.7 is named alice-phone.
+		want   []string // The rules returned, in order.
+	}{
+		{name: "the host", list: "||search.example.com^$dnsrewrite=safe.example.net", host: "search.example.com", want: []string{"||search.example.com^$dnsrewrite=safe.example.net"}},
+		{name: "a subdomain", list: "||search.example.com^$dnsrewrite=safe.example.net", host: "www.search.example.com", want: []string{"||search.example.com^$dnsrewrite=safe.example.net"}},
+		{name: "the parent domain", list: "||search.example.com^$dnsrewrite=safe.example.net", host: "example.com"},
+		{name: "its own target", list: "||example.com^$dnsrewrite=safe.example.com", host: "safe.example.com"},
+		{name: "a subdomain of its own target", list: "||example.com^$dnsrewrite=safe.example.com", host: "x.safe.example.com"},
+		{name: "a name ending in its target", list: "||example.com^$dnsrewrite=safe.example.com", host: "unsafe.example.com", want: []string{"||example.com^$dnsrewrite=safe.example.com"}},
+		{name: "a name before addresses", list: "||example.com^$dnsrewrite=192.0.2.1\n||example.com^$dnsrewrite=safe.example.net", host: "example.com", want: []string{"||example.com^$dnsrewrite=safe.example.net"}},
+		{name: "every address, in ruleset order", list: "||www.example.com^$dnsrewrite=2001:db8::1\n||example.com^$dnsrewrite=192.0.2.1", host: "www.example.com", want: []string{"||www.example.com^$dnsrewrite=2001:db8::1", "||example.com^$dnsrewrite=192.0.2.1"}},
+		{name: "the earliest name", list: "||example.com^$dnsrewrite=a.example.net\n||www.example.com^$dnsrewrite=b.example.net", host: "www.example.com", want: []string{"||example.com^$dnsrewrite=a.example.net"}},
+		{name: "one device's redirect, for that device", list: "||example.com^$dnsrewrite=192.0.2.1,client=192.0.2.2", host: "example.com", client: "192.0.2.2", want: []string{"||example.com^$dnsrewrite=192.0.2.1,client=192.0.2.2"}},
+		{name: "one device's redirect, for another", list: "||example.com^$dnsrewrite=192.0.2.1,client=192.0.2.2", host: "example.com", client: "192.0.2.3"},
+		{name: "a device's redirect by hostname", list: "||example.com^$dnsrewrite=192.0.2.1,client=alice-phone", host: "example.com", client: "192.0.2.7", want: []string{"||example.com^$dnsrewrite=192.0.2.1,client=alice-phone"}},
+		{name: "an exception", list: "||example.com^$dnsrewrite=192.0.2.1\n@@||example.com^$dnsrewrite", host: "example.com"},
+		{name: "an exception on a parent", list: "||www.example.com^$dnsrewrite=192.0.2.1\n@@||example.com^$dnsrewrite", host: "www.example.com"},
+		{name: "an exception on a subdomain", list: "||example.com^$dnsrewrite=192.0.2.1\n@@||www.example.com^$dnsrewrite", host: "example.com", want: []string{"||example.com^$dnsrewrite=192.0.2.1"}},
+		{name: "one device's exception, for that device", list: "||example.com^$dnsrewrite=192.0.2.1\n@@||example.com^$dnsrewrite,client=192.0.2.2", host: "example.com", client: "192.0.2.2"},
+		{name: "one device's exception, for another", list: "||example.com^$dnsrewrite=192.0.2.1\n@@||example.com^$dnsrewrite,client=192.0.2.2", host: "example.com", client: "192.0.2.3", want: []string{"||example.com^$dnsrewrite=192.0.2.1"}},
+		{name: "an exception that lifts blocks", list: "||example.com^$dnsrewrite=192.0.2.1\n@@||example.com^", host: "example.com", want: []string{"||example.com^$dnsrewrite=192.0.2.1"}},
+		{name: "a block", list: "||example.com^", host: "example.com"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rs, err := ruleset.NewLoader(transform.NewRegistry()).Load("test", strings.NewReader(tt.list))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			var client netip.Addr
+			if tt.client != "" {
+				client = netip.MustParseAddr(tt.client)
+			}
+
+			names := hostnames{netip.MustParseAddr("192.0.2.7"): "Alice-Phone.lan."}
+			var got []string
+			for _, r := range New(rs.Rules, nil, names, slog.New(slog.DiscardHandler)).RedirectsHost(tt.host, client) {
+				got = append(got, r.Text)
+			}
+
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("RedirectsHost(%q, %s) = %q, want %q", tt.host, client, got, tt.want)
 			}
 		})
 	}

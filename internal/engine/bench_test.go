@@ -100,6 +100,46 @@ func BenchmarkBlocksHost(b *testing.B) {
 	}
 }
 
+// BenchmarkRedirectsHost times the other check every DNS query makes, from all cores at once, with no redirects as the baseline, with a thousand, and with one naming a device, so every check also asks the device's hostname.
+func BenchmarkRedirectsHost(b *testing.B) {
+	var list strings.Builder
+	for i := range 1000 {
+		fmt.Fprintf(&list, "||search%d.example.com^$dnsrewrite=safe%d.example.com\n||pinned%d.example.net^$dnsrewrite=192.0.2.1\n", i, i, i)
+	}
+
+	load := func(text string) []rule.Rule {
+		rs, err := ruleset.NewLoader(transform.NewRegistry()).Load("bench", strings.NewReader(text))
+		if err != nil {
+			b.Fatal(err)
+		}
+
+		return rs.Rules
+	}
+
+	names := hostnames{netip.MustParseAddr("192.0.2.7"): "Alice-Phone.lan."}
+	for _, bm := range []struct {
+		name  string
+		rules []rule.Rule
+		host  string
+	}{
+		{name: "none/unredirected", rules: load("||ads.example.com^\n"), host: "www.example.org"},
+		{name: "1000/unredirected", rules: load(list.String()), host: "www.example.org"},
+		{name: "1000/to a name", rules: load(list.String()), host: "www.search42.example.com"},
+		{name: "1000/to an address", rules: load(list.String()), host: "pinned42.example.net"},
+		{name: "naming devices/unredirected", rules: load(list.String() + "||kids.example.com^$dnsrewrite=192.0.2.1,client=alice-phone\n"), host: "www.example.org"},
+	} {
+		e := New(bm.rules, nil, names, slog.New(slog.DiscardHandler))
+		b.Run(bm.name, func(b *testing.B) {
+			b.RunParallel(func(pb *testing.PB) {
+				client := netip.MustParseAddr("192.0.2.7")
+				for pb.Next() {
+					e.RedirectsHost(bm.host, client)
+				}
+			})
+		})
+	}
+}
+
 // BenchmarkRewriteResponse times rewriting a 64 KiB body, plain and gzipped, from all cores at once, as every rewrite counts what it buffers in its client's Budget and the one they all share.
 func BenchmarkRewriteResponse(b *testing.B) {
 	plain := bytes.Repeat([]byte("hello "), 64<<10/6)
