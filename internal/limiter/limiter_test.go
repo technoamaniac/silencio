@@ -2,6 +2,7 @@ package limiter
 
 import (
 	"net/netip"
+	"slices"
 	"testing"
 	"time"
 
@@ -34,7 +35,15 @@ func TestAllow(t *testing.T) {
 
 			return []bool{l.Allow(phone), l.Allow(phone)}
 		}, []bool{true, false}},
-		{"one IPv6 network is one client", func(l *Limiter, _ *time.Time) []bool {
+		{"each IPv6 address is its own client, as a home network gives every device the same /64", func(l *Limiter, _ *time.Time) []bool {
+			for range 4 {
+				l.Allow(netip.MustParseAddr("fd00:1:2:3::1"))
+			}
+
+			return []bool{l.Allow(netip.MustParseAddr("fd00:1:2:3::1")), l.Allow(netip.MustParseAddr("fd00:1:2:3::2"))}
+		}, []bool{false, true}},
+		{"one IPv6 network is one client, when asked", func(l *Limiter, _ *time.Time) []bool {
+			l = New(&Config{Rate: 2, Burst: 4, IPv6Bits: 64, Now: l.now})
 			for i := range 4 {
 				l.Allow(netip.MustParseAddr("fd00:1:2:3::" + string(rune('1'+i))))
 			}
@@ -109,6 +118,12 @@ func TestAllowForgetsIdleClientsWhenFull(t *testing.T) {
 
 	for i := range limits.LimitedClients {
 		l.Allow(netip.AddrFrom4([4]byte{10, byte(i >> 16), byte(i >> 8), byte(i)}))
+	}
+
+	// While every client is active, new ones share one allowance and the table doesn't grow.
+	first, second := netip.MustParseAddr("fd00::1"), netip.MustParseAddr("fd00::2")
+	if got := []bool{l.Allow(first), l.Allow(first), l.Allow(second)}; !slices.Equal(got, []bool{true, true, false}) || l.count.Load() != limits.LimitedClients {
+		t.Errorf("new clients while the table is full = %v with %d kept, want [true true false], sharing a burst of 2, with %d kept", got, l.count.Load(), limits.LimitedClients)
 	}
 
 	clock = clock.Add(2 * idleAfter)

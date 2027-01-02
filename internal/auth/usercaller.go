@@ -62,7 +62,8 @@ func NewUserAuthenticator(dbClient *db.Client) *UserAuthenticator {
 }
 
 func newUserAuthenticator(dbClient *db.Client, now func() time.Time) *UserAuthenticator {
-	attempts := limiter.New(&limiter.Config{Rate: FailureLimit / FailureWindow.Seconds(), Burst: FailureLimit, Now: now})
+	// A device can take any address in its /64, so the network is one client, or it could mint addresses for more guesses.
+	attempts := limiter.New(&limiter.Config{Rate: FailureLimit / FailureWindow.Seconds(), Burst: FailureLimit, IPv6Bits: 64, Now: now})
 
 	decoy := sync.OnceValue(func() *models.User {
 		user := &models.User{}

@@ -6,6 +6,7 @@ All notable changes to silencio. The format follows [Keep a Changelog](https://k
 
 ### Added
 
+- **Rate limits per device:** the DNS, HTTPS and API limits count each IPv6 address on its own, as a home network gives every device the same /64; sign-in attempts still count the /64 as one. Once 10,000 clients are active, new ones share one allowance.
 - **Redirects:** `||host^$dnsrewrite=name` or `=address` in a local ruleset answers lookups of a site with another name or address, for every device or those `$client` names, without decrypting it; `@@||host^$dnsrewrite` turns them off. The live feed shows these lookups as `redirected`, and checking a site names the rule (`redirected` in `GET /api/check`).
 - **`$client` at DNS:** `||host^$client=…` blocks a whole site at DNS for the devices it names, so their apps that pin certificates are blocked too, and `@@||host^$client=…` lifts a block at DNS for those devices alone.
 - **Ruleset limits:** at most 100 remote rulesets, listing 10 million sites in all; a list past that isn't loaded, and the rulesets page says so (`dropped` in `GET /api/rulesets`). Local rulesets hold at most 50,000 rules. Remote rulesets now load in the order their URLs are listed.
